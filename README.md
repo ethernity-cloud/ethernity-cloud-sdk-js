@@ -412,10 +412,10 @@ Registry is enabled; `ecld-run --relays-per-hour <n>` wins over it.
 
 `ecld-run` passes the object nested in `resources` (`resources.execution`)
 beside the flat `duration` (= `durationHours`) that the runner this SDK
-depends on reads, and the task price as given. That runner (`@ethernity-cloud/runner`
-0.6.x) reads `duration` and `taskPrice` only and places the DO request with
-an integer price, so the execution object, the relays per hour and a
-fractional price take effect with the runner that accepts them.
+depends on reads, and the task price as given. That runner reads `duration`
+and `taskPrice` only and places the DO request with an integer price, so the
+execution object, the relays per hour and a fractional price take effect
+with the runner that accepts them.
 
 ### The securelock at run time
 This section describes the securelock of the Phase D release, sdk-js 1.8.0:
