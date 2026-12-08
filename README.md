@@ -90,7 +90,12 @@ one is registered as `<project>-unsafe` and runs on the
 `etny-<nodenithy|pynithy>-testnet-unsafe`
 (`ecld-<nodenithy|pynithy>-litvm-testnet-unsafe`,
 `ecld-<nodenithy|pynithy>-ethereum-sepolia-unsafe`) trustedzone. Both dApp types
-build for both networks. Mainnet has no unsafe network.
+build for both networks. Mainnet has no unsafe network. The certificate a
+securelock signs for itself records its MR_ENCLAVE in the extension
+`1.3.6.1.4.1.99999.1` (not critical, the 64 hex digits as ASCII), as the
+`-unsafe` trustedzones' certificates do; the Nodenithy securelock's does from
+2.0.0-beta.3 on (1.10.1 on the PoX 1.0 line), so a Nodenithy dApp built with
+an earlier release carries a certificate without it until it is built again.
 
 ### Pynithy dApps
 The Pynithy securelock is built exactly as `ethernity-cloud-sdk-py` builds it
