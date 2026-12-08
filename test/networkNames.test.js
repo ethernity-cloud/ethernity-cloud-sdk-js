@@ -1,7 +1,8 @@
 // The network identifiers of the SDK and the values behind them, as literals:
-// what release 1.8.6 carries (PUBLISHED_*) and what release 1.9.0 adds beside
-// it (ADDED_*: the PoX 1.0 testnet networks of the bloxberg testnet and
-// Polygon Amoy). A published BLOCKCHAIN_NETWORK value keeps its trustedzone
+// what release 1.8.6 carries (PUBLISHED_*) and what the releases of the 1.x
+// line add beside it (ADDED_*: 1.9.0 the PoX 1.0 testnet networks of the
+// bloxberg testnet and Polygon Amoy, 1.10.0 their unsafe networks). A
+// published BLOCKCHAIN_NETWORK value keeps its trustedzone
 // images, its SDK registry tag, its session tag, its name at the certificate
 // extraction service, its kind, its contracts in the build tables, in
 // ecld-info and in image_registry.js, and the runner network ecld-run and the
@@ -120,8 +121,10 @@ const PUBLISHED_NETWORKS = [
   }
 ];
 
-// The networks release 1.9.0 adds, in the order ecld-init offers them after
-// the published ones.
+// The networks the 1.x line adds, in the order ecld-init offers them after
+// the published ones: the PoX 1.0 testnet networks (1.9.0), then their unsafe
+// networks (1.10.0), which take the PoX 1.0 network's registry and its name
+// at the extraction service.
 const ADDED_NETWORKS = [
   {
     option: 'Bloxberg Testnet Pox10', name: 'Bloxberg_Testnet_Pox10', kind: 'pox10',
@@ -135,6 +138,20 @@ const ADDED_NETWORKS = [
     images: { Nodenithy: 'ecld-nodenithy-amoy-pox10', Pynithy: 'ecld-pynithy-amoy-pox10' },
     tags: { nodenithy: 'polygon_amoy_pox10', pynithy: 'polygon_amoy_pox10' },
     sessionTag: 'polygon_amoy_pox10', extraction: 'polygon_amoy_pox10',
+    registry: AMOY_REGISTRY_VARS('0xa2EE2a9118d0011AF05a6196c862D37d8c29F8eC')
+  },
+  {
+    option: 'Bloxberg Testnet Pox10 Unsafe', name: 'Bloxberg_Testnet_Pox10_Unsafe', kind: 'unsafe',
+    images: { Nodenithy: 'etny-nodenithy-testnet-pox10-unsafe', Pynithy: 'etny-pynithy-testnet-pox10-unsafe' },
+    tags: { nodenithy: 'bloxberg_testnet_pox10_unsafe', pynithy: 'bloxberg_testnet_pox10_unsafe' },
+    sessionTag: 'bloxberg_testnet_pox10_unsafe', extraction: 'bloxberg_testnet_pox10',
+    registry: BLOXBERG_REGISTRY_VARS('0x7dBC1b591cc3b7136D863bc7430C6Db50E929665')
+  },
+  {
+    option: 'Polygon Amoy Pox10 Unsafe', name: 'Polygon_Amoy_Pox10_Unsafe', kind: 'unsafe',
+    images: { Nodenithy: 'ecld-nodenithy-amoy-pox10-unsafe', Pynithy: 'ecld-pynithy-amoy-pox10-unsafe' },
+    tags: { nodenithy: 'polygon_amoy_pox10_unsafe', pynithy: 'polygon_amoy_pox10_unsafe' },
+    sessionTag: 'polygon_amoy_pox10_unsafe', extraction: 'polygon_amoy_pox10',
     registry: AMOY_REGISTRY_VARS('0xa2EE2a9118d0011AF05a6196c862D37d8c29F8eC')
   }
 ];
@@ -167,7 +184,9 @@ const PUBLISHED_BUILD_ROWS = {
 };
 const ADDED_BUILD_ROWS = {
   ...bothKinds('etny', '-testnet-pox10', ['0x69A7bEB5Da2d3dA711d52E491D71e51296b08745', '0x7dBC1b591cc3b7136D863bc7430C6Db50E929665', BLOXBERG, 8995]),
-  ...bothKinds('ecld', '-amoy-pox10', ['0x9Aad82557c84c11C4031382d8Bf2cacF8f256a02', '0xa2EE2a9118d0011AF05a6196c862D37d8c29F8eC', AMOY, 80002])
+  ...bothKinds('ecld', '-amoy-pox10', ['0x9Aad82557c84c11C4031382d8Bf2cacF8f256a02', '0xa2EE2a9118d0011AF05a6196c862D37d8c29F8eC', AMOY, 80002]),
+  ...bothKinds('etny', '-testnet-pox10-unsafe', ['0x69A7bEB5Da2d3dA711d52E491D71e51296b08745', '0x7dBC1b591cc3b7136D863bc7430C6Db50E929665', BLOXBERG, 8995]),
+  ...bothKinds('ecld', '-amoy-pox10-unsafe', ['0x9Aad82557c84c11C4031382d8Bf2cacF8f256a02', '0xa2EE2a9118d0011AF05a6196c862D37d8c29F8eC', AMOY, 80002])
 };
 
 const PUBLISHED_CAS = {
@@ -212,6 +231,16 @@ const PUBLISHED_CAS = {
     'Bloxberg_Testnet_Unsafe', 'LitVM_LiteForge_Unsafe', 'Ethereum_Sepolia_Unsafe', 'Polygon_Amoy_Testnet_Unsafe'
   ]
 };
+// What 1.10.0 adds to them: the unsafe networks of the PoX 1.0 testnet
+// networks, which are testnets whose sessions relax attestation as every
+// unsafe network's do.
+const ADDED_CAS = {
+  UNSAFE_NETWORKS: {
+    Bloxberg_Testnet_Pox10_Unsafe: 'Bloxberg_Testnet_Pox10',
+    Polygon_Amoy_Pox10_Unsafe: 'Polygon_Amoy_Pox10'
+  },
+  TESTNETS: ['Bloxberg_Testnet_Pox10_Unsafe', 'Polygon_Amoy_Pox10_Unsafe']
+};
 
 // The runner network of each key network.js takes: the constructor's address,
 // its chain id and RPC where the runner needs them, and the (network, type)
@@ -240,6 +269,10 @@ const PUBLISHED_RUNNER_NETWORKS = {
 const ADDED_RUNNER_NETWORKS = {
   BLOXBERG_TESTNET_POX10: { address: '0x69A7bEB5Da2d3dA711d52E491D71e51296b08745', pox10: ['BLOXBERG', 'TESTNET_POX10'] },
   POLYGON_AMOY_POX10: { address: AMOY_TOKEN, pox10: ['POLYGON', 'AMOY_POX10'] }
+};
+const ADDED_UNSAFE_RUNNER_NETWORKS = {
+  BLOXBERG_TESTNET_POX10_UNSAFE: { address: '0x69A7bEB5Da2d3dA711d52E491D71e51296b08745', unsafe: ['BLOXBERG', 'TESTNET_POX10_UNSAFE'] },
+  POLYGON_AMOY_POX10_UNSAFE: { address: AMOY_TOKEN, unsafe: ['POLYGON', 'AMOY_POX10_UNSAFE'] }
 };
 
 // The networks ecld-info knows, and the -unsafe ones it derives from them.
@@ -295,6 +328,10 @@ const ADDED_INFO = {
     imageRegistry: '0xa2EE2a9118d0011AF05a6196c862D37d8c29F8eC'
   }
 };
+const ADDED_INFO_UNSAFE = {
+  BLOXBERG_TESTNET_POX10_UNSAFE: { ...ADDED_INFO.BLOXBERG_TESTNET_POX10, ...UNSAFE_INFO },
+  POLYGON_AMOY_POX10_UNSAFE: { ...ADDED_INFO.POLYGON_AMOY_POX10, ...UNSAFE_INFO }
+};
 
 const PRODUCTION_ATTESTATION = {
   tolerate: '[hyperthreading, outdated-tcb, software-hardening-needed]',
@@ -333,13 +370,14 @@ const registryVars = (file, envName, name) => {
   return new Function('process', 'networkName', body)({ env: envName ? { BLOCKCHAIN_NETWORK: envName } : {} }, name);
 };
 
-test('ecld-init offers the published networks in their published order, then the two PoX 1.0 testnet networks', () => {
+test('ecld-init offers the published networks in their published order, then the two PoX 1.0 testnet networks and their unsafe networks', () => {
   assert.deepEqual(init.NETWORK_OPTIONS, NETWORKS.map((n) => n.option));
   assert.deepEqual(init.NETWORK_OPTIONS.slice(0, PUBLISHED_NETWORKS.length), PUBLISHED_NETWORKS.map((n) => n.option));
   for (const { option, name } of NETWORKS) {
     assert.equal(option.replace(/ /g, '_'), name);
   }
-  assert.deepEqual(ADDED_NETWORKS.map((n) => n.name), ['Bloxberg_Testnet_Pox10', 'Polygon_Amoy_Pox10']);
+  assert.deepEqual(ADDED_NETWORKS.map((n) => n.name),
+    ['Bloxberg_Testnet_Pox10', 'Polygon_Amoy_Pox10', 'Bloxberg_Testnet_Pox10_Unsafe', 'Polygon_Amoy_Pox10_Unsafe']);
 });
 
 test('every network keeps its trustedzone image per service type', () => {
@@ -367,9 +405,25 @@ test('every network keeps its kind: a mainnet, a testnet, an -unsafe testnet or 
   }
 });
 
-test('the ethernity-cas tables hold the published entries and no PoX 1.0 template', () => {
+test('the ethernity-cas tables hold the published entries, the unsafe networks of the PoX 1.0 testnet networks, and no PoX 1.0 template', () => {
   for (const [table, published] of Object.entries(PUBLISHED_CAS)) {
-    assert.deepEqual(casConfig[table], published, table);
+    const added = ADDED_CAS[table];
+    const expected = !added ? published : Array.isArray(published) ? [...published, ...added] : { ...published, ...added };
+    assert.deepEqual(casConfig[table], expected, table);
+  }
+  // A PoX 1.0 template, and its unsafe one, is in no ethernity-cas table.
+  for (const { images } of ADDED_NETWORKS) {
+    for (const image of Object.values(images)) {
+      for (const table of ['VALIDATOR_REGISTRY', 'SESSION_REGISTRY', 'CHAIN']) {
+        assert.equal(casConfig[table][image], undefined, `${table} ${image}`);
+      }
+    }
+  }
+  for (const [unsafe, sibling] of Object.entries(casConfig.UNSAFE_NETWORKS)) {
+    for (const spelled of [unsafe, unsafe.toUpperCase(), unsafe.toLowerCase()]) {
+      assert.equal(casConfig.unsafeSibling(spelled), sibling, spelled);
+    }
+    assert.equal(casConfig.unsafeSibling(sibling), undefined, sibling);
   }
   assert.deepEqual(casConfig.POX10_TESTNETS, {
     Bloxberg_Testnet_Pox10: 'bloxberg_testnet_pox10',
@@ -397,7 +451,7 @@ test('every network keeps its securelock session tag and its name at the certifi
   assert.match(clients[0], /const network = casConfig\.extractionNetwork\(options\.network\);/);
 });
 
-test('both build scripts hold the published rows with their published values, and the four PoX 1.0 rows', () => {
+test('both build scripts hold the published rows with their published values, the four PoX 1.0 rows and the four of their unsafe networks', () => {
   for (const file of ['../nodenithy/build.mjs', '../pynithy/build.mjs']) {
     assert.deepEqual(buildRows(file), { ...PUBLISHED_BUILD_ROWS, ...ADDED_BUILD_ROWS }, file);
   }
@@ -429,8 +483,8 @@ test('image_registry.js binds every network to its published RPC, registry, chai
   }
 });
 
-test('network.js names the published runner network of every published key, and the two PoX 1.0 keys', () => {
-  const expected = { ...PUBLISHED_RUNNER_NETWORKS, ...ADDED_RUNNER_NETWORKS };
+test('network.js names the published runner network of every published key, the two PoX 1.0 keys and their unsafe keys', () => {
+  const expected = { ...PUBLISHED_RUNNER_NETWORKS, ...ADDED_RUNNER_NETWORKS, ...ADDED_UNSAFE_RUNNER_NETWORKS };
   for (const [key, runnerNetwork] of Object.entries(expected)) {
     const found = network.networkFor(runnerEnums, key);
     assert.equal(found.key, key);
@@ -453,22 +507,47 @@ test('with a runner that predates the PoX 1.0 testnet networks, network.js knows
     assert.deepEqual(found.network, runnerNetwork, key);
     assert.deepEqual(found.known, Object.keys(PUBLISHED_RUNNER_NETWORKS), key);
   }
-  for (const key of Object.keys(ADDED_RUNNER_NETWORKS)) {
+  for (const key of Object.keys({ ...ADDED_RUNNER_NETWORKS, ...ADDED_UNSAFE_RUNNER_NETWORKS })) {
     assert.equal(network.networkFor(before, key).network, null, key);
   }
 });
 
-test('the -unsafe variant of a network is the published one; a PoX 1.0 testnet network has none', () => {
-  for (const [unsafe, sibling] of Object.entries(PUBLISHED_CAS.UNSAFE_NETWORKS)) {
+test('with a runner of 1.9.x, whose ECNetwork names no unsafe PoX 1.0 type, network.js knows the PoX 1.0 keys and not their unsafe keys', () => {
+  const without = (table, type) => Object.fromEntries(Object.entries(table).filter(([name]) => name !== type));
+  const before = {
+    ...runnerEnums,
+    ECNetwork: {
+      ...runnerEnums.ECNetwork,
+      BLOXBERG: without(runnerEnums.ECNetwork.BLOXBERG, 'TESTNET_POX10_UNSAFE'),
+      POLYGON: without(runnerEnums.ECNetwork.POLYGON, 'AMOY_POX10_UNSAFE')
+    }
+  };
+  const expected = { ...PUBLISHED_RUNNER_NETWORKS, ...ADDED_RUNNER_NETWORKS };
+  for (const [key, runnerNetwork] of Object.entries(expected)) {
+    const found = network.networkFor(before, key);
+    assert.deepEqual(found.network, runnerNetwork, key);
+    assert.deepEqual(found.known, Object.keys(expected), key);
+  }
+  for (const key of Object.keys(ADDED_UNSAFE_RUNNER_NETWORKS)) {
+    assert.equal(network.networkFor(before, key).network, null, key);
+  }
+  // The runner this SDK depends on names both.
+  assert.equal(runnerEnums.ECNetwork.BLOXBERG.TESTNET_POX10_UNSAFE, 'Bloxberg TESTNET_POX10_UNSAFE');
+  assert.equal(runnerEnums.ECNetwork.POLYGON.AMOY_POX10_UNSAFE, 'Polygon AMOY_POX10_UNSAFE');
+});
+
+test('the -unsafe variant of a network is the published one, and a PoX 1.0 testnet network\'s is its unsafe network', () => {
+  for (const [unsafe, sibling] of Object.entries({ ...PUBLISHED_CAS.UNSAFE_NETWORKS, ...ADDED_CAS.UNSAFE_NETWORKS })) {
     assert.equal(network.unsafeVariant(sibling), unsafe);
+    assert.equal(network.unsafeVariant(sibling.toUpperCase()), unsafe);
     assert.equal(network.unsafeVariant(unsafe), unsafe);
   }
-  for (const name of ['Bloxberg_Mainnet', 'Polygon_Mainnet', 'IoTeX_Testnet', 'Bloxberg_Testnet_Pox10', 'Polygon_Amoy_Pox10']) {
+  for (const name of ['Bloxberg_Mainnet', 'Polygon_Mainnet', 'IoTeX_Testnet']) {
     assert.equal(network.unsafeVariant(name), null, name);
   }
 });
 
-test('ecld-info knows the published networks with their published values, and the two PoX 1.0 networks', () => {
-  assert.deepEqual(info.NETWORKS, { ...PUBLISHED_INFO, ...ADDED_INFO, ...PUBLISHED_INFO_UNSAFE });
+test('ecld-info knows the published networks with their published values, the two PoX 1.0 networks and their unsafe networks', () => {
+  assert.deepEqual(info.NETWORKS, { ...PUBLISHED_INFO, ...ADDED_INFO, ...PUBLISHED_INFO_UNSAFE, ...ADDED_INFO_UNSAFE });
   assert.deepEqual(Object.keys(ADDED_INFO).filter((name) => name in PUBLISHED_INFO || name in PUBLISHED_INFO_UNSAFE), []);
 });

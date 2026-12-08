@@ -107,19 +107,29 @@ const isScontainCasNetwork = (network) => isMainnetNetwork(network) || isPox10Te
 // cannot attest (EPID-only, SGX1). No CAS and no LAS: the securelock is
 // debug-signed and self-signs from MR_ENCLAVE, is registered as
 // <project>-unsafe, and runs only against an -unsafe trustedzone. Mainnet has
-// none. Kept in sync with the *_unsafe entries of
-// etny-{pynithy,nodenithy}/v3/networks.yaml.
+// none. The two PoX 1.0 testnet networks have one each, whose securelock is
+// registered on the V1 image registry of the PoX 1.0 network. Kept in sync
+// with the *_unsafe entries of etny-{pynithy,nodenithy}/v3/networks.yaml
+// (branch main, and branch pox-1.0 for the *_pox10_unsafe entries).
 const UNSAFE_NETWORKS = {
   Bloxberg_Testnet_Unsafe: 'Bloxberg_Testnet',
   LitVM_LiteForge_Unsafe: 'LitVM_LiteForge',
   Ethereum_Sepolia_Unsafe: 'Ethereum_Sepolia',
   Polygon_Amoy_Testnet_Unsafe: 'Polygon_Amoy_Testnet',
+  Bloxberg_Testnet_Pox10_Unsafe: 'Bloxberg_Testnet_Pox10',
+  Polygon_Amoy_Pox10_Unsafe: 'Polygon_Amoy_Pox10',
 };
 
-// Case-insensitive: ecld-init writes Bloxberg_Testnet_Unsafe, a --network
-// flag may say BLOXBERG_TESTNET_UNSAFE.
-const isUnsafeNetwork = (network) =>
-  Object.keys(UNSAFE_NETWORKS).some((name) => name.toUpperCase() === String(network || '').toUpperCase());
+// The network an -unsafe network is the unsafe variant of, as UNSAFE_NETWORKS
+// names it, or undefined for any other network. Case-insensitive: ecld-init
+// writes Bloxberg_Testnet_Unsafe, a --network flag may say
+// BLOXBERG_TESTNET_UNSAFE.
+const unsafeSibling = (network) => {
+  const name = Object.keys(UNSAFE_NETWORKS)
+    .find((known) => known.toUpperCase() === String(network || '').toUpperCase());
+  return name && UNSAFE_NETWORKS[name];
+};
+const isUnsafeNetwork = (network) => Boolean(unsafeSibling(network));
 
 // The testnets whose sessions relax attestation (sessionAttestation), by
 // BLOCKCHAIN_NETWORK: every network ecld-init offers but the two mainnets and
@@ -151,14 +161,25 @@ const nameOnNetwork = (name, network) =>
 // The network part of ENCLAVE_NAME_SECURELOCK: the second word of
 // BLOCKCHAIN_NETWORK, with _unsafe on an -unsafe network so the two variants
 // never share a session name; the network word on a PoX 1.0 testnet network,
-// whose sessions are at the Scontain CAS beside the mainnets'.
-const sessionTag = (network) =>
-  pox10Word(network) || `${network.split('_')[1].toLowerCase()}${isUnsafeNetwork(network) ? '_unsafe' : ''}`;
+// whose sessions are at the Scontain CAS beside the mainnets', and the word
+// with _unsafe on its -unsafe network.
+const sessionTag = (network) => {
+  const sibling = unsafeSibling(network);
+  const suffix = sibling ? '_unsafe' : '';
+  const word = pox10Word(sibling || network);
+  return word ? `${word}${suffix}` : `${network.split('_')[1].toLowerCase()}${suffix}`;
+};
 
 // The name the certificate extraction service (publickey.ethernity.cloud)
 // takes for `network`: the second word of BLOCKCHAIN_NETWORK in lower case;
-// the network word on a PoX 1.0 testnet network.
-const extractionNetwork = (network) => pox10Word(network) || network.toLowerCase().split('_')[1];
+// the network word on a PoX 1.0 testnet network. An -unsafe network is named
+// as the network it is the unsafe variant of, whose image registry it
+// publishes to; its compose names no CAS, so the service runs its securelock
+// without one.
+const extractionNetwork = (network) => {
+  const named = unsafeSibling(network) || network;
+  return pox10Word(named) || named.toLowerCase().split('_')[1];
+};
 
 // A compose template rendered for its network. A line tagged `# __CAS_ONLY__`
 // serves CAS attestation and is kept where a CAS provisions the enclaves, one
@@ -187,6 +208,6 @@ const esrSessionEnvironment = (env) => {
 module.exports = {
   VALIDATOR_REGISTRY, SESSION_REGISTRY, CHAIN, casProvisioned, isMainnetNetwork,
   POX10_TESTNETS, isPox10TestnetNetwork, isScontainCasNetwork,
-  UNSAFE_NETWORKS, isUnsafeNetwork, TESTNETS, isTestnetNetwork, sessionAttestation,
+  UNSAFE_NETWORKS, unsafeSibling, isUnsafeNetwork, TESTNETS, isTestnetNetwork, sessionAttestation,
   nameOnNetwork, sessionTag, extractionNetwork, renderCompose, esrSessionEnvironment,
 };

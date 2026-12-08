@@ -55,6 +55,8 @@ The sdk has been tested on the following operating systems:
     - Testnet Unsafe - the unsafe network beside the testnet (see below).
     - Testnet Pox10 - the PoX 1.0 network of the testnet (see "The PoX 1.0
       testnet networks").
+    - Testnet Pox10 Unsafe - the unsafe network beside it (see "The PoX 1.0
+      testnet networks").
     - Mainnet - to be provided during the following updates
 - LitVM:
     - LiteForge - CAS-attested the same way, by LitVM's own ethernity-cas
@@ -70,6 +72,8 @@ The sdk has been tested on the following operating systems:
     - Amoy Testnet - to be provided during the following updates
     - Amoy Pox10 - the PoX 1.0 network of Amoy (see "The PoX 1.0 testnet
       networks").
+    - Amoy Pox10 Unsafe - the unsafe network beside it (see "The PoX 1.0
+      testnet networks").
     - Mainnet - to be provided during the following updates
 
 The remaining testnets (Amoy, IoTeX) have no ethernity-cas
@@ -143,6 +147,39 @@ dApp is built, published and run on one as on the mainnet it copies.
   Hello World template and pass `--ipfs <url>` to `ecld-run`.
 - `ecld-info --network BLOXBERG_TESTNET_POX10` and `--network
   POLYGON_AMOY_POX10` read the networks' contracts.
+
+Each has an unsafe network beside it, `Bloxberg Testnet Pox10 Unsafe`
+(`Bloxberg_Testnet_Pox10_Unsafe`) and `Polygon Amoy Pox10 Unsafe`
+(`Polygon_Amoy_Pox10_Unsafe`), for hardware SGX platforms the CAS cannot
+attest: the chain, PoX, token and V1 image registry of the table, as the unsafe
+networks of the other testnets are (see "The testnets and their unsafe
+networks").
+
+| | `Bloxberg_Testnet_Pox10_Unsafe` | `Polygon_Amoy_Pox10_Unsafe` |
+|---|---|---|
+| Trustedzone | `etny-<nodenithy\|pynithy>-testnet-pox10-unsafe` | `ecld-<nodenithy\|pynithy>-amoy-pox10-unsafe` |
+| SDK registry tag, session tag | `bloxberg_testnet_pox10_unsafe` | `polygon_amoy_pox10_unsafe` |
+| Name at the extraction service | `bloxberg_testnet_pox10` | `polygon_amoy_pox10` |
+| Runner network | `('BLOXBERG', 'TESTNET_POX10_UNSAFE')` | `('POLYGON', 'AMOY_POX10_UNSAFE')` |
+
+- `ecld-build` signs the securelock debug, with the enclave network type
+  `testnet`: it signs its own certificate from its measurement. The bundle
+  carries the trustedzone of the table and no LAS.
+- `ecld-publish` registers no session anywhere and contacts no CAS; the
+  composes carry neither the CAS lines nor the LAS. The securelock is
+  registered as `<project>-unsafe` on the V1 image registry of the PoX 1.0
+  network, with its certificate in one call, as on the PoX 1.0 network (the
+  public API pins and `IPFS_TOKEN` included). Without an SGX host the publish
+  asks publickey.ethernity.cloud for the certificate and names the network as
+  the PoX 1.0 network, whose image registry it publishes to; the service runs
+  the securelock without a CAS, as its compose names none.
+- `ecld-run` and the Hello World template construct the runner with the PoX
+  1.0 network's token address and name the -unsafe network on it. This needs
+  `@ethernity-cloud/runner` 1.10.0 or later. `ecld-run --unsafe` on a PoX 1.0
+  testnet network runs its unsafe network.
+- The voter of the PoX 1.0 testnet networks checks a result's format alone, so
+  it judges an order run by an -unsafe trustedzone as any other order of the
+  network.
 
 ### Pynithy dApps
 The Pynithy securelock is built exactly as `ethernity-cloud-sdk-py` builds it
@@ -353,7 +390,7 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   The intake serves the networks the bootnode's agent runs, today the bloxberg
   testnet, Polygon Amoy, LitVM LiteForge and Ethereum Sepolia, each with its
   unsafe twin: a dApp on any other network (Bloxberg mainnet, Polygon mainnet,
-  IoTeX, the PoX 1.0 testnet networks) needs an IPFS API of its own
+  IoTeX, the PoX 1.0 testnet networks and their unsafe networks) needs an IPFS API of its own
   (`IPFS_ENDPOINT` for the Hello World template, `--ipfs <url>` for `ecld-run`).
   Exit code 0 on a `SUCCESS` task result, 1 otherwise. `--unsafe` runs the
   network's unsafe variant; on an unsafe network the securelock and

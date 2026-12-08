@@ -220,7 +220,7 @@ test('the README names the networks the bootnode\'s intake serves, and the ones 
     .map((cfg) => `${cfg.networkKey} ${runnerEnums.networkTypeOf(cfg)}`);
   assert.deepEqual(unrouted, ['BLOXBERG MAINNET', 'POLYGON MAINNET', 'IOTEX TESTNET', 'BLOXBERG TESTNET_POX10', 'POLYGON AMOY_POX10']);
   const sentence = `The intake serves the networks the bootnode's agent runs, today ${routed.slice(0, -1).join(', ')} and ${routed.at(-1)}, ` +
-    'each with its unsafe twin: a dApp on any other network (Bloxberg mainnet, Polygon mainnet, IoTeX, the PoX 1.0 testnet networks) ' +
+    'each with its unsafe twin: a dApp on any other network (Bloxberg mainnet, Polygon mainnet, IoTeX, the PoX 1.0 testnet networks and their unsafe networks) ' +
     'needs an IPFS API of its own';
   assert.ok(read('../README.md').replace(/\s+/g, ' ').includes(sentence), sentence);
 });

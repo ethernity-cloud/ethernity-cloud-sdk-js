@@ -62,6 +62,8 @@ const NETWORK_OPTIONS = [
   "Polygon Amoy Testnet Unsafe",
   "Bloxberg Testnet Pox10",
   "Polygon Amoy Pox10",
+  "Bloxberg Testnet Pox10 Unsafe",
+  "Polygon Amoy Pox10 Unsafe",
 ];
 
 // TRUSTED_ZONE_IMAGE of a NETWORK_OPTIONS choice for a service type
@@ -84,6 +86,8 @@ const trustedZoneImageFor = (blockchainNetwork, serviceType) => {
     "Polygon Amoy Testnet Unsafe": `ecld-${svc}-amoy-unsafe`,
     "Bloxberg Testnet Pox10": `etny-${svc}-testnet-pox10`,
     "Polygon Amoy Pox10": `ecld-${svc}-amoy-pox10`,
+    "Bloxberg Testnet Pox10 Unsafe": `etny-${svc}-testnet-pox10-unsafe`,
+    "Polygon Amoy Pox10 Unsafe": `ecld-${svc}-amoy-pox10-unsafe`,
   };
   return imageByNetwork[blockchainNetwork] || `etny-${svc}-testnet`;
 };

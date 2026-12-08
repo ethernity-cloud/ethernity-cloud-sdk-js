@@ -64,7 +64,12 @@ export const ECRunner = {
   'etny-pynithy-testnet-pox10': ['0x69A7bEB5Da2d3dA711d52E491D71e51296b08745', '0x7dBC1b591cc3b7136D863bc7430C6Db50E929665', 'https://bloxberg.ethernity.cloud', 8995],
   'etny-nodenithy-testnet-pox10': ['0x69A7bEB5Da2d3dA711d52E491D71e51296b08745', '0x7dBC1b591cc3b7136D863bc7430C6Db50E929665', 'https://bloxberg.ethernity.cloud', 8995],
   'ecld-pynithy-amoy-pox10': ['0x9Aad82557c84c11C4031382d8Bf2cacF8f256a02', '0xa2EE2a9118d0011AF05a6196c862D37d8c29F8eC', 'https://polygon-amoy-bor-rpc.publicnode.com', 80002],
-  'ecld-nodenithy-amoy-pox10': ['0x9Aad82557c84c11C4031382d8Bf2cacF8f256a02', '0xa2EE2a9118d0011AF05a6196c862D37d8c29F8eC', 'https://polygon-amoy-bor-rpc.publicnode.com', 80002]
+  'ecld-nodenithy-amoy-pox10': ['0x9Aad82557c84c11C4031382d8Bf2cacF8f256a02', '0xa2EE2a9118d0011AF05a6196c862D37d8c29F8eC', 'https://polygon-amoy-bor-rpc.publicnode.com', 80002],
+  // --- the -unsafe networks of the PoX 1.0 testnet networks: the contracts of the PoX 1.0 network each is named after ---
+  'etny-pynithy-testnet-pox10-unsafe': ['0x69A7bEB5Da2d3dA711d52E491D71e51296b08745', '0x7dBC1b591cc3b7136D863bc7430C6Db50E929665', 'https://bloxberg.ethernity.cloud', 8995],
+  'etny-nodenithy-testnet-pox10-unsafe': ['0x69A7bEB5Da2d3dA711d52E491D71e51296b08745', '0x7dBC1b591cc3b7136D863bc7430C6Db50E929665', 'https://bloxberg.ethernity.cloud', 8995],
+  'ecld-pynithy-amoy-pox10-unsafe': ['0x9Aad82557c84c11C4031382d8Bf2cacF8f256a02', '0xa2EE2a9118d0011AF05a6196c862D37d8c29F8eC', 'https://polygon-amoy-bor-rpc.publicnode.com', 80002],
+  'ecld-nodenithy-amoy-pox10-unsafe': ['0x9Aad82557c84c11C4031382d8Bf2cacF8f256a02', '0xa2EE2a9118d0011AF05a6196c862D37d8c29F8eC', 'https://polygon-amoy-bor-rpc.publicnode.com', 80002]
 };
 
 // ethernity-cas ValidatorRegistry per template, baked into the enclave so it
@@ -283,6 +288,8 @@ const trustedZoneNetByBlockchain = {
   LitVM_LiteForge_Unsafe: 'litvm_liteforge_unsafe',
   Bloxberg_Testnet_Pox10: 'bloxberg_testnet_pox10',
   Polygon_Amoy_Pox10: 'polygon_amoy_pox10',
+  Bloxberg_Testnet_Pox10_Unsafe: 'bloxberg_testnet_pox10_unsafe',
+  Polygon_Amoy_Pox10_Unsafe: 'polygon_amoy_pox10_unsafe',
 };
 const trustedZoneNet = trustedZoneNetByBlockchain[process.env.BLOCKCHAIN_NETWORK];
 if (!trustedZoneNet) {
