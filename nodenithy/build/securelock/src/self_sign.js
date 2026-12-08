@@ -47,12 +47,11 @@ function generateCertFromMrEnclave(subjectCN) {
   const pubKey = new rs.KJUR.crypto.ECDSA({ curve: 'secp384r1' });
   pubKey.setPublicKeyHex(prvKey.pubKeyHex);
 
-  // Self-signed X509: fixed serial/validity so the cert is stable per key. No
-  // custom MR_ENCLAVE extension -- unlike pynithy (whose cert carries it as an
-  // informational OID), nothing in nodenithy reads it: the trustedzone uses the
-  // securelock public key fetched from the on-chain image registry, not the cert
-  // extensions. Keeping the cert minimal avoids jsrsasign generic-extension API
-  // fragility across versions. mrEnclaveHex is still returned for logging.
+  // Self-signed X509: fixed serial/validity so the cert is stable per key. The
+  // extension 1.3.6.1.4.1.99999.1 records MR_ENCLAVE as hex text: not critical,
+  // its OCTET STRING the 64 ASCII hex digits, the encoding of the -unsafe
+  // trustedzones' self_sign.js (etny-nodenithy) and of the Python securelock's
+  // generate_cert_from_mrenclave. Nothing in the enclaves reads it.
   const cert = new rs.KJUR.asn1.x509.Certificate({
     version: 3,
     serial: { int: 31337 },
@@ -61,6 +60,9 @@ function generateCertFromMrEnclave(subjectCN) {
     notbefore: '250101000000Z',
     notafter: '350101000000Z',
     sbjpubkey: pubKey,
+    ext: [
+      { extname: '1.3.6.1.4.1.99999.1', extn: Buffer.from(mrEnclaveHex, 'utf8').toString('hex') },
+    ],
     sigalg: 'SHA256withECDSA',
     cakey: prvKey,
   });

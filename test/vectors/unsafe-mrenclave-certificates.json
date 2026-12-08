@@ -1,0 +1,19 @@
+{
+  "source": "the certificates registered on the V1 image registry 0x7dBC1b591cc3b7136D863bc7430C6Db50E929665 of the bloxberg testnet PoX 1.0 copy (chain 8995), read on 2026-12-09",
+  "certificates": [
+    {
+      "kind": "the -unsafe trustedzone of etny-nodenithy (v3/build/trustedzone/src/self_sign.js)",
+      "read": "getLatestTrustedZoneImageCertPublicKey(\"etny-nodenithy-testnet-pox10-unsafe\", \"v3\")",
+      "ipfsHash": "QmTMVCJLqPd9CXpr5fpjAfDV8YdSXwuTcSCNeJ4dhd7icv",
+      "mrenclave": "185528388b3f0402a56627d718d5c497f68c1d2823a6d7d4b42d3fefae28ea33",
+      "certificate": "-----BEGIN CERTIFICATE-----\nMIIB3zCCAWagAwIBAgICemkwCgYIKoZIzj0EAwIwMTEvMC0GA1UEAwwmVHJ1c3Rl\nZFpvbmUgRW5jbGF2ZSBbVEVTVE5FVC1JTlNFQ1VSRV0wHhcNMjUwMTAxMDAwMDAw\nWhcNMzUwMTAxMDAwMDAwWjAxMS8wLQYDVQQDDCZUcnVzdGVkWm9uZSBFbmNsYXZl\nIFtURVNUTkVULUlOU0VDVVJFXTB2MBAGByqGSM49AgEGBSuBBAAiA2IABIFiBFq/\nkAy/WR6rmG91Ed7PmUR2SbfqJUNEM1I1cMXsfuv7ILVa80UKVppFHPg2HAv3lBjK\nzKDO+3wDxc06//EcSyDpDwReWLGL3YwZ13qJcR9kqYHIwAwuiRqnkHQNRKNRME8w\nTQYJKwYBBAGGjR8BBEAxODU1MjgzODhiM2YwNDAyYTU2NjI3ZDcxOGQ1YzQ5N2Y2\nOGMxZDI4MjNhNmQ3ZDRiNDJkM2ZlZmFlMjhlYTMzMAoGCCqGSM49BAMCA2cAMGQC\nMFagkDqvxJes1zvdQ7mNjgrEOblG8PPAtir5GFP35vGbcEHu+EQD57TU5eZQ3+Qf\nRgIwRF9gty2tjyREsTnv8/b8lExL919VuLN+UfPuO5q3PZJE/QEel6Am+wrMP8jA\nEKB5\n-----END CERTIFICATE-----\n"
+    },
+    {
+      "kind": "the -unsafe Python securelock of ethernity-cloud-sdk-py (generate_cert_from_mrenclave)",
+      "read": "getLatestImageVersionPublicKey(\"pox10u-bb-py-20261208-unsafe\", \"v3\")",
+      "ipfsHash": "QmSgbaF4tCqqtvDaYWud2WcfSJbQtbZFsUQVcZorP3temv",
+      "mrenclave": "72747ad84590fd727c62ca136368b8b5f198e629ca84741126c86fdce0d92a98",
+      "certificate": "-----BEGIN CERTIFICATE-----\nMIIByjCCAVCgAwIBAgIUVsrTrY13X+nvsvnjiEnyDKGDySgwCgYIKoZIzj0EAwIw\nHTEbMBkGA1UEAwwSU2VjdXJlTG9jayBFbmNsYXZlMB4XDTI2MTIwNzIxMjk0NFoX\nDTI3MTIwODIxMjk0NFowHTEbMBkGA1UEAwwSU2VjdXJlTG9jayBFbmNsYXZlMHYw\nEAYHKoZIzj0CAQYFK4EEACIDYgAExNK0Yvlx+k9auXrqoB3Ge6GBkDlzVkeGwoPg\n72237RPSbY5TftPQaC9HVXytd5A5GnxUkIEQ/2UqI0QURruRz5GKGj6ME1If6zy0\nYkbj28UvqLj3AJDGb7zaXZmRGOFEo1EwTzBNBgkrBgEEAYaNHwEEQDcyNzQ3YWQ4\nNDU5MGZkNzI3YzYyY2ExMzYzNjhiOGI1ZjE5OGU2MjljYTg0NzQxMTI2Yzg2ZmRj\nZTBkOTJhOTgwCgYIKoZIzj0EAwIDaAAwZQIwAdhWjtwj4791Uj8GyUzQ5q2sTXxc\n5RtcD8eQzcfcl2YBOd9iV7OhbFilp1UNEKvQAjEAlVtuS2pyx0MyAXnwQVBUeKIk\nkzPlsAT6Q7F60CwBrWmWxxaWgQLKXjpEpWSWsabc\n-----END CERTIFICATE-----"
+    }
+  ]
+}
