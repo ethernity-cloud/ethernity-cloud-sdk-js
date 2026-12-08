@@ -182,7 +182,8 @@ usage: ecld-run 'hello("World")' | ecld-run --file payload.js | ecld-run --input
 payload:   a code string, or --file <path>; input via --input <file> / --input-text <str>
 network:   --network BLOXBERG_TESTNET (default: BLOCKCHAIN_NETWORK from .env)
            --unsafe: the network's -unsafe variant, which runs without a CAS
-           (BLOXBERG_TESTNET_UNSAFE, LITVM_LITEFORGE_UNSAFE, ETHEREUM_SEPOLIA_UNSAFE)
+           (BLOXBERG_TESTNET_UNSAFE, LITVM_LITEFORGE_UNSAFE, ETHEREUM_SEPOLIA_UNSAFE,
+           POLYGON_AMOY_TESTNET_UNSAFE, BLOXBERG_TESTNET_POX10_UNSAFE, POLYGON_AMOY_POX10_UNSAFE)
 enclaves:  --securelock <name> (default PROJECT_NAME), --trustedzone <name> (default TRUSTED_ZONE_IMAGE);
            on an -unsafe network the default is each one's -unsafe variant
 key:       PRIVATE_KEY or ECLD_PRIVATE_KEY (a funded 0x key) from env / .env, else ENC_PRIVATE_KEY of .env

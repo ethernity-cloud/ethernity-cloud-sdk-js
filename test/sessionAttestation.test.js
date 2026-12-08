@@ -18,6 +18,7 @@ const MAINNETS = ['Bloxberg_Mainnet', 'Polygon_Mainnet'];
 const OFFERED_TESTNETS = [
   'Bloxberg_Testnet', 'Polygon_Amoy_Testnet', 'IoTeX_Testnet', 'Ethereum_Sepolia', 'LitVM_LiteForge',
   'Bloxberg_Testnet_Unsafe', 'LitVM_LiteForge_Unsafe', 'Ethereum_Sepolia_Unsafe', 'Polygon_Amoy_Testnet_Unsafe',
+  'Bloxberg_Testnet_Pox10_Unsafe', 'Polygon_Amoy_Pox10_Unsafe',
 ];
 const POX10_TESTNETS = ['Bloxberg_Testnet_Pox10', 'Polygon_Amoy_Pox10'];
 const PRODUCTION = '[hyperthreading, outdated-tcb, software-hardening-needed]';
