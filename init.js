@@ -339,8 +339,6 @@ const main = async () => {
   console.log(
     `Checking if the project name (image name ${imageName}) is available on the ${network} network and ownership...`,
   );
-  // const { execSync } = require('child_process');
-  // execSync(`python $(pwd)/node_modules/@ethernity-cloud/sdk-js/nodenithy/run/image_registry.py "${blockchainNetwork.replace(/ /g, "_")}" "${projectName.replace(/ /g, "-")}" v3`);
   const scriptPath = path.resolve(__dirname, "nodenithy/run/image_registry.js");
   // Spawn a new process to run the image_registry.js script
   const runChildProcess = () =>
