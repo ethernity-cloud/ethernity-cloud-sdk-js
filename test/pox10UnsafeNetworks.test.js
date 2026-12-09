@@ -171,12 +171,11 @@ test('image_registry.js binds the V1 image registry of the PoX 1.0 network, whos
   const from = text.indexOf('let BLOCKCHAIN_NETWORK');
   const to = text.indexOf('setVars();') + 'setVars();'.length;
   const bind = (name) => new Function('process', 'networkName',
-    `${text.slice(from, to)}\nBLOCKCHAIN_NETWORK = networkName; setVars(networkName);\nreturn { NETWORK_RPC, IMAGE_REGISTRY_ADDRESS, CHAIN_ID };`)(
+    `${text.slice(from, to)}\nBLOCKCHAIN_NETWORK = networkName; setVars(networkName);\nreturn { NETWORK_RPC, IMAGE_REGISTRY_ADDRESS };`)(
     { env: { BLOCKCHAIN_NETWORK: name } }, name);
-  for (const { name, sibling, registry, chainId } of NETWORKS) {
+  for (const { name, sibling, registry } of NETWORKS) {
     assert.deepEqual(bind(name), bind(sibling), name);
     assert.equal(bind(name).IMAGE_REGISTRY_ADDRESS, registry, name);
-    assert.equal(bind(name).CHAIN_ID, chainId, name);
   }
   // registerSecureLockImage: addImage under "v3" and under VERSION.
   assert.match(text, /await this\.write\('addImage', ipfsHash, certContent, version, imageName, dockerComposeHash, enclaveNameSecureLock, fee\);/);

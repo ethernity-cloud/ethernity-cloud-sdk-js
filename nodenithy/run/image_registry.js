@@ -13,9 +13,6 @@ const PRIVATE_KEY = process.env.PRIVATE_KEY || "";
 let BLOCKCHAIN_NETWORK = process.env.BLOCKCHAIN_NETWORK || "Bloxberg_Testnet";
 let NETWORK_RPC = "https://bloxberg.ethernity.cloud";
 let IMAGE_REGISTRY_ADDRESS = "0xa372a6e1Eb7Fcf343AF6b91E809b900C55001CD1"; // bloxberg testnet (ECImageRegistryV3)
-let CHAIN_ID = 8995;
-let GAS = 9000000;
-let GAS_PRICE = 1;
 
 function setVars(network = "") {
     if (BLOCKCHAIN_NETWORK.includes("Pox10")) {
@@ -24,14 +21,9 @@ function setVars(network = "") {
         if (BLOCKCHAIN_NETWORK.includes("Bloxberg")) {
             NETWORK_RPC = "https://bloxberg.ethernity.cloud";
             IMAGE_REGISTRY_ADDRESS = "0x7dBC1b591cc3b7136D863bc7430C6Db50E929665";
-            CHAIN_ID = 8995;
         } else if (BLOCKCHAIN_NETWORK.includes("Polygon")) {
-            // Amoy's base fee is about 30 gwei.
             NETWORK_RPC = "https://polygon-amoy-bor-rpc.publicnode.com";
             IMAGE_REGISTRY_ADDRESS = "0xa2EE2a9118d0011AF05a6196c862D37d8c29F8eC";
-            CHAIN_ID = 80002;
-            GAS = 20000000;
-            GAS_PRICE = 40000000010;
         }
     } else if (BLOCKCHAIN_NETWORK.includes("Bloxberg")) {
         // The bloxberg testnet reads ECImageRegistryV3; mainnet the original registry.
@@ -42,35 +34,21 @@ function setVars(network = "") {
         if (BLOCKCHAIN_NETWORK.includes("Mainnet")) {
             NETWORK_RPC = "https://polygon-bor-rpc.publicnode.com";
             IMAGE_REGISTRY_ADDRESS = "0x689f3806874d3c8A973f419a4eB24e6fBA7E830F";
-            CHAIN_ID = 137;
-            GAS = 20000000;
-            GAS_PRICE = 40500500010;
         } else {
-            // Amoy's ECImageRegistryV3 of 2026-10-28; the chain's base fee is
-            // about 30 gwei.
+            // Amoy's ECImageRegistryV3 of 2026-10-28.
             NETWORK_RPC = "https://polygon-amoy-bor-rpc.publicnode.com";
             IMAGE_REGISTRY_ADDRESS = "0x0C0f52ebd72cd2d2cBe94F385c9e23cec528b706";
-            CHAIN_ID = 80002;
-            GAS = 20000000;
-            GAS_PRICE = 40000000010;
         }
     } else if (BLOCKCHAIN_NETWORK.includes("LitVM")) {
         // LiteForge's RPC is Zeeve's (docs.litvm.com); the registry is the
         // ECImageRegistryV3 of 2026-10-12.
         NETWORK_RPC = "https://rpc.testnet.liteforge.zeeve.net/";
         IMAGE_REGISTRY_ADDRESS = "0xAf8Ce29103E1f59feDD49688ff070Ffc2346AF1D";
-        CHAIN_ID = 4441;
     } else if (BLOCKCHAIN_NETWORK.includes("Sepolia")) {
         // Sepolia's ECImageRegistryV3 of 2026-10-14; Tenderly's gateway serves
         // the log ranges publicnode prunes.
         NETWORK_RPC = "https://sepolia.gateway.tenderly.co";
         IMAGE_REGISTRY_ADDRESS = "0xa7E43a269E3307cf9d246b07df2B89CAA1b4C42F";
-        CHAIN_ID = 11155111;
-        // Sepolia's EVM charges storage-heavy calls several times the local
-        // EVM's gas (a contract creation about seven times); the base fee is
-        // under 0.0001 gwei, so 0.1 gwei is paid in full as the tip.
-        GAS = 20000000;
-        GAS_PRICE = 100000000;
     }
 }
 
@@ -152,30 +130,6 @@ class ImageRegistry {
         return JSON.parse(fs.readFileSync(filePath, 'utf8'));
     }
 
-    async addTrustedZoneCert(certContent, ipfsHash, imageName, dockerComposeHash, enclaveNameTrustedZone, fee) {
-        console.log("Adding trusted zone cert to image registry");
-        const nonce = await this.provider.getTransactionCount(this.acct.address);
-
-        const unicornTxn = this.imageRegistryContract.addTrustedZoneImage(
-            ipfsHash, certContent, "v3", imageName, dockerComposeHash, enclaveNameTrustedZone, fee
-        ).send({
-            gas: GAS,
-            chainId: CHAIN_ID,
-            nonce: nonce,
-            gasPrice: GAS_PRICE === 1 ? ethers.utils.parseUnits('1', 'mwei') : GAS_PRICE
-        });
-
-        console.log("transaction status: ", receipt.status);
-        console.log("transaction receipt: ", receipt);
-        if (receipt.status === 1) {
-            console.log("Adding trusted zone cert transaction was successful!");
-        } else {
-            console.log("Adding trusted zone cert transaction was UNSUCCESSFUL!");
-        }
-        const signedTxn = await this.acct.signTransaction(unicornTxn);
-        const receipt = await this.provider.sendTransaction(signedTxn.rawTransaction);
-    }
-
     // Record the securelock with its certificate on a V1 registry, in one
     // addImage call. A failure, including the registry's refusal, throws.
     async addSecureLockImageCert(certContent, ipfsHash, imageName, version, dockerComposeHash, enclaveNameSecureLock, fee) {
@@ -208,52 +162,6 @@ class ImageRegistry {
             console.error(e);
             console.log("Getting image cert transaction was UNSUCCESSFUL!");
         }
-    }
-
-    async validateSecureLockImageCert(certContent, ipfsHash, imageName, dockerComposeHash, enclaveNameSecureLock, fee) {
-        console.log("Validating secure lock image cert in image registry");
-        const nonce = await this.provider.getTransactionCount(this.acct.address);
-        const unicornTxn = this.imageRegistryContract.validateSecureLockImage(
-            ipfsHash, certContent, "v3", imageName, dockerComposeHash, enclaveNameSecureLock, fee
-        ).send({
-            gas: GAS,
-            chainId: CHAIN_ID,
-            nonce: nonce,
-            gasPrice: GAS_PRICE === 1 ? ethers.utils.parseUnits('1', 'mwei') : GAS_PRICE
-        });
-
-        console.log("transaction status: ", receipt.status);
-        console.log("transaction receipt: ", receipt);
-        if (receipt.status === 1) {
-            console.log("Validating secure lock image cert transaction was successful!");
-        } else {
-            console.log("Validating secure lock image cert transaction was UNSUCCESSFUL!");
-        }
-        const signedTxn = await this.acct.signTransaction(unicornTxn);
-        const receipt = await this.provider.sendTransaction(signedTxn.rawTransaction);
-    }
-
-    async addSecureLockAndValidateImageCert(certContent, ipfsHash, imageName, dockerComposeHash, enclaveNameSecureLock, fee) {
-        console.log("Adding and validating secure lock image cert in image registry");
-        const nonce = await this.provider.getTransactionCount(this.acct.address);
-        const unicornTxn = this.imageRegistryContract.addSecureLockAndValidateImage(
-            ipfsHash, certContent, "v3", imageName, dockerComposeHash, enclaveNameSecureLock, fee
-        ).send({
-            gas: GAS,
-            chainId: CHAIN_ID,
-            nonce: nonce,
-            gasPrice: GAS_PRICE === 1 ? ethers.utils.parseUnits('1', 'mwei') : GAS_PRICE
-        });
-
-        console.log("transaction status: ", receipt.status);
-        console.log("transaction receipt: ", receipt);
-        if (receipt.status === 1) {
-            console.log("Adding and validating secure lock image cert transaction was successful!");
-        } else {
-            console.log("Adding and validating secure lock image cert transaction was UNSUCCESSFUL!");
-        }
-        const signedTxn = await this.acct.signTransaction(unicornTxn);
-        const receipt = await this.provider.sendTransaction(signedTxn.rawTransaction);
     }
 
     // Where the image's developer fee is paid. The registry records the

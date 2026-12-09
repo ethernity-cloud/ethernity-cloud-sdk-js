@@ -24,19 +24,19 @@ const read = (file) => fs.readFileSync(new URL(file, import.meta.url), 'utf8');
 // each with the BLOCKCHAIN_NETWORK it writes, its kind, the trustedzone image
 // per service type, the SDK registry tag of that trustedzone in each build
 // (null where the build has none), the session tag, the name at the
-// extraction service and what image_registry.js binds (its RPC, image
-// registry, chain id, gas and gas price).
+// extraction service and what image_registry.js binds (its RPC and image
+// registry).
 const BLOXBERG_REGISTRY_VARS = (registry) => ({
-  NETWORK_RPC: 'https://bloxberg.ethernity.cloud', IMAGE_REGISTRY_ADDRESS: registry, CHAIN_ID: 8995, GAS: 9000000, GAS_PRICE: 1
+  NETWORK_RPC: 'https://bloxberg.ethernity.cloud', IMAGE_REGISTRY_ADDRESS: registry
 });
 const AMOY_REGISTRY_VARS = (registry) => ({
-  NETWORK_RPC: 'https://polygon-amoy-bor-rpc.publicnode.com', IMAGE_REGISTRY_ADDRESS: registry, CHAIN_ID: 80002, GAS: 20000000, GAS_PRICE: 40000000010
+  NETWORK_RPC: 'https://polygon-amoy-bor-rpc.publicnode.com', IMAGE_REGISTRY_ADDRESS: registry
 });
 const SEPOLIA_REGISTRY_VARS = {
-  NETWORK_RPC: 'https://sepolia.gateway.tenderly.co', IMAGE_REGISTRY_ADDRESS: '0xa7E43a269E3307cf9d246b07df2B89CAA1b4C42F', CHAIN_ID: 11155111, GAS: 20000000, GAS_PRICE: 100000000
+  NETWORK_RPC: 'https://sepolia.gateway.tenderly.co', IMAGE_REGISTRY_ADDRESS: '0xa7E43a269E3307cf9d246b07df2B89CAA1b4C42F'
 };
 const LITVM_REGISTRY_VARS = {
-  NETWORK_RPC: 'https://rpc.testnet.liteforge.zeeve.net/', IMAGE_REGISTRY_ADDRESS: '0xAf8Ce29103E1f59feDD49688ff070Ffc2346AF1D', CHAIN_ID: 4441, GAS: 9000000, GAS_PRICE: 1
+  NETWORK_RPC: 'https://rpc.testnet.liteforge.zeeve.net/', IMAGE_REGISTRY_ADDRESS: '0xAf8Ce29103E1f59feDD49688ff070Ffc2346AF1D'
 };
 const PUBLISHED_NETWORKS = [
   {
@@ -59,7 +59,7 @@ const PUBLISHED_NETWORKS = [
     tags: { nodenithy: 'polygon', pynithy: 'polygon' },
     sessionTag: 'mainnet', extraction: 'mainnet',
     registry: {
-      NETWORK_RPC: 'https://polygon-bor-rpc.publicnode.com', IMAGE_REGISTRY_ADDRESS: '0x689f3806874d3c8A973f419a4eB24e6fBA7E830F', CHAIN_ID: 137, GAS: 20000000, GAS_PRICE: 40500500010
+      NETWORK_RPC: 'https://polygon-bor-rpc.publicnode.com', IMAGE_REGISTRY_ADDRESS: '0x689f3806874d3c8A973f419a4eB24e6fBA7E830F'
     }
   },
   {
@@ -366,7 +366,7 @@ const registryVars = (file, envName, name) => {
   const to = text.indexOf('setVars();') + 'setVars();'.length;
   assert.ok(from >= 0 && to > from, `${file} has no setVars prelude`);
   const body = `${text.slice(from, to)}\nBLOCKCHAIN_NETWORK = networkName; setVars(networkName);\n`
-    + 'return { NETWORK_RPC, IMAGE_REGISTRY_ADDRESS, CHAIN_ID, GAS, GAS_PRICE };';
+    + 'return { NETWORK_RPC, IMAGE_REGISTRY_ADDRESS };';
   return new Function('process', 'networkName', body)({ env: envName ? { BLOCKCHAIN_NETWORK: envName } : {} }, name);
 };
 
@@ -473,7 +473,7 @@ test('each build names the published SDK registry tag of every network it builds
   }
 });
 
-test('image_registry.js binds every network to its published RPC, registry, chain and gas, and the PoX 1.0 networks to theirs', () => {
+test('image_registry.js binds every network to its published RPC and registry, and the PoX 1.0 networks to theirs', () => {
   const scripts = ['../nodenithy/run/image_registry.js', '../pynithy/run/image_registry.js'];
   assert.equal(read(scripts[0]), read(scripts[1]));
   for (const { name, registry } of NETWORKS) {
