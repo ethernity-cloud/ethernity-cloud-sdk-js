@@ -7,12 +7,9 @@
 try { if (process.stdout._handle && process.stdout._handle.setBlocking) process.stdout._handle.setBlocking(true); } catch (e) {}
 try { if (process.stderr._handle && process.stderr._handle.setBlocking) process.stderr._handle.setBlocking(true); } catch (e) {}
 
-require('dotenv').config();
-require('dotenv').config({path: './app/.env'});
-require('dotenv').config({path: '/app/.env'});
-
 const ethers = require('ethers');
 const crypto = require('crypto');
+const {isUtf8} = require('buffer');
 const fs = require("fs");
 const etny_crypto = require("./etny_crypto");
 const {DOReqMetadata, Order} = require("./models");
@@ -494,12 +491,15 @@ class EtnySecureLock {
         // read from process.env: the node supplies the environment, and an
         // override would let it choose the registry the trustedzone's
         // certificate comes from. Only the per-task values below are taken
-        // from the environment.
+        // from the environment, each in the form readEnv holds it to: the
+        // client challenge as it stands, and the order id, 1 to 20 decimal
+        // digits, as the BigInt of that decimal number, which the contract
+        // call encodes as a uint256 (ethers BigNumber.from).
         if (process.env.ETNY_CLIENT_CHALLENGE) {
-            this.client_challenge = process.env.ETNY_CLIENT_CHALLENGE.trim();
+            this.client_challenge = process.env.ETNY_CLIENT_CHALLENGE;
         }
         if (process.env.ETNY_ORDER_ID) {
-            this.order_id = parseInt(process.env.ETNY_ORDER_ID);
+            this.order_id = BigInt(process.env.ETNY_ORDER_ID);
         }
     }
 
@@ -508,7 +508,7 @@ class EtnySecureLock {
         console.log('SMART CONTRACT ADDRESS:', this.smart_contract_address);
         console.log('WEB3 PROVIDER:', this.web3_provider);
         console.log('ENCRYPTED CHALLENGE:', this.client_challenge);
-        console.log('ORDER ID:', this.order_id);
+        console.log('ORDER ID:', String(this.order_id));
     }
 
     initWeb3() {
@@ -524,30 +524,200 @@ class EtnySecureLock {
     // Everything else the securelock trusts is a build constant (chain id, PoX
     // contract, Image Registry, Web3 provider, ValidatorRegistry, bucket) or a
     // variable the CAS injects into the enclave process environment (ECAS_*,
-    // SCONE_*). Any key outside this set, and any key already present in
-    // process.env, is ignored.
+    // SCONE_*). The securelock reads the .env of its network's bucket, an
+    // order's, into which the node agent writes these two keys (mvp-pox-node
+    // utils.order_env). readEnvFile takes them from it and takes no other key;
+    // a value process.env holds for one of them is kept (readEnv).
     static NODE_ENV_ALLOWLIST = new Set([
-        'ETNY_MODE',
         'ETNY_ORDER_ID',
         'ETNY_CLIENT_CHALLENGE',
     ]);
+    // The keys the writers of a bucket .env write: the node agent
+    // (utils.order_env, utils.integration_env; ETNY_NGROK_AUTHTOKEN in the
+    // releases before mvp-pox-node 3f7af23), the probe of the agent's
+    // feature/matching (probe_run.probe_env) and the certificate harvest of
+    // etny-nodenithy's .gitlab/run.sh (ETNY_MODE, VERSION). readEnv logs the
+    // key of a line it does not take by name where it is one of these, and
+    // counts the others.
+    static WRITTEN_ENV_KEYS = new Set([
+        'ETNY_CHAIN_ID',
+        'ETNY_SMART_CONTRACT_ADDRESS',
+        'ETNY_WEB3_PROVIDER',
+        'ETNY_CLIENT_CHALLENGE',
+        'ETNY_ORDER_ID',
+        'ETNY_NODE_ADDRESS',
+        'ETNY_PROBE_FIRST',
+        'ETNY_NGROK_AUTHTOKEN',
+        'ETNY_RUN_INTEGRATION_TEST',
+        'ETNY_STORAGE_FREE_BYTES',
+        'ETNY_EPC_MIB',
+        'ETNY_MODE',
+        'VERSION',
+    ]);
+    // An order id of a .env: 1 to 20 decimal digits.
+    static ORDER_ID_FORM = /^[0-9]{1,20}$/;
+    // A client challenge of a .env: at most CLIENT_CHALLENGE_MAX_BYTES bytes
+    // of standard base64 (RFC 4648 section 4), '=' only as the last one or
+    // two characters, a length that is a multiple of 4 and zero bits under
+    // the padding. It is clause 1 of the form the validators open a stored
+    // challenge in (ethernity-cas client_challenge.rs parse_stored,
+    // base64_strict, MAX_STORED).
+    static CLIENT_CHALLENGE_FORM = /^(?:[A-Za-z0-9+\/]{4})*(?:[A-Za-z0-9+\/][AQgw]==|[A-Za-z0-9+\/]{2}[AEIMQUYcgkosw048]=)?$/;
+    static CLIENT_CHALLENGE_MAX_BYTES = 65536;
+    // The most bytes of a .env. The longest .env the node agent writes is an
+    // order's: the line of a challenge of CLIENT_CHALLENGE_MAX_BYTES bytes
+    // (65,559 bytes with its key, '=' and LF), the lines of the PoX address
+    // (71), the order id (at most 93), the node wallet (61) and the probe
+    // flag (19), and the lines of the chain id and the Web3 provider (35
+    // bytes besides the chain id's digits and the provider's URL): 65,838
+    // bytes and those two values, for which the bound leaves 65,234 bytes.
+    static ENV_FILE_MAX_BYTES = 131072;
+    // The white space readEnvFile looks for at the ends of a key: the
+    // characters Python's str.isspace() holds, and U+FEFF, which
+    // String.prototype.trim also removes.
+    static ENV_KEY_SPACE = String.fromCodePoint(0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x85,
+        0xa0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a,
+        0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff);
 
+    // The rule a value of the admitted key `key` breaks, or null where
+    // `value` is in its form: ETNY_ORDER_ID ORDER_ID_FORM;
+    // ETNY_CLIENT_CHALLENGE at most CLIENT_CHALLENGE_MAX_BYTES bytes of
+    // CLIENT_CHALLENGE_FORM. No form admits a NUL.
+    static envValueRefusal(key, value) {
+        if (key === 'ETNY_ORDER_ID') {
+            return EtnySecureLock.ORDER_ID_FORM.test(value) ? null : 'ETNY_ORDER_ID is not 1 to 20 decimal digits';
+        }
+        if (key === 'ETNY_CLIENT_CHALLENGE') {
+            // The form holds ASCII alone, one byte a character.
+            const inForm = value.length <= EtnySecureLock.CLIENT_CHALLENGE_MAX_BYTES
+                && EtnySecureLock.CLIENT_CHALLENGE_FORM.test(value);
+            return inForm ? null : 'ETNY_CLIENT_CHALLENGE is not at most 65536 bytes of standard base64';
+        }
+        return null;
+    }
+
+    // `key` with the characters of ENV_KEY_SPACE at its ends removed.
+    static keyWithoutSpace(key) {
+        let start = 0;
+        let end = key.length;
+        while (start < end && EtnySecureLock.ENV_KEY_SPACE.includes(key[start])) start += 1;
+        while (end > start && EtnySecureLock.ENV_KEY_SPACE.includes(key[end - 1])) end -= 1;
+        return key.slice(start, end);
+    }
+
+    // The values of the network bucket's .env, an order's, given as its
+    // bytes. The file is at most ENV_FILE_MAX_BYTES bytes of UTF-8. Its text
+    // is split into lines at LF alone, the text after the last LF a line
+    // where it is not empty; a CR right before an LF is dropped with it, but
+    // on the line of ETNY_CLIENT_CHALLENGE, where it stays in the value. A
+    // line is KEY=VALUE: the key is the text before its first '=' and the
+    // value the rest of the line, both as they stand. A line without '=', an
+    // empty line among them, gives nothing.
+    //
+    // Answers {refused}, the rule that refuses the file, naming no byte of
+    // it, by the first of these that holds: the file is longer than
+    // ENV_FILE_MAX_BYTES; it is not UTF-8; a key is an admitted key with
+    // characters of ENV_KEY_SPACE at its ends; an admitted key stands on two
+    // or more lines; the line after the line of ETNY_CLIENT_CHALLENGE is not
+    // the line of ETNY_ORDER_ID, or there is none; a taken value is outside
+    // its form (envValueRefusal, the keys in sorted order). Otherwise
+    // {taken, ignored}: taken the [key, value] lines of the keys of
+    // NODE_ENV_ALLOWLIST, ignored the keys of the other lines, each in the
+    // file's order.
+    static readEnvFile(bytes) {
+        if (bytes.length > EtnySecureLock.ENV_FILE_MAX_BYTES) {
+            return { refused: 'the .env is longer than 131072 bytes' };
+        }
+        if (!isUtf8(bytes)) {
+            return { refused: 'the .env is not UTF-8' };
+        }
+        const pieces = bytes.toString('utf8').split('\n');
+        const last = pieces.pop();
+        const line = (piece, ended) => {
+            const at = piece.indexOf('=');
+            if (at === -1) return null;
+            const key = piece.slice(0, at);
+            const value = piece.slice(at + 1);
+            const dropped = ended && value.endsWith('\r') && key !== 'ETNY_CLIENT_CHALLENGE';
+            return [key, dropped ? value.slice(0, -1) : value];
+        };
+        const lines = pieces.map((piece) => line(piece, true));
+        if (last !== '') lines.push(line(last, false));
+        const keyed = lines.filter((entry) => entry !== null);
+        const keys = keyed.map(([key]) => key);
+        for (const key of keys) {
+            const bare = EtnySecureLock.keyWithoutSpace(key);
+            if (bare !== key && EtnySecureLock.NODE_ENV_ALLOWLIST.has(bare)) {
+                return { refused: `a key is ${bare} with white space at its ends` };
+            }
+        }
+        for (const key of [...EtnySecureLock.NODE_ENV_ALLOWLIST].sort()) {
+            if (keys.filter((k) => k === key).length > 1) return { refused: `${key} stands on more than one line` };
+        }
+        const at = lines.findIndex((entry) => entry !== null && entry[0] === 'ETNY_CLIENT_CHALLENGE');
+        const after = lines[at + 1];
+        if (at !== -1 && (!after || after[0] !== 'ETNY_ORDER_ID')) {
+            return { refused: "the line after ETNY_CLIENT_CHALLENGE's is not ETNY_ORDER_ID's" };
+        }
+        const taken = keyed.filter(([key]) => EtnySecureLock.NODE_ENV_ALLOWLIST.has(key));
+        for (const [key, value] of [...taken].sort(([a], [b]) => (a < b ? -1 : 1))) {
+            const refused = EtnySecureLock.envValueRefusal(key, value);
+            if (refused !== null) return { refused };
+        }
+        return { taken, ignored: keys.filter((key) => !EtnySecureLock.NODE_ENV_ALLOWLIST.has(key)) };
+    }
+
+    // The rule a value process.env holds for a key of NODE_ENV_ALLOWLIST
+    // breaks (envValueRefusal, the keys in sorted order), or null where each
+    // such value is in its form.
+    static processEnvRefusal() {
+        for (const key of [...EtnySecureLock.NODE_ENV_ALLOWLIST].sort()) {
+            if (Object.prototype.hasOwnProperty.call(process.env, key)) {
+                const refused = EtnySecureLock.envValueRefusal(key, process.env[key]);
+                if (refused !== null) return refused;
+            }
+        }
+        return null;
+    }
+
+    // Reads the .env of the network's bucket as the bytes the store holds
+    // (readEnvFile). Answers false and sets nothing when the store answers
+    // no .env; when readEnvFile refuses the file, logged as `.env refused:
+    // <rule>`; and when a value process.env holds for a key of
+    // NODE_ENV_ALLOWLIST is outside its form, logged as `process environment
+    // refused: <rule>`. A rule names no value. Otherwise sets in process.env
+    // each taken key that process.env does not hold, sets etny_mode from
+    // process.env, logs the keys of the lines not taken (a key of
+    // WRITTEN_ENV_KEYS by name, the others counted) and answers true.
     async readEnv() {
         try {
             console.log('Getting .env if exists...');
-            const envFile = await this.swiftStreamService.getFileContent(this.etny_bucket, ".env");
-            console.log("Env:", envFile);
-            // Parsed in memory: dotenv.parse does not touch process.env.
-            const parsed = require('dotenv').parse(Buffer.from(envFile));
-            for (const [key, value] of Object.entries(parsed)) {
-                if (!EtnySecureLock.NODE_ENV_ALLOWLIST.has(key)) {
+            const envFile = await this.swiftStreamService.getFileContentBytes(this.etny_bucket, ".env");
+            const read = EtnySecureLock.readEnvFile(envFile);
+            if (read.refused) {
+                console.log(`.env refused: ${read.refused}`);
+                return false;
+            }
+            const environmentRefused = EtnySecureLock.processEnvRefusal();
+            if (environmentRefused !== null) {
+                console.log(`process environment refused: ${environmentRefused}`);
+                return false;
+            }
+            let others = 0;
+            for (const key of read.ignored) {
+                if (EtnySecureLock.WRITTEN_ENV_KEYS.has(key)) {
                     console.log(`Ignoring non-allowlisted .env key from the node bucket: ${key}`);
-                    continue;
+                } else {
+                    others += 1;
                 }
-                if (Object.prototype.hasOwnProperty.call(process.env, key)) {
-                    continue;
+            }
+            if (others > 0) {
+                console.log(`Ignoring ${others} .env lines whose key no writer writes`);
+            }
+            for (const [key, value] of read.taken) {
+                if (!Object.prototype.hasOwnProperty.call(process.env, key)) {
+                    process.env[key] = value;
                 }
-                process.env[key] = value;
             }
 
             this.version = 'v3';
