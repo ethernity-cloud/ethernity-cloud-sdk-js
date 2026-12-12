@@ -123,7 +123,6 @@ function loadTemplate({ store = null } = {}) {
 
   const storeOf = store || (() => new mods.esrLocal.MemSwift());
   const standIns = {
-    dotenv: { config: () => ({}), parse: require('dotenv').parse },
     './etny_crypto': { ...cryptoStub, ...sealing },
     './swift_stream_service': class SwiftStreamService {
       constructor() { return storeOf(); }
