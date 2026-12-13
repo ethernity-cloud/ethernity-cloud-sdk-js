@@ -4,6 +4,8 @@ const { config } = require('dotenv');
 const fs = require('fs');
 const path = require('path');
 const { isRevert, revertReason } = require('../../revert.js');
+const { seedingOpen, seedingRefusal } = require('../../registrySeeding.js');
+const { EPC_SETTING, epcUnitsOfSetting, recordEpcNeed } = require('../../registryEpc.js');
 
 config();
 
@@ -369,6 +371,23 @@ class ImageRegistry {
         }
 
         const imageRegistry = new ImageRegistry();
+        // Exits 1 with the refusal while the registry is seeding its
+        // securelock name owners (registrySeeding.js), and when its answer
+        // cannot be read; 0 when it takes registrations.
+        if (action === 'checkSeeding') {
+            let seeding;
+            try {
+                seeding = await seedingOpen(imageRegistry.provider, IMAGE_REGISTRY_ADDRESS);
+            } catch (e) {
+                console.error(`Could not read whether the image registry ${IMAGE_REGISTRY_ADDRESS} is seeding: ${e.reason || e.message}`);
+                process.exit(1);
+            }
+            if (seeding) {
+                console.error(`Error: ${seedingRefusal(IMAGE_REGISTRY_ADDRESS)}`);
+                process.exit(1);
+            }
+            process.exit(0);
+        }
         // Whether the registry records images before their certificate.
         if (action === 'isV2') {
             try {
@@ -395,6 +414,22 @@ class ImageRegistry {
                 }
             } catch (e) {
                 console.error(`Could not register the image: ${e.reason || e.message}`);
+                process.exit(1);
+            }
+            process.exit(0);
+        }
+        // Record the EPC need ECLD_EPC_MIB states for the registered image
+        // IPFS_HASH (registryEpc.js recordEpcNeed): exits 1 when a need
+        // recorded already differs, when the write is refused and when the
+        // registry's answer cannot be read.
+        if (action === 'recordEpcNeed') {
+            try {
+                const told = await recordEpcNeed(imageRegistry.provider, IMAGE_REGISTRY_ADDRESS,
+                    process.env.IPFS_HASH || "", epcUnitsOfSetting(process.env[EPC_SETTING]),
+                    (method, ...args) => imageRegistry.write(method, ...args));
+                if (told) console.log(told);
+            } catch (e) {
+                console.error(`Error: ${e.message}`);
                 process.exit(1);
             }
             process.exit(0);

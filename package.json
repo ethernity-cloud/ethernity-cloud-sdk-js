@@ -39,6 +39,8 @@
     "localKubo.js",
     "localRegistry.js",
     "revert.js",
+    "registrySeeding.js",
+    "registryEpc.js",
     "payloadLint.mjs",
     "!**/__pycache__/**",
     "!**/*.pyc"

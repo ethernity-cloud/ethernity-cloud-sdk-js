@@ -85,6 +85,8 @@ function load(script, network, chain = {}) {
     web3: {},
     dotenv: { config() {} },
     '../../revert.js': require('../revert.js'),
+    '../../registrySeeding.js': require('../registrySeeding.js'),
+    '../../registryEpc.js': require('../registryEpc.js'),
     fs,
     path,
   };
