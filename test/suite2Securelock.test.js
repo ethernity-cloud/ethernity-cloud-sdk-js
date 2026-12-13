@@ -1,0 +1,259 @@
+// The nodenithy securelock's suite-2 primitives against the vectors of
+// pox-smart-contract-litvm spec at SUITE2_COMMIT (handover.json, key-set.json),
+// read with `git show` from the checkout test/helpers/litvmCheckout.js finds:
+// the key pair of every image seed (hybrid_kem.js over mlkem_standin.js, the
+// stand-in of the mlkem.node addon), the opening of task.securelock and its
+// PSK, the ready object sealed to the trustedzone's key with the vector's
+// randomness and its two directions' keys, every ECH2 object read or sealed
+// (suite2_handover.js), the forgery, the second start and the envelopes'
+// refusals; the value of every image, the readers' checks K1 to K7 on the
+// attested and the -unsafe road and the harvest's reading (key_set.js).
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('crypto');
+const path = require('path');
+const { spawnSync } = require('child_process');
+const { ethers } = require('ethers');
+const { SUITE2_COMMIT, suite2Spec } = require('./helpers/litvmCheckout');
+const standin = require('./helpers/mlkem_standin');
+
+const SRC = path.join(__dirname, '..', 'nodenithy', 'build', 'securelock', 'src');
+const hybrid_kem = require(path.join(SRC, 'hybrid_kem'));
+const hpke = require(path.join(SRC, 'hpke'));
+const s2 = require(path.join(SRC, 'suite2_handover'));
+const key_set = require(path.join(SRC, 'key_set'));
+
+const handover = suite2Spec('handover.json');
+const keySet = suite2Spec('key-set.json');
+const skip = handover && keySet ? false : `no pox-smart-contract-litvm checkout holding ${SUITE2_COMMIT}`;
+
+const hex = (value) => Buffer.from(String(value).replace(/^0x/, ''), 'hex');
+const zeroX = (bytes) => `0x${Buffer.from(bytes).toString('hex')}`;
+const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest();
+
+// `count` bytes of keccak256 of "handover <label>", chained (handover.json
+// vectors.labelsRule).
+function bytesOf(label, count) {
+  const out = [];
+  let h = ethers.utils.id(`handover ${label}`);
+  while (out.length < count) {
+    out.push(...ethers.utils.arrayify(h));
+    h = ethers.utils.keccak256(h);
+  }
+  return Buffer.from(out.slice(0, count));
+}
+
+test.describe('suite-2 primitives of the nodenithy securelock', { skip }, () => {
+  const v = handover && handover.vectors;
+  const images = keySet && keySet.vectors.images;
+  const seedOf = (which) => hex(images[which].seed);
+  const at = (extra) => ({ chainId: v.chainId, pox: v.pox, mlkem: standin, ...extra });
+
+  test('key-set.json: the key pair of every image seed is its public key, its value and the value\'s SHA-256', () => {
+    for (const which of ['securelock', 'trustedzone', 'anotherTrustedzone', 'unsafeTrustedzone', 'unsafeSecurelock']) {
+      const { publicKey } = hybrid_kem.keyPair(seedOf(which), standin);
+      assert.equal(zeroX(publicKey), images[which].publicKey, which);
+      const value = key_set.valueOf(1, publicKey);
+      assert.equal(zeroX(value), images[which].value, which);
+      assert.equal(zeroX(sha256(value)), images[which].valueSha256, which);
+      assert.equal(key_set.harvestLine(publicKey), images[which].harvestLine, which);
+    }
+  });
+
+  test('handover.json task: the securelock opens task.securelock with its seed, its plaintext the four members, its info, PSK and psk_id the vector\'s', () => {
+    const task = hex(v.task.envelope);
+    const opened = s2.openEnvelope(task, at({ kind: s2.KIND_TASK, orderId: v.orderId, seed: seedOf('securelock') }));
+    assert.equal(opened.why, null);
+    assert.equal(opened.plaintext.toString('utf8'), v.task.plaintext);
+    assert.deepEqual(s2.readTaskPlaintext(opened.plaintext, v.orderId), { orderId: v.orderId, challenge: v.enclaveChallenge, caller: v.caller });
+    assert.equal(zeroX(s2.sealInfo({ chainId: v.chainId, pox: v.pox, header: task.subarray(0, 31) })), v.task.info);
+    assert.equal(zeroX(s2.pskOf(opened.context)), v.task.psk);
+    assert.equal(zeroX(s2.pskIdOf(task)), v.task.pskId);
+    assert.equal(zeroX(hybrid_kem.decapsulate(task.subarray(31, 31 + 1665), seedOf('securelock'), standin)), v.task.sharedSecret);
+  });
+
+  test('handover.json ready: the securelock\'s ready object with the vector\'s randomness is the vector\'s envelope, and its context gives the key, the base nonce, Kf and Kb', () => {
+    const task = hex(v.task.envelope);
+    const opened = s2.openEnvelope(task, at({ kind: s2.KIND_TASK, orderId: v.orderId, seed: seedOf('securelock') }));
+    const ready = s2.sealEnvelope(at({
+      kind: s2.KIND_READY, publicKey: hex(images.trustedzone.publicKey), keyVersion: v.keys.trustedzoneKeyVersion, orderId: v.orderId,
+      plaintext: Buffer.from(v.ready.plaintext, 'utf8'), psk: s2.pskOf(opened.context), pskId: s2.pskIdOf(task), randomness: hex(v.ready.randomness),
+    }));
+    assert.equal(zeroX(ready.envelope), v.ready.envelope);
+    assert.equal(zeroX(ready.context.key), v.ready.key);
+    assert.equal(zeroX(ready.context.baseNonce), v.ready.baseNonce);
+    const { kf, kb } = s2.directionKeysOf(ready.context);
+    assert.equal(zeroX(kf), v.ready.kf);
+    assert.equal(zeroX(kb), v.ready.kb);
+    assert.equal(zeroX(s2.sealInfo({ chainId: v.chainId, pox: v.pox, header: ready.envelope.subarray(0, 31) })), v.ready.info);
+    // The trustedzone's reading of it: kind 0x06 under its seed, the PSK and psk_id.
+    const atTrustedzone = s2.openEnvelope(ready.envelope, at({ kind: s2.KIND_READY, orderId: v.orderId, seed: seedOf('trustedzone'), psk: s2.pskOf(opened.context), pskId: s2.pskIdOf(task) }));
+    assert.equal(atTrustedzone.why, null);
+    assert.equal(atTrustedzone.plaintext.toString('utf8'), v.ready.plaintext);
+    assert.deepEqual(s2.directionKeysOf(atTrustedzone.context), { kf, kb });
+  });
+
+  test('handover.json objects: every ECH2 object reads as the vector states; the securelock\'s back objects are the vector\'s bytes', () => {
+    const kf = hex(v.ready.kf);
+    const kb = hex(v.ready.kb);
+    const forward = (name, last = null, key = kf) => ({ key, direction: s2.FORWARD, name, last });
+    const back = (name, last = null) => ({ key: kb, direction: s2.BACK, name, last });
+    const byName = Object.fromEntries(v.objects.map((o) => [o.name, o]));
+    const payloadPt = bytesOf('payload', 1048576 + 4096);
+    const payload = s2.sealObject({ key: kf, direction: s2.FORWARD, name: 'payload.etny.securelock', counter: 0, plaintext: payloadPt });
+    const full = s2.sealObject({ key: kf, direction: s2.FORWARD, name: 'payload.etny.securelock', counter: 0, plaintext: bytesOf('one full chunk', 1048576) });
+    // The payload with the last flag on its first chunk, sealed here.
+    const head = payload.subarray(0, 19 + 23);
+    const flagged = Buffer.concat([head,
+      hpke.seal(kf, Buffer.concat([hpke.uint(0, 8), hpke.uint(0, 4)]), Buffer.concat([head, Buffer.from([1])]), payloadPt.subarray(0, 1048576)),
+      hpke.seal(kf, Buffer.concat([hpke.uint(0, 8), hpke.uint(1, 4)]), Buffer.concat([head, Buffer.from([1])]), payloadPt.subarray(1048576))]);
+    assert.equal(zeroX(sha256(payload)), byName.payload.sha256);
+    assert.equal(zeroX(sha256(full)), byName['payload-one-full-chunk'].sha256);
+    assert.equal(zeroX(sha256(flagged)), byName['payload-last-flag-first'].sha256);
+    const channel = new s2.HandoverChannel({ kf, kb });
+    assert.equal(zeroX(channel.sealBack('result.txt.securelock', Buffer.from('Hello, World!', 'utf8'))), byName.result.hex);
+    assert.equal(zeroX(channel.sealBack('result_code.txt.securelock', Buffer.from('0', 'utf8'))), byName['result-code'].hex);
+    const reads = {
+      payload: [payload, forward('payload.etny.securelock')],
+      input: [hex(byName.input.hex), forward('input.txt.securelock')],
+      'payload-one-full-chunk': [full, forward('payload.etny.securelock')],
+      result: [hex(byName.result.hex), back('result.txt.securelock')],
+      'result-code': [hex(byName['result-code'].hex), back('result_code.txt.securelock')],
+      'input-under-another-name': [hex(byName['input-under-another-name'].hex), forward('payload.etny.securelock')],
+      'input-counter-not-above': [hex(byName['input-counter-not-above'].hex), forward('input.txt.securelock', 1)],
+      'payload-last-flag-first': [flagged, forward('payload.etny.securelock')],
+      'input-chunk-bit': [hex(byName['input-chunk-bit'].hex), forward('input.txt.securelock')],
+      'result-as-forward': [hex(byName['result-as-forward'].hex), forward('result.txt.securelock', null, kb)],
+      'input-under-kb': [hex(byName['input-under-kb'].hex), forward('input.txt.securelock', null, kb)],
+    };
+    assert.deepEqual(Object.keys(reads).sort(), Object.keys(byName).sort());
+    for (const [name, [bytes, how]] of Object.entries(reads)) {
+      const read = s2.readObject(bytes, how);
+      const expected = byName[name].expected;
+      if (expected.opens) {
+        assert.equal(read.why, null, name);
+        assert.equal(read.counter.toString(), String(expected.counter), name);
+        assert.equal(zeroX(sha256(read.plaintext)), expected.plaintextSha256, name);
+      } else {
+        assert.equal(read.why, expected.why, name);
+      }
+    }
+  });
+
+  test('handover.json objects: the channel takes a forward object once under its name and refuses a counter not above the last it took', () => {
+    const channel = new s2.HandoverChannel({ kf: hex(v.ready.kf), kb: hex(v.ready.kb) });
+    const input = hex(v.objects.find((o) => o.name === 'input').hex);
+    assert.equal(channel.readForward('input.txt.securelock', input).plaintext.toString('utf8'), '{"input":"session-free task input"}');
+    assert.equal(channel.readForward('input.txt.securelock', input).why, 'counter');
+    assert.equal(channel.readForward('payload.etny.securelock', input).why, 'name');
+  });
+
+  test('handover.json forgery: the securelock opens a task.securelock of a party with no trustedzone key, its ready object to that PSK is the vector\'s, and the party\'s payload does not open under its Kf', () => {
+    const forged = hex(v.forgery.forgedTask);
+    const opened = s2.openEnvelope(forged, at({ kind: s2.KIND_TASK, orderId: v.orderId, seed: seedOf('securelock') }));
+    assert.equal(opened.why === null, v.forgery.securelockOpensTask);
+    const ready = s2.sealEnvelope(at({
+      kind: s2.KIND_READY, publicKey: hex(images.trustedzone.publicKey), keyVersion: 1, orderId: v.orderId,
+      plaintext: Buffer.from(v.ready.plaintext, 'utf8'), psk: s2.pskOf(opened.context), pskId: s2.pskIdOf(forged), randomness: bytesOf('ready to forged randomness', 80),
+    }));
+    assert.equal(zeroX(ready.envelope), v.forgery.readyToForged);
+    const { kf } = s2.directionKeysOf(ready.context);
+    assert.equal(zeroX(kf), v.forgery.securelockKf);
+    const read = s2.readObject(hex(v.forgery.partyPayload), { key: kf, direction: s2.FORWARD, name: 'payload.etny.securelock', last: null });
+    assert.equal(read.why, v.forgery.expected);
+  });
+
+  test('handover.json secondStart: a second ready object on the same task.securelock gives other keys, and a back object under the second Kb does not read under the first', () => {
+    const task = hex(v.task.envelope);
+    const opened = s2.openEnvelope(task, at({ kind: s2.KIND_TASK, orderId: v.orderId, seed: seedOf('securelock') }));
+    const second = s2.sealEnvelope(at({
+      kind: s2.KIND_READY, publicKey: hex(images.trustedzone.publicKey), keyVersion: 1, orderId: v.orderId,
+      plaintext: Buffer.from(v.ready.plaintext, 'utf8'), psk: s2.pskOf(opened.context), pskId: s2.pskIdOf(task), randomness: bytesOf('second ready randomness', 80),
+    }));
+    assert.equal(zeroX(second.envelope), v.secondStart.ready);
+    const keys = s2.directionKeysOf(second.context);
+    assert.equal(zeroX(keys.kf), v.secondStart.kf);
+    assert.equal(zeroX(keys.kb), v.secondStart.kb);
+    assert.equal(v.secondStart.differ, !keys.kf.equals(hex(v.ready.kf)) && !keys.kb.equals(hex(v.ready.kb)));
+    assert.equal(s2.readObject(hex(v.secondStart.backObject), { key: hex(v.ready.kb), direction: s2.BACK, name: 'result.txt.securelock', last: null }).why, v.secondStart.expected);
+  });
+
+  test('handover.json refusals: task.securelock for order 8, a ready object of another run and task.securelock read as a ready object', () => {
+    const task = hex(v.task.envelope);
+    const ready = hex(v.ready.envelope);
+    const forged = hex(v.forgery.forgedTask);
+    const forgedContext = s2.openEnvelope(forged, at({ kind: s2.KIND_TASK, orderId: v.orderId, seed: seedOf('securelock') })).context;
+    const psk = hex(v.task.psk);
+    const pskId = hex(v.task.pskId);
+    const outcome = {
+      'task-for-order-8': s2.openEnvelope(task, at({ kind: s2.KIND_TASK, orderId: v.orderId + 1, seed: seedOf('securelock') })).why,
+      'ready-of-another-run': s2.openEnvelope(ready, at({ kind: s2.KIND_READY, orderId: v.orderId, seed: seedOf('trustedzone'), psk: s2.pskOf(forgedContext), pskId: s2.pskIdOf(forged) })).why,
+      'task-as-ready': s2.openEnvelope(task, at({ kind: s2.KIND_READY, orderId: v.orderId, seed: seedOf('trustedzone'), psk, pskId })).why,
+    };
+    for (const refusal of v.refusals) assert.equal(outcome[refusal.name], refusal.expected, refusal.name);
+    assert.equal(Object.keys(outcome).length, v.refusals.length);
+  });
+
+  test('task.securelock\'s plaintext: another order, another member order, white space, an upper-case caller and another hand-over version are refused', () => {
+    const good = Buffer.from(v.task.plaintext, 'utf8');
+    assert.notEqual(s2.readTaskPlaintext(good, v.orderId), null);
+    assert.equal(s2.readTaskPlaintext(good, v.orderId + 1), null);
+    for (const text of [
+      v.task.plaintext.replace('"handover":3', '"handover":2'),
+      v.task.plaintext.replace(v.caller, v.caller.toUpperCase().replace('0X', '0x')),
+      v.task.plaintext.replace(',"caller"', ', "caller"'),
+      `{"challenge":"${v.enclaveChallenge}","order_id":${v.orderId},"caller":"${v.caller}","handover":3}`,
+      v.task.plaintext.replace(`"challenge":"${v.enclaveChallenge}"`, '"challenge":""'),
+    ]) {
+      assert.equal(s2.readTaskPlaintext(Buffer.from(text, 'utf8'), v.orderId), null, text);
+    }
+  });
+
+  test('hybrid_kem.js: an encapsulation to a key with an off-curve point, a coefficient of 3,329 or with randomness whose scalar is 0 throws; fresh randomness gives a scalar', () => {
+    const key = hex(images.trustedzone.publicKey);
+    const off = Buffer.from(key);
+    off[1664] ^= 0x01;
+    assert.throws(() => hybrid_kem.encapsulate(off, hex(v.ready.randomness), standin), /not a point of P-384/);
+    const coefficient = Buffer.from(key);
+    coefficient[0] = 0x01;
+    coefficient[1] = (coefficient[1] & 0xf0) | 0x0d;
+    assert.throws(() => hybrid_kem.encapsulate(coefficient, hex(v.ready.randomness), standin), /modulus check/);
+    assert.throws(() => hybrid_kem.encapsulate(key, Buffer.concat([hex(v.ready.randomness).subarray(0, 32), Buffer.alloc(48)]), standin), /no P-384 scalar/);
+    const fresh = hybrid_kem.freshRandomness();
+    assert.equal(fresh.length, 80);
+    const { enc, sharedSecret } = hybrid_kem.encapsulate(key, fresh, standin);
+    assert.ok(hybrid_kem.decapsulate(enc, seedOf('trustedzone'), standin).equals(sharedSecret));
+  });
+
+  test('key-set.json readers: every case\'s first failing check on the attested road and on the -unsafe road', () => {
+    const valueOf = (c) => (c.valueIs ? hex(c.valueIs.split('.').reduce((o, k) => o[k], keySet.vectors)) : hex(c.value));
+    const recordOf = (c) => ({ version: c.record.version, key: hex(c.record.key) });
+    for (const c of keySet.vectors.readers.cases) {
+      assert.equal(key_set.checkValue(valueOf(c), { session: c.session, record: recordOf(c) }), c.expected, c.name);
+    }
+    for (const c of keySet.vectors.unsafe.readers.cases) {
+      assert.equal(key_set.checkValue(valueOf(c), { session: c.session, record: recordOf(c), unsafe: true }), c.expected, c.name);
+    }
+    assert.equal(key_set.recordNameOf(images.securelock.session), images.securelock.recordName);
+    assert.equal(key_set.recordNameOf(images.trustedzone.session), images.trustedzone.recordName);
+  });
+
+  test('key-set.json harvest: the key, or none and why, of every output, on both roads', () => {
+    for (const c of [...keySet.vectors.harvest.cases, ...keySet.vectors.unsafe.harvest.cases]) {
+      const read = key_set.readHarvest(c.output);
+      if (c.expected.key === null) {
+        assert.deepEqual({ key: read.key, why: read.why }, { key: null, why: c.expected.why }, c.name);
+      } else {
+        assert.equal(read.why, null, c.name);
+        assert.equal(read.key.toString('hex'), c.expected.key, c.name);
+      }
+    }
+  });
+
+  test('mlkem.js loads mlkem.node at its first call, not when it is required: where the addon is absent a call throws', () => {
+    const call = spawnSync(process.execPath, ['-e', "require('./mlkem').keyPair1024(Buffer.alloc(64));"], { cwd: SRC, encoding: 'utf8' });
+    assert.notEqual(call.status, 0);
+    assert.match(call.stderr, /Failed to load mlkem\.node addon/);
+    assert.equal(spawnSync(process.execPath, ['-e', "require('./mlkem');"], { cwd: SRC, encoding: 'utf8' }).status, 0);
+  });
+});

@@ -34,10 +34,12 @@ ENV SODIUM_INSTALL=system
 WORKDIR /etny-securelock
 
 # Core securelock runtime deps + PyInstaller (built here, off-SCONE, where pip
-# and native builds work normally).
+# and native builds work normally). cryptography is 50.0.2, the version the
+# etny-pynithy trustedzone pins: src/suite2.py takes ML-KEM-1024 from it
+# (from 47.0.0, with OpenSSL 3.5 or later in its wheels from 48.0.0).
 RUN pip install --no-cache-dir \
       pyinstaller \
-      python-dotenv "web3>=6" cryptography ecdsa pyasn1 tinyec minio pynacl
+      python-dotenv "web3>=6" cryptography==50.0.2 ecdsa pyasn1 tinyec minio pynacl
 
 # User-supplied additional modules (the customization hook).
 COPY ./src/serverless/requirements.txt /requirements.txt

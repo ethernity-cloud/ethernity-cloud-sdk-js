@@ -33,4 +33,19 @@ function shownAt(checkout, file, commit = SOURCE_COMMIT) {
   }
 }
 
-module.exports = { LITVM_ENV, SOURCE_COMMIT, litvmCheckout, shownAt };
+// The commit of pox-smart-contract-litvm whose suite-2 specification files
+// (handover.json, key-set.json, suite2-envelope.json, heartbeat.json,
+// secret-kinds.json, abi-selectors.json) the securelock's suite-2 tests read
+// with `git show`.
+const SUITE2_COMMIT = 'c4a7d918';
+
+// The parsed spec/<name> of SUITE2_COMMIT, or null where no checkout holds
+// it.
+function suite2Spec(name) {
+  const checkout = litvmCheckout();
+  if (checkout === null) return null;
+  const bytes = shownAt(checkout, `spec/${name}`, SUITE2_COMMIT);
+  return bytes === null ? null : JSON.parse(bytes.toString('utf8'));
+}
+
+module.exports = { LITVM_ENV, SOURCE_COMMIT, SUITE2_COMMIT, litvmCheckout, shownAt, suite2Spec };

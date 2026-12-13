@@ -1,0 +1,233 @@
+'use strict';
+// The securelock's side of the suite-2 hand-over (pox-smart-contract-litvm
+// spec handover.json, suite2-envelope.json): the envelope ECE2 of kinds 0x05
+// (task.securelock, which the trustedzone seals to this securelock's key,
+// mode 0x00) and 0x06 (securelock.ready.securelock, which this securelock
+// seals to the trustedzone's key, mode 0x01 under the PSK exported from the
+// first), the keys of the two directions exported from the second (Kf, the
+// trustedzone to the securelock; Kb, the securelock to the trustedzone), and
+// the ECH2 objects that carry every later object under them. No signature is
+// carried between the enclaves.
+const crypto = require('crypto');
+const hpke = require('./hpke');
+const hybrid_kem = require('./hybrid_kem');
+
+const ENVELOPE_MAGIC = 'ECE2';
+const ENVELOPE_FORMAT = 0x01;
+const HEADER_BYTES = 31;
+const KIND_TASK = 0x05;
+const KIND_READY = 0x06;
+// The mode of each kind of the envelope (suite2-envelope.json kinds).
+const MODE_OF_KIND = { 0x01: 0x00, 0x02: 0x00, 0x03: 0x00, 0x04: 0x00, 0x05: 0x00, 0x06: 0x01 };
+
+const OBJECT_MAGIC = 'ECH2';
+const OBJECT_FORMAT = 0x01;
+const FORWARD = 0x01;
+const BACK = 0x02;
+const CHUNK = 1048576;
+
+const TASK_OBJECT = 'task.securelock';
+const READY_OBJECT = 'securelock.ready.securelock';
+
+// "<label>" || 0x00, the labels of suite 2 (proof-tags.json labels).
+const label = (text) => Buffer.concat([Buffer.from(text, 'ascii'), Buffer.from([0])]);
+const SEAL_LABEL = label('ecld-s2-seal');
+const PSK_ID_LABEL = label('ecld-s2-handover');
+const PSK_EXPORT = label('ecld-s2-handover-psk');
+const FORWARD_EXPORT = label('ecld-s2-handover-forward');
+const BACK_EXPORT = label('ecld-s2-handover-back');
+const PSK_BYTES = 48;
+const DIRECTION_KEY_BYTES = 32;
+
+const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest();
+
+function addressBytes(address) {
+    const hex = String(address).replace(/^0x/, '');
+    if (!/^[0-9a-fA-F]{40}$/.test(hex)) throw new Error(`${address} is no address`);
+    return Buffer.from(hex, 'hex');
+}
+
+// The envelope's bytes 0 to 30: "ECE2", 0x01, kem_id, kdf_id, aead_id, the
+// mode, the kind, keyVersion (4), orderId (8), encLen (2), ctLen (4).
+function envelopeHeader({ kind, keyVersion, orderId, ctLen }) {
+    return Buffer.concat([Buffer.from(ENVELOPE_MAGIC, 'ascii'), Buffer.from([ENVELOPE_FORMAT]),
+        hpke.uint(hybrid_kem.KEM_MLKEM1024_P384, 2), hpke.uint(hpke.KDF_HKDF_SHA384, 2), hpke.uint(hpke.AEAD_AES_256_GCM, 2),
+        Buffer.from([MODE_OF_KIND[kind], kind]), hpke.uint(keyVersion, 4), hpke.uint(orderId, 8),
+        hpke.uint(hybrid_kem.ENC_BYTES, 2), hpke.uint(ctLen, 4)]);
+}
+
+// The info of an envelope of kind 0x05 or 0x06: "ecld-s2-seal" 0x00, the
+// chain id (32 bytes), the PoX (20) and the header's bytes 0 to 24: 90 bytes.
+const sealInfo = ({ chainId, pox, header }) => Buffer.concat([SEAL_LABEL, hpke.uint(chainId, 32), addressBytes(pox), header.subarray(0, 25)]);
+
+// Seals `plaintext` as one message of `kind` (0x05 or 0x06) to the 1,665-byte
+// `publicKey` with the 80 bytes of `randomness`, mode 0x01 with psk and
+// psk_id for kind 0x06: { envelope, context }.
+function sealEnvelope({ kind, publicKey, keyVersion, orderId, chainId, pox, plaintext, psk, pskId, randomness, mlkem }) {
+    if (kind !== KIND_TASK && kind !== KIND_READY) throw new Error(`the securelock seals no envelope of kind ${kind}`);
+    const header = envelopeHeader({ kind, keyVersion, orderId, ctLen: plaintext.length + hpke.NT });
+    const info = sealInfo({ chainId, pox, header });
+    const { enc, sharedSecret } = hybrid_kem.encapsulate(publicKey, randomness, mlkem);
+    const context = hpke.keySchedule(hybrid_kem.KEM_MLKEM1024_P384, MODE_OF_KIND[kind], sharedSecret, info, psk, pskId);
+    const envelope = Buffer.concat([header, enc, hpke.seal(context.key, hpke.nonceOf(context, 0), header, plaintext)]);
+    return { envelope, context };
+}
+
+// Opens the one-message envelope `envelope` expected as `kind` (0x05 or
+// 0x06) for `orderId` with the key pair of `seed`, by the opener's tests of
+// suite2-envelope.json in their order: { plaintext, context, why: null }, or
+// { why } with the first test that fails (form, suite, kind, orderId,
+// lengths, point, aead).
+function openEnvelope(envelope, { kind, orderId, seed, chainId, pox, psk, pskId, mlkem }) {
+    const fail = (why) => ({ plaintext: null, context: null, why });
+    if (envelope.length < HEADER_BYTES || envelope.subarray(0, 4).toString('latin1') !== ENVELOPE_MAGIC || envelope[4] !== ENVELOPE_FORMAT) return fail('form');
+    if (envelope.readUInt16BE(5) !== hybrid_kem.KEM_MLKEM1024_P384 || envelope.readUInt16BE(7) !== hpke.KDF_HKDF_SHA384
+        || envelope.readUInt16BE(9) !== hpke.AEAD_AES_256_GCM || envelope[11] !== MODE_OF_KIND[envelope[12]]) return fail('suite');
+    if (envelope[12] !== kind) return fail('kind');
+    if (envelope.readBigUInt64BE(17) !== BigInt(orderId)) return fail('orderId');
+    const encLen = envelope.readUInt16BE(25);
+    const ctLen = envelope.readUInt32BE(27);
+    if (encLen !== hybrid_kem.ENC_BYTES || envelope.length !== HEADER_BYTES + encLen + ctLen) return fail('lengths');
+    const enc = envelope.subarray(HEADER_BYTES, HEADER_BYTES + encLen);
+    if (!hybrid_kem.p384PointValid(enc.subarray(encLen - 97))) return fail('point');
+    const header = envelope.subarray(0, HEADER_BYTES);
+    const info = sealInfo({ chainId, pox, header });
+    const context = hpke.keySchedule(hybrid_kem.KEM_MLKEM1024_P384, envelope[11], hybrid_kem.decapsulate(enc, seed, mlkem), info, psk, pskId);
+    const plaintext = hpke.open(context.key, hpke.nonceOf(context, 0), header, envelope.subarray(HEADER_BYTES + encLen));
+    if (plaintext === null) return fail('aead');
+    return { plaintext, context, why: null };
+}
+
+// psk = Export("ecld-s2-handover-psk" || 0x00, 48) of task.securelock's
+// context, and psk_id = "ecld-s2-handover" || 0x00 || SHA-256 of the bytes of
+// task.securelock as they were read.
+const pskOf = (taskContext) => hpke.exportSecret(taskContext, PSK_EXPORT, PSK_BYTES);
+const pskIdOf = (taskBytes) => Buffer.concat([PSK_ID_LABEL, sha256(taskBytes)]);
+
+// Kf and Kb, exported from the ready object's context.
+const directionKeysOf = (readyContext) => ({
+    kf: hpke.exportSecret(readyContext, FORWARD_EXPORT, DIRECTION_KEY_BYTES),
+    kb: hpke.exportSecret(readyContext, BACK_EXPORT, DIRECTION_KEY_BYTES),
+});
+
+// The plaintext of task.securelock, its four members in their order with no
+// white space: {"order_id":<n>,"challenge":"<the enclave challenge>",
+// "caller":"0x<40 lower-case hex>","handover":3}. Answers { orderId,
+// challenge, caller } where the text is that form with order_id `orderId`,
+// and null otherwise.
+function readTaskPlaintext(plaintext, orderId) {
+    let value;
+    const text = plaintext.toString('utf8');
+    if (!Buffer.from(text, 'utf8').equals(plaintext)) return null;
+    try {
+        value = JSON.parse(text);
+    } catch (e) {
+        return null;
+    }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const keys = Object.keys(value);
+    if (keys.length !== 4 || keys[0] !== 'order_id' || keys[1] !== 'challenge' || keys[2] !== 'caller' || keys[3] !== 'handover') return null;
+    if (!Number.isSafeInteger(value.order_id) || BigInt(value.order_id) !== BigInt(orderId)) return null;
+    if (typeof value.challenge !== 'string' || value.challenge === '') return null;
+    if (typeof value.caller !== 'string' || !/^0x[0-9a-f]{40}$/.test(value.caller)) return null;
+    if (value.handover !== 3) return null;
+    if (JSON.stringify(value) !== text) return null;
+    return { orderId: value.order_id, challenge: value.challenge, caller: value.caller };
+}
+
+// The ECH2 object of `plaintext` under `key`: "ECH2", 0x01, the direction,
+// the name's length and its ASCII bytes, the counter (8), ctLen (4) and the
+// chunks of 1,048,576 bytes (the last 1 to 1,048,576; an empty plaintext one
+// empty chunk), each sealed with AES-256-GCM under nonce = counter (8) ||
+// chunk count (4) and the object's bytes 0 to 18 + n with 0x01 on the last
+// chunk and 0x00 on every other as associated data.
+function sealObject({ key, direction, name, counter, plaintext }) {
+    const nameBytes = Buffer.from(name, 'ascii');
+    if (nameBytes.length < 1 || nameBytes.length > 255) throw new Error(`an ECH2 name is 1 to 255 bytes: ${name}`);
+    const chunks = [];
+    if (plaintext.length === 0) chunks.push(Buffer.alloc(0));
+    for (let at = 0; at < plaintext.length; at += CHUNK) chunks.push(plaintext.subarray(at, Math.min(at + CHUNK, plaintext.length)));
+    const head = Buffer.concat([Buffer.from(OBJECT_MAGIC, 'ascii'), Buffer.from([OBJECT_FORMAT, direction, nameBytes.length]), nameBytes,
+        hpke.uint(counter, 8), hpke.uint(plaintext.length + hpke.NT * chunks.length, 4)]);
+    const sealed = chunks.map((chunk, i) => hpke.seal(key, Buffer.concat([hpke.uint(counter, 8), hpke.uint(i, 4)]),
+        Buffer.concat([head, Buffer.from([i === chunks.length - 1 ? 1 : 0])]), chunk));
+    return Buffer.concat([head, ...sealed]);
+}
+
+// Reads the ECH2 object `bytes`, read under `name` in `direction`, `last` the
+// last counter taken under that name (null for none), by handover.json
+// objects.reading in its order: { plaintext, counter, why: null }, or { why }
+// with the first test that fails (form, direction, name, counter, lengths,
+// aead). No byte of a chunk is answered before its tag verified.
+function readObject(bytes, { key, direction, name, last }) {
+    const fail = (why) => ({ plaintext: null, counter: null, why });
+    if (bytes.length < 7 || bytes.subarray(0, 4).toString('latin1') !== OBJECT_MAGIC || bytes[4] !== OBJECT_FORMAT) return fail('form');
+    if (bytes[5] !== direction) return fail('direction');
+    const n = bytes[6];
+    if (n === 0 || bytes.length < 19 + n || bytes.subarray(7, 7 + n).toString('latin1') !== name) return fail('name');
+    const counter = bytes.readBigUInt64BE(7 + n);
+    if (last !== null && counter <= BigInt(last)) return fail('counter');
+    const ctLen = bytes.readUInt32BE(15 + n);
+    if (bytes.length !== 19 + n + ctLen || ctLen === 0) return fail('lengths');
+    const head = bytes.subarray(0, 19 + n);
+    const body = bytes.subarray(19 + n);
+    const out = [];
+    for (let at = 0, i = 0; at < body.length; i++) {
+        const size = Math.min(CHUNK + hpke.NT, body.length - at);
+        const isLast = at + size === body.length;
+        const plaintext = hpke.open(key, Buffer.concat([hpke.uint(counter, 8), hpke.uint(i, 4)]), Buffer.concat([head, Buffer.from([isLast ? 1 : 0])]), body.subarray(at, at + size));
+        if (plaintext === null || (plaintext.length === 0 && !(isLast && i === 0))) return fail('aead');
+        out.push(plaintext);
+        at += size;
+    }
+    return { plaintext: Buffer.concat(out), counter, why: null };
+}
+
+// The securelock's end of the channel of one run: the forward objects it
+// reads under Kf, each above the last counter it took under the object's
+// name, and the back objects it seals under Kb with a counter that never
+// returns to a value it used. Kf and Kb are held in memory alone.
+class HandoverChannel {
+    constructor({ kf, kb }) {
+        this.kf = kf;
+        this.kb = kb;
+        this.lastForward = new Map();
+        this.backCounter = 0n;
+    }
+
+    // { plaintext } of the forward object `bytes` read under `name`, its
+    // counter taken; or { why } and nothing taken.
+    readForward(name, bytes) {
+        const read = readObject(bytes, { key: this.kf, direction: FORWARD, name, last: this.lastForward.has(name) ? this.lastForward.get(name) : null });
+        if (read.why !== null) return { plaintext: null, why: read.why };
+        this.lastForward.set(name, read.counter);
+        return { plaintext: read.plaintext, why: null };
+    }
+
+    // The ECH2 bytes of `plaintext` as the back object `name`.
+    sealBack(name, plaintext) {
+        const bytes = sealObject({ key: this.kb, direction: BACK, name, counter: this.backCounter, plaintext });
+        this.backCounter += 1n;
+        return bytes;
+    }
+}
+
+module.exports = {
+    KIND_TASK,
+    KIND_READY,
+    FORWARD,
+    BACK,
+    TASK_OBJECT,
+    READY_OBJECT,
+    envelopeHeader,
+    sealInfo,
+    sealEnvelope,
+    openEnvelope,
+    pskOf,
+    pskIdOf,
+    directionKeysOf,
+    readTaskPlaintext,
+    sealObject,
+    readObject,
+    HandoverChannel,
+};
