@@ -22,6 +22,7 @@ const mlkem = require("./mlkem");
 const hybrid_kem = require("./hybrid_kem");
 const s2 = require("./suite2_handover");
 const {trustedzoneKeySet} = require("./trustedzone_key_set");
+const key_set = require("./key_set");
 const sgx_report = require("./sgx_report");
 
 // An error a network socket emits after its request's caller has moved on
@@ -983,6 +984,10 @@ class EtnySecureLock {
             //console.log(`Public certificate saved to ${this.pub_cert_file}`);
             console.log(`PUBLIC_KEY:`);
             console.log(content);
+            // The harvest's line of the suite-2 public key, where a seed is
+            // held (pox-smart-contract-litvm spec key-set.json harvest:
+            // SUITE2_KEY:0051: and 3,330 lower-case hex digits).
+            if (this.suite2_seed !== null) console.log(key_set.harvestLine(this.suite2_public_key));
 
             // ESR (RFC §5.2): emit the enclave's ESR wallet ADDRESS on the same
             // harvest channel as the cert, so publish (or the remote extraction

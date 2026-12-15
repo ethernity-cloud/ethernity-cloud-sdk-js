@@ -6,6 +6,7 @@ const path = require('path');
 const { isRevert, revertReason } = require('../../revert.js');
 const { seedingOpen, seedingRefusal } = require('../../registrySeeding.js');
 const { EPC_SETTING, epcUnitsOfSetting, recordEpcNeed } = require('../../registryEpc.js');
+const registryKeySet = require('../../registryKeySet.js');
 
 config();
 
@@ -110,6 +111,12 @@ class ImageRegistry {
             this.imageRegistryContract = new ethers.Contract(
                 this.imageRegistryAddress,
                 this.imageRegistryAbi,
+                this.acct
+            );
+            // ECImageRegistryV4's key-set calls (registryKeySet.js).
+            this.keySetContract = new ethers.Contract(
+                this.imageRegistryAddress,
+                registryKeySet.KEY_SET_ABI,
                 this.acct
             );
         } catch (e) {
@@ -232,19 +239,25 @@ class ImageRegistry {
     // costs depends on the pending list, which other publishers change
     // between the estimate and the block.
     async write(method, ...args) {
+        return this.writeOn(this.imageRegistryContract, method, ...args);
+    }
+
+    // write() through `contract`, the registry at the same address under
+    // another ABI.
+    async writeOn(contract, method, ...args) {
         try {
-            await this.imageRegistryContract.callStatic[method](...args);
+            await contract.callStatic[method](...args);
         } catch (e) {
-            throw new Error(`the image registry refuses ${method}: ${revertReason(e, this.imageRegistryContract.interface)}`);
+            throw new Error(`the image registry refuses ${method}: ${revertReason(e, contract.interface)}`);
         }
-        const gas = await this.imageRegistryContract.estimateGas[method](...args);
+        const gas = await contract.estimateGas[method](...args);
         const overrides = { gasLimit: gas.mul(13).div(10) };
         if (BLOCKCHAIN_NETWORK.includes("Polygon")) {
             overrides.nonce = await this.provider.getTransactionCount(this.acct.address, 'pending');
             overrides.gasPrice = (await this.provider.getGasPrice()).mul(110).div(100);
         }
-        const tx = await this.imageRegistryContract[method](...args, overrides);
-        const receipt = await this.imageRegistryContract.provider.waitForTransaction(tx.hash);
+        const tx = await contract[method](...args, overrides);
+        const receipt = await contract.provider.waitForTransaction(tx.hash);
         console.log("transaction receipt: ", tx.hash);
         if (receipt.status !== 1) {
             throw new Error(`${method} reverted (${tx.hash})`);
@@ -430,6 +443,50 @@ class ImageRegistry {
                 if (told) console.log(told);
             } catch (e) {
                 console.error(`Error: ${e.message}`);
+                process.exit(1);
+            }
+            process.exit(0);
+        }
+        // The suite-2 key set of the registered image IPFS_HASH on the road
+        // SUITE2_KEY_SET_ROAD (registryKeySet.js), the key SUITE2_PUBLIC_KEY
+        // (hex) the harvest gave: on the attested road the members' record of
+        // the session ENCLAVE_NAME_SECURELOCK at the key store of the
+        // ValidatorRegistry VALIDATOR_REGISTRY_ADDRESS (read through
+        // VALIDATOR_REGISTRY_RPC), waited for; the value built and written
+        // with setImageKeySet, or left where the registry holds it. Exits 1
+        // with why when a step refuses and when a read is not answered.
+        if (action === 'writeKeySet') {
+            try {
+                const road = process.env.SUITE2_KEY_SET_ROAD;
+                const key = Buffer.from(process.env.SUITE2_PUBLIC_KEY || '', 'hex');
+                let record = null;
+                if (road === registryKeySet.ROADS.attested) {
+                    const vrProvider = new ethers.providers.JsonRpcProvider(process.env.VALIDATOR_REGISTRY_RPC);
+                    record = await registryKeySet.waitForRecord(() => registryKeySet.membersRecord(
+                        vrProvider, process.env.VALIDATOR_REGISTRY_ADDRESS, process.env.ENCLAVE_NAME_SECURELOCK));
+                }
+                const value = registryKeySet.keySetValue(road, key, record);
+                if (value instanceof Error) throw value;
+                const done = await registryKeySet.writeKeySet(imageRegistry.provider, IMAGE_REGISTRY_ADDRESS, process.env.IPFS_HASH || "", value,
+                    (method, ...args) => imageRegistry.writeOn(imageRegistry.keySetContract, method, ...args));
+                console.log(`The suite-2 key set of ${process.env.IPFS_HASH} is ${done} (keyVersion ${value.readUInt32BE(6)}).`);
+            } catch (e) {
+                console.error(`Error: the suite-2 key set is not written: ${e.message}`);
+                process.exit(1);
+            }
+            process.exit(0);
+        }
+        // Exits 1 where the newest certified entry of the securelock name
+        // PROJECT_NAME holds a suite-2 key set: a publish that writes none
+        // writes no certificate under such a name.
+        if (action === 'checkKeySetName') {
+            try {
+                if (await registryKeySet.newestEntryHoldsKeySet(imageRegistry.provider, IMAGE_REGISTRY_ADDRESS, projectName)) {
+                    console.error(`Error: the newest entry of ${projectName} holds a suite-2 key set, and this publish writes none: no certificate is written.`);
+                    process.exit(1);
+                }
+            } catch (e) {
+                console.error(`Could not read the key set of ${projectName}'s newest entry: ${e.reason || e.message}`);
                 process.exit(1);
             }
             process.exit(0);

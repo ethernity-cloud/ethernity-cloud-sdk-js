@@ -159,6 +159,26 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   the setting leaves it, and one whose recorded need differs stops, naming
   both. A registry without the record (V1 to V3) records no need, and the
   publish says so when the setting states one above a unit.
+  The securelock's suite-2 key set (pox-smart-contract-litvm
+  `spec/key-set.json`): the securelock prints `SUITE2_KEY:0051:` and its
+  1,665-byte public key in hex where it prints its certificate, and the
+  publish reads that line from the same output (or from the extraction
+  service's answer). On a CAS-attested testnet it stops before anything is
+  registered when the session name is not 1 to 247 bytes or holds a `/` (the
+  members record a key set under `<session>/keyset/2`), waits for the
+  members' record of the session's key set as it waits for the session, builds
+  the value at the record's version and requires its SHA-256 to be the
+  record's key; on an `-unsafe` network it builds the value at keyVersion 1
+  and reads no record. On both it stops before the certificate when the
+  output holds no such line, a line of another form or two different keys,
+  and when the key fails the value's checks, and it writes the key set with
+  `setImageKeySet` after the image's registration and before its
+  certificate (a value already held is kept where it is the same and stops
+  the publish where it is another); a registry that records an image only
+  with its certificate (V1) holds no key set, and the publish registers
+  nothing there. On any other network the line is passed over and no key set
+  is written, and no certificate is written under a name whose newest entry
+  holds one.
   The publish measures the securelock out of the project's own `registry/`
   tree, served by a registry container of its own (`ecld-registry-<project>`,
   on a loopback port chosen free) and not out of the machine's

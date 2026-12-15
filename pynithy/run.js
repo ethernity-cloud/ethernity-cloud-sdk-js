@@ -11,6 +11,7 @@ const sessionRegistry = require('../cas/session_registry.js');
 const { LocalKubo, ownEndpoint, exitOnInterrupt, pinOnPublicApi } = require('../localKubo.js');
 const { LocalRegistry, recordedSecurelockBuild, servedDigest, composeAgainst, buildGateRefusal } = require('../localRegistry.js');
 const { EPC_SETTING, epcUnitsOfSetting } = require('../registryEpc.js');
+const registryKeySet = require('../registryKeySet.js');
 
 if (!fs.existsSync('.env')) {
     console.error("Error: .env file not found");
@@ -80,6 +81,9 @@ const casChain = casConfig.CHAIN[templateName] || {};
 // its securelock is registered as <project>-unsafe.
 const unsafe = casConfig.isUnsafeNetwork(process.env.BLOCKCHAIN_NETWORK);
 const securelock = casConfig.nameOnNetwork(process.env.PROJECT_NAME, process.env.BLOCKCHAIN_NETWORK);
+// The road of the securelock's suite-2 key set (registryKeySet.js): attested
+// on a CAS-attested testnet, unsafe on an -unsafe network, none elsewhere.
+const keySetRoad = registryKeySet.keySetRoad({ casTestnet, unsafe });
 
 const currentDir = process.cwd();
 console.log(`currentDir: ${currentDir}`);
@@ -154,6 +158,14 @@ const main = async () => {
         epcUnitsOfSetting(process.env[EPC_SETTING]);
     } catch (e) {
         console.error(`Error: ${e.message}`);
+        process.exit(1);
+    }
+    // On the attested road the members record the securelock's key set under
+    // its session name followed by /keyset/2: a session name that gets no
+    // such record ends the publish here, before the image is registered.
+    const sessionRefusal = registryKeySet.sessionNameRefusal(keySetRoad, process.env.ENCLAVE_NAME_SECURELOCK);
+    if (sessionRefusal !== null) {
+        console.error(`Error: ${sessionRefusal}`);
         process.exit(1);
     }
 
@@ -709,8 +721,12 @@ const main = async () => {
     }
 
     let PUBLIC_KEY_SECURELOCK_RES = '';
+    // The harvest's output, from which the certificate and the suite-2 key's
+    // line SUITE2_KEY:0051: are read.
+    let harvestOutput = '';
     try {
         const output = execSync(`docker-compose run --rm etny-securelock`, { cwd: runDir }).toString();
+        harvestOutput = output;
         console.log("Output of docker-compose run etny-securelock:");
         // Extract the WHOLE multi-line PEM certificate block from the enclave
         // output. A previous version grabbed only the single line containing
@@ -746,6 +762,7 @@ const main = async () => {
             console.log(`ENCLAVE_NAME_SECURELOCK: ${ENCLAVE_NAME_SECURELOCK}`);
             execSync(`node ./public_key_service.js --enclave_name "${securelock}" --protocol_version "v3" --network "${process.env.BLOCKCHAIN_NETWORK}" --template_version "${process.env.VERSION}"${registryV2 ? ' --chain-registered' : ''}`, { stdio: 'inherit' });
             PUBLIC_KEY_SECURELOCK_RES = fs.readFileSync('PUBLIC_KEY.txt', 'utf8').trim();
+            harvestOutput = PUBLIC_KEY_SECURELOCK_RES;
             console.log(`PUBLIC_KEY_SECURELOCK_RES: ${PUBLIC_KEY_SECURELOCK_RES}`);
             if (!PUBLIC_KEY_SECURELOCK_RES || PUBLIC_KEY_SECURELOCK_RES === '-1') {
                 console.error("Error: Could not fetch PUBLIC_KEY_SECURELOCK");
@@ -766,6 +783,16 @@ const main = async () => {
         process.exit(1);
     } else {
         console.log("FOUND PUBLIC_KEY_SECURELOCK");
+    }
+    // The suite-2 key of the harvest (registryKeySet.harvestedKey): on the
+    // attested and the unsafe road an output without its line, a line outside
+    // its form, two lines of different keys or a key that fails K3 or K4 ends
+    // the publish here, before the key set and the certificate are written;
+    // on the none road the line is passed over.
+    const suite2Key = registryKeySet.harvestedKey(keySetRoad, harvestOutput);
+    if (suite2Key instanceof Error) {
+        console.error(`Error: ${suite2Key.message}`);
+        process.exit(1);
     }
     fs.writeFileSync('certificate.securelock.crt', PUBLIC_KEY_SECURELOCK_RES);
     console.log("Listing certificate PUBLIC_KEY_SECURELOCK:");
@@ -801,9 +828,39 @@ const main = async () => {
     if (registryV2) {
         // The registered hash is the tree uploaded before the extraction.
         process.chdir(currentDir);
+        // The key set before the certificate (spec key-set.json registrant
+        // order), so the image is reachable by name with its key set there:
+        // on the attested and the unsafe road written (image_registry.js
+        // writeKeySet); on the none road no key set, and no certificate under
+        // a name whose newest certified entry holds one (checkKeySetName).
+        try {
+            if (keySetRoad === registryKeySet.ROADS.none) {
+                execSync(`node ${runDir}/image_registry.js "${process.env.BLOCKCHAIN_NETWORK}" "${securelock}" "v3" "checkKeySetName"`, { stdio: "inherit", env: registryEnv });
+            } else {
+                console.log(`Writing the suite-2 key set of SECURELOCK ${securelock} in the IMAGE REGISTRY smart contract...`);
+                execSync(`node ${runDir}/image_registry.js "${process.env.BLOCKCHAIN_NETWORK}" "${securelock}" "v3" "writeKeySet"`, {
+                    stdio: "inherit",
+                    env: {
+                        ...registryEnv,
+                        SUITE2_KEY_SET_ROAD: keySetRoad,
+                        SUITE2_PUBLIC_KEY: suite2Key.toString('hex'),
+                        VALIDATOR_REGISTRY_ADDRESS: casConfig.VALIDATOR_REGISTRY[templateName] || '',
+                        VALIDATOR_REGISTRY_RPC: casChain.rpcUrl || '',
+                    },
+                });
+            }
+        } catch (e) {
+            process.exit(1);
+        }
         console.log(`Registering the certificate of SECURELOCK ${securelock} in the IMAGE REGISTRY smart contract...`);
         execSync(`node ${runDir}/image_registry.js "${process.env.BLOCKCHAIN_NETWORK}" "${securelock}" "v3" "setImageCert"`, { stdio: "inherit", env: registryEnv });
         if (localKubo) localKubo.serving = false;
+    } else if (keySetRoad !== registryKeySet.ROADS.none) {
+        // A V1 registry records an image only with its certificate and holds
+        // no key sets: on the attested and the unsafe road its image would
+        // take no order, so nothing is registered.
+        console.error(`Error: the image registry of ${process.env.BLOCKCHAIN_NETWORK} records no suite-2 key sets (ECImageRegistry V1): nothing is registered.`);
+        process.exit(1);
     } else {
         // A V1 registry gets the tree that carries the certificate files,
         // uploaded again, with the certificate, in one addImage call.
