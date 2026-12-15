@@ -9,6 +9,11 @@ sgx_report_napi.c
 **/get_sgx_report.c
 **/sgx_report_napi.c
 
+# Local copies of pox-smart-contract-litvm spec/ files, written by
+# test/helpers/litvmCheckout.js and never committed: the files of
+# SOURCE_COMMIT with that commit's MANIFEST.sha256.
+/test/fixtures/
+
 # ecld-test local staging + local ESR emulator state
 **/.ecld-test-stage/
 .ecld-esr-local.*.json
