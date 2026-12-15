@@ -1,5 +1,5 @@
 // The hand-over of suite 2 from the nodenithy securelock's side
-// (pox-smart-contract-litvm spec at SUITE2_COMMIT: handover.json securelock,
+// (pox-smart-contract-litvm spec, its copies in test/fixtures: handover.json securelock,
 // key-set.json readers.securelock and readers.unsafe):
 //   - trustedzone_key_set.js against a JSON-RPC stand-in of the registry,
 //     the ValidatorRegistry and its key store: the value of the
@@ -22,7 +22,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const Module = require('module');
-const { SUITE2_COMMIT, suite2Spec } = require('./helpers/litvmCheckout');
+const { suite2Spec } = require('./helpers/litvmCheckout');
 const { cryptoStub, freshModules } = require('./helpers/securelock_app');
 const standin = require('./helpers/mlkem_standin');
 const { REGISTRY, VALIDATOR_REGISTRY, startKeySetChain } = require('./helpers/keySetChain');
@@ -34,14 +34,13 @@ const { trustedzoneKeySet } = require(path.join(SRC, 'trustedzone_key_set.js'));
 
 const handover = suite2Spec('handover.json');
 const keySet = suite2Spec('key-set.json');
-const skip = handover && keySet ? false : `no pox-smart-contract-litvm checkout holding ${SUITE2_COMMIT}`;
 const hex = (value) => Buffer.from(String(value).replace(/^0x/, ''), 'hex');
 const BUCKET = 'etny-suite-v3';
 const TZ_NAME = 'etny-suite-trustedzone';
 const TZ_HASH = 'QmTrustedzone';
 
-test.describe('trustedzone_key_set.js', { skip }, () => {
-  const images = keySet && keySet.vectors.images;
+test.describe('trustedzone_key_set.js', () => {
+  const images = keySet.vectors.images;
   const value = images && hex(images.trustedzone.value);
   let chain;
   const state = {};
@@ -132,9 +131,9 @@ function loadTemplate({ keySetAnswer, validatorRegistry = '', sgxReport = null }
   return { ...compiled.exports, mods, keySetCalls };
 }
 
-test.describe('the securelock\'s hand-over', { skip }, () => {
-  const v = handover && handover.vectors;
-  const images = keySet && keySet.vectors.images;
+test.describe('the securelock\'s hand-over', () => {
+  const v = handover.vectors;
+  const images = keySet.vectors.images;
   const tzAnswer = () => ({ hash: TZ_HASH, value: hex(images.trustedzone.value), keyVersion: 1, publicKey: hex(images.trustedzone.publicKey), refusal: null });
 
   // A securelock of `seed` for order `orderId`, its store holding `task`

@@ -39,7 +39,7 @@ test('the two run ABI copies are identical', () => {
 
 test('every entry of the run ABI has the selector abi-selectors.json lists, and it lists none the ABI lacks', () => {
   const listed = ROWS.map((e) => [e.kind, e.name, e.signature, e.kind === 'event' ? e.topic0 : e.selector].join(' ')).sort();
-  assert.equal(ROWS.length, 92);
+  assert.equal(ROWS.length, 99);
   for (const copy of COPIES) {
     assert.deepEqual(selectorsOf(JSON.parse(read(copy).toString('utf8'))), listed, copy);
   }

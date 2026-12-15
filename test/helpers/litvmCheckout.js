@@ -7,7 +7,7 @@ const { execFileSync } = require('child_process');
 const LITVM_ENV = 'POX_SMART_CONTRACT_LITVM';
 // The commit of pox-smart-contract-litvm the copies in this repository are
 // taken from (spec/README.md "Pinning a copy").
-const SOURCE_COMMIT = '2f600f6';
+const SOURCE_COMMIT = 'c7e8f4a9';
 
 // POX_SMART_CONTRACT_LITVM, else the first pox-smart-contract-litvm beside
 // this repository or beside a directory above it; null when none holds a
@@ -33,19 +33,14 @@ function shownAt(checkout, file, commit = SOURCE_COMMIT) {
   }
 }
 
-// The commit of pox-smart-contract-litvm whose suite-2 specification files
-// (handover.json, key-set.json, suite2-envelope.json, heartbeat.json,
-// secret-kinds.json, abi-selectors.json) the securelock's suite-2 tests read
-// with `git show`.
-const SUITE2_COMMIT = 'c4a7d918';
-
-// The parsed spec/<name> of SUITE2_COMMIT, or null where no checkout holds
-// it.
-function suite2Spec(name) {
-  const checkout = litvmCheckout();
-  if (checkout === null) return null;
-  const bytes = shownAt(checkout, `spec/${name}`, SUITE2_COMMIT);
-  return bytes === null ? null : JSON.parse(bytes.toString('utf8'));
+// The path of test/fixtures/<name>, the copy of spec/<name> at SOURCE_COMMIT.
+function specCopyPath(name) {
+  return path.join(__dirname, '..', 'fixtures', name);
 }
 
-module.exports = { LITVM_ENV, SOURCE_COMMIT, SUITE2_COMMIT, litvmCheckout, shownAt, suite2Spec };
+// The parsed test/fixtures/<name>.
+function suite2Spec(name) {
+  return JSON.parse(fs.readFileSync(specCopyPath(name), 'utf8'));
+}
+
+module.exports = { LITVM_ENV, SOURCE_COMMIT, litvmCheckout, shownAt, specCopyPath, suite2Spec };

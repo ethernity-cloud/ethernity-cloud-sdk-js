@@ -1,6 +1,6 @@
 // The nodenithy securelock's suite-2 primitives against the vectors of
-// pox-smart-contract-litvm spec at SUITE2_COMMIT (handover.json, key-set.json),
-// read with `git show` from the checkout test/helpers/litvmCheckout.js finds:
+// pox-smart-contract-litvm spec (handover.json, key-set.json), read from their
+// copies in test/fixtures:
 // the key pair of every image seed (hybrid_kem.js over mlkem_standin.js, the
 // stand-in of the mlkem.node addon), the opening of task.securelock and its
 // PSK, the ready object sealed to the trustedzone's key with the vector's
@@ -14,7 +14,7 @@ const crypto = require('crypto');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { ethers } = require('ethers');
-const { SUITE2_COMMIT, suite2Spec } = require('./helpers/litvmCheckout');
+const { suite2Spec } = require('./helpers/litvmCheckout');
 const standin = require('./helpers/mlkem_standin');
 
 const SRC = path.join(__dirname, '..', 'nodenithy', 'build', 'securelock', 'src');
@@ -25,7 +25,6 @@ const key_set = require(path.join(SRC, 'key_set'));
 
 const handover = suite2Spec('handover.json');
 const keySet = suite2Spec('key-set.json');
-const skip = handover && keySet ? false : `no pox-smart-contract-litvm checkout holding ${SUITE2_COMMIT}`;
 
 const hex = (value) => Buffer.from(String(value).replace(/^0x/, ''), 'hex');
 const zeroX = (bytes) => `0x${Buffer.from(bytes).toString('hex')}`;
@@ -43,9 +42,9 @@ function bytesOf(label, count) {
   return Buffer.from(out.slice(0, count));
 }
 
-test.describe('suite-2 primitives of the nodenithy securelock', { skip }, () => {
-  const v = handover && handover.vectors;
-  const images = keySet && keySet.vectors.images;
+test.describe('suite-2 primitives of the nodenithy securelock', () => {
+  const v = handover.vectors;
+  const images = keySet.vectors.images;
   const seedOf = (which) => hex(images[which].seed);
   const at = (extra) => ({ chainId: v.chainId, pox: v.pox, mlkem: standin, ...extra });
 
