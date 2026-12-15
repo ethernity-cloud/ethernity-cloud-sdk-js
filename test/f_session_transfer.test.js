@@ -13,21 +13,23 @@
 // until session.input.0 or a control is present without one (the
 // trustedzone writes the fence before the input on every reserved order);
 // a fence with a bound is applied; a fence that does not verify ends the
-// session; the fence verifier reproduces
-// test/fixtures/session-fence.json. The chain and the bucket are esr_local's
-// stand-ins, the clock node:test's.
+// session; the fence verifier reproduces pox-smart-contract-litvm
+// spec/session-fence.json at SOURCE_COMMIT under the trustedzone key of
+// spec/capability-record.json (test/helpers/litvmCheckout.js; that test skips
+// where no checkout holds the commit). The chain and the bucket are
+// esr_local's stand-ins, the clock node:test's.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('fs');
-const path = require('path');
 const { freshModules, p384KeyPair, StubApp, settle, cryptoStub } = require('./helpers/securelock_app');
+const { notHeld, specJson } = require('./helpers/litvmCheckout');
 
 const BUCKET = 'ecld-local';
 const CALLER = '0x5d4e1b3cf4ad01a7c7a9c1f6a2d4e8b9c0f1a2b3';
 const ORDER_ID = 4101;
 const CHALLENGE = 'k7p2x9qv4m1zr8t3hw6n';
-const FENCE = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'session-fence.json'), 'utf8'));
-const TZ_KEY = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'capability-record.json'), 'utf8')).trustedzoneKey;
+const FENCE = specJson('session-fence.json');
+const CAPABILITY_RECORD = specJson('capability-record.json');
+const TZ_KEY = CAPABILITY_RECORD && CAPABILITY_RECORD.trustedzoneKey;
 
 // A session payload: the handler commits once per input and, on 'slow',
 // holds the step for five seconds.
@@ -326,7 +328,7 @@ test('a malformed fence ends the session with an executor error', async (t) => {
   assert.match(message, /bound 0 goes with kind none alone/);
 });
 
-test('the fence verifier reproduces session-fence.json under the fixture trustedzone key', async () => {
+test('the fence verifier reproduces session-fence.json under the fixture trustedzone key', { skip: FENCE && TZ_KEY ? false : notHeld() }, async () => {
   const { sessionExec, esrLocal } = freshModules();
   for (const name of ['toBlock', 'resultBlock', 'none']) {
     const example = FENCE.examples[name];

@@ -416,9 +416,8 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
 ### The order's execution object
 `execution.js` (`require('@ethernity-cloud/sdk-js/execution.js')`, CJS, also
 loaded with `createRequire` from the template's `src/preStart.mjs`) is the
-runner-side execution object of `test/fixtures/execution-spec.json`, the copy
-of `pox-smart-contract-litvm/spec/execution-spec.json` both SDKs and both
-runners follow:
+runner-side execution object of `pox-smart-contract-litvm/spec/execution-spec.json`,
+which both SDKs and both runners follow:
 
 | key | type | default | `.env` key | meaning |
 |---|---|---|---|---|
@@ -463,9 +462,9 @@ with the runner that accepts them.
 This section describes the securelock of the Phase D release, sdk-js 1.8.0:
 what a securelock built by `ecld-build` from that version or later writes to
 the order's bucket beside the result, and what it does on the trustedzone's
-controls (the fixtures under `test/fixtures/`: `heartbeat.json`,
-`session-commits.json`, `session-fence.json`; every object the JS securelock
-writes carries the `.securelock` suffix). A securelock built by an earlier
+controls (pox-smart-contract-litvm `spec/heartbeat.json`,
+`spec/session-commits.json`, `spec/session-fence.json`; every object the JS
+securelock writes carries the `.securelock` suffix). A securelock built by an earlier
 version writes none of these objects: the trustedzone serves it as before, and
 the validators probe its node after the result only. A dApp takes them up by
 rebuilding and republishing on 1.8.0.

@@ -1,4 +1,5 @@
-/* The runner-side execution object (test/fixtures/execution-spec.json): keys,
+/* The runner-side execution object (pox-smart-contract-litvm
+ * spec/execution-spec.json): keys,
  * defaults and bounds, the ten validation messages the SDKs and the runners
  * share, the normalization of a legacy flat resources object, the EXEC_*
  * keys of the project's .env, and the relaysPerHour default.

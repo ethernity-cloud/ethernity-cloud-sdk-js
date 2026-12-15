@@ -1,22 +1,25 @@
-// execution.js against test/fixtures/execution-spec.json: the defaults, the
+// execution.js against pox-smart-contract-litvm spec/execution-spec.json at
+// SOURCE_COMMIT (test/helpers/litvmCheckout.js): the defaults, the
 // normalization cases, the ten validation cases with their exact messages,
 // the EXEC_* parsing of fromEnv and the EXEC_* strings of toEnv, and the
 // relaysPerHour default (1 + expectedInputs rows, plus 10 commits with ESR).
+// The tests that read the file skip where no checkout holds the commit.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const path = require('path');
+const { notHeld, specJson } = require('./helpers/litvmCheckout');
 
-const spec = require(path.join(__dirname, 'fixtures', 'execution-spec.json'));
+const spec = specJson('execution-spec.json');
+const skip = spec === null && notHeld();
 const execution = require('../execution.js');
 
-test('DEFAULTS equal the fixture defaults and validate() of nothing returns them', () => {
+test('DEFAULTS equal the fixture defaults and validate() of nothing returns them', { skip }, () => {
   assert.deepEqual(execution.DEFAULTS, spec.defaults);
   assert.deepEqual(execution.validate(undefined), spec.defaults);
   assert.deepEqual(execution.validate({}), spec.defaults);
   assert.deepEqual(execution.validate({ session: {}, esr: {} }), spec.defaults);
 });
 
-test('the schema keys, types, bounds and defaults are the fixture schema', () => {
+test('the schema keys, types, bounds and defaults are the fixture schema', { skip }, () => {
   assert.deepEqual(execution.SCHEMA.map((f) => f.key), spec.schema.map((f) => f.key));
   for (const [i, f] of spec.schema.entries()) {
     const ours = execution.SCHEMA[i];
@@ -28,19 +31,19 @@ test('the schema keys, types, bounds and defaults are the fixture schema', () =>
   }
 });
 
-for (const c of spec.normalization.cases) {
+for (const c of spec === null ? [] : spec.normalization.cases) {
   test(`normalize: ${c.name}`, () => {
     assert.deepEqual(execution.normalize(c.input), c.output);
   });
 }
 
-for (const c of spec.validationCases) {
+for (const c of spec === null ? [] : spec.validationCases) {
   test(`validate: ${c.name}`, () => {
     assert.throws(() => execution.validate(c.input), { message: c.error });
   });
 }
 
-test('null is not a value: it fails the key\'s own check', () => {
+test('null is not a value: it fails the key\'s own check', { skip }, () => {
   assert.throws(() => execution.validate({ mode: null }), { message: spec.validationCases[0].error });
   assert.throws(() => execution.validate({ durationHours: null }), { message: spec.validationCases[1].error });
   assert.throws(() => execution.validate({ session: { keepOpen: null } }),
@@ -48,7 +51,7 @@ test('null is not a value: it fails the key\'s own check', () => {
   assert.throws(() => execution.validate({ session: null }), { message: 'execution.session must be an object' });
 });
 
-test('an unknown key inside a block, a non-object and a string number are refused', () => {
+test('an unknown key inside a block, a non-object and a string number are refused', { skip }, () => {
   assert.throws(() => execution.validate({ session: { expectedInput: 2 } }),
     { message: 'execution.session has an unknown key "expectedInput"' });
   assert.throws(() => execution.validate({ esr: { commits: 2 } }),
@@ -57,14 +60,14 @@ test('an unknown key inside a block, a non-object and a string number are refuse
   assert.throws(() => execution.validate({ parallelism: '2' }), { message: spec.validationCases[3].error });
 });
 
-test('the session block is checked in both modes; renew needs a renewal in mode task too', () => {
+test('the session block is checked in both modes; renew needs a renewal in mode task too', { skip }, () => {
   assert.throws(() => execution.validate({ session: { renew: true } }), { message: spec.validationCases[8].error });
   const out = execution.validate({ session: { renew: true, maxRenewals: 2, keepOpen: true } });
   assert.deepEqual(out.session, { expectedInputs: 1, keepOpen: true, renew: true, maxRenewals: 2 });
   assert.equal(out.mode, 'task');
 });
 
-test('checks run in schema order: the first failing key names the error', () => {
+test('checks run in schema order: the first failing key names the error', { skip }, () => {
   assert.throws(() => execution.validate({ headroomPercent: 101, durationHours: 0 }),
     { message: spec.validationCases[1].error });
 });
@@ -93,7 +96,7 @@ test('normalize refuses a resources argument that is not an object', () => {
   }
 });
 
-test('ENV_KEYS are the ten EXEC_* keys in schema order', () => {
+test('ENV_KEYS are the ten EXEC_* keys in schema order', { skip }, () => {
   assert.deepEqual(execution.ENV_KEYS.map(([name]) => name), [
     'EXEC_MODE', 'EXEC_DURATION_HOURS', 'EXEC_PARALLELISM', 'EXEC_MAX_GFLOPS', 'EXEC_HEADROOM_PERCENT',
     'EXEC_SESSION_EXPECTED_INPUTS', 'EXEC_SESSION_KEEP_OPEN', 'EXEC_SESSION_RENEW',
@@ -141,7 +144,7 @@ test('fromEnv parses the EXEC_* strings to numbers and booleans and skips blank 
     { session: { keepOpen: false, renew: false } });
 });
 
-test('fromEnv keeps a string it cannot parse so validate names the key', () => {
+test('fromEnv keeps a string it cannot parse so validate names the key', { skip }, () => {
   assert.throws(() => execution.validate(execution.fromEnv({ EXEC_DURATION_HOURS: 'two' })),
     { message: spec.validationCases[1].error });
   assert.throws(() => execution.validate(execution.fromEnv({ EXEC_SESSION_KEEP_OPEN: 'maybe' })),
@@ -150,7 +153,7 @@ test('fromEnv keeps a string it cannot parse so validate names the key', () => {
     { message: spec.validationCases[1].error });
 });
 
-test('fromEnv parses decimal integers and fractions only: an exponent or a bare trailing point is kept', () => {
+test('fromEnv parses decimal integers and fractions only: an exponent or a bare trailing point is kept', { skip }, () => {
   assert.deepEqual(execution.fromEnv({ EXEC_PARALLELISM: '+3', EXEC_MAX_GFLOPS: '0', EXEC_DURATION_HOURS: '1.5' }),
     { parallelism: 3, maxGflops: 0, durationHours: 1.5 });
   assert.deepEqual(execution.fromEnv({ EXEC_PARALLELISM: '1e2', EXEC_MAX_GFLOPS: '3.', EXEC_DURATION_HOURS: '.5' }),
@@ -165,7 +168,7 @@ test('fromEnv reads a prefixed set (ecld-init\'s ECLD_EXEC_*)', () => {
   assert.deepEqual(execution.fromEnv({ ECLD_EXEC_MODE: 'session', EXEC_MODE: 'task' }, 'ECLD_'), { mode: 'session' });
 });
 
-test('toEnv writes every EXEC_* key of the completed object, and fromEnv reads it back', () => {
+test('toEnv writes every EXEC_* key of the completed object, and fromEnv reads it back', { skip }, () => {
   const strings = execution.toEnv({ mode: 'session', session: { expectedInputs: 5, renew: true, maxRenewals: 1 } });
   assert.deepEqual(strings, {
     EXEC_MODE: 'session', EXEC_DURATION_HOURS: '1', EXEC_PARALLELISM: '1', EXEC_MAX_GFLOPS: '0',
@@ -184,7 +187,7 @@ test('esrEnabled reads ESR_ENABLED as ecld-init writes it', () => {
   assert.equal(execution.esrEnabled({}), false);
 });
 
-test('relaysPerHour is 1 + expectedInputs rows, plus 10 commits with ESR', () => {
+test('relaysPerHour is 1 + expectedInputs rows, plus 10 commits with ESR', { skip }, () => {
   assert.equal(execution.ESR_COMMITS_PER_HOUR, 10);
   assert.equal(execution.relaysPerHour({}, false), 2);
   assert.equal(execution.relaysPerHour({}, true), 12);
