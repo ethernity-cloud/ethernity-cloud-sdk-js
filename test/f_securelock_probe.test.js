@@ -66,7 +66,6 @@ test('the ready plaintext is the fixture\'s bytes and names the fixture objects'
   assert.equal(probe.SEQ0, FIXTURE.ready.fields.seq0);
   assert.equal(probe.HEARTBEAT_OBJECT, FIXTURE.objects.nodenithy.heartbeat);
   assert.equal(probe.READY_OBJECT, FIXTURE.objects.nodenithy.ready);
-  assert.equal(probe.READY_SIGNATURE_OBJECT, FIXTURE.objects.nodenithy.readySignature);
   const p = new probe.SecurelockProbe({ swiftStreamService: null, bucket: BUCKET, challenge: FIXTURE.order.challenge, orderId: FIXTURE.order.orderId, key: KEY });
   assert.equal(p.readyPlaintext(), FIXTURE.ready.plaintext);
   assert.equal(p.aad, AAD);
@@ -103,11 +102,8 @@ test('requiring the module and building a probe starts no timer and writes nothi
   assert.deepEqual(puts, []);
 });
 
-test('the ready object is staged through the signed push before any beat, then the first beat at start and one per second', async (t) => {
+test('no beat is written before start; the first beat at start and one per second', async (t) => {
   const { probe, p, puts, beats } = probeSetup(t);
-  const pushed = [];
-  await p.publishReady(async (data, baseName) => { pushed.push([baseName, data]); });
-  assert.deepEqual(pushed, [[probe.READY_BASE, FIXTURE.ready.plaintext]]);
   assert.deepEqual(puts, []);
   p.start();
   await settle();
@@ -220,7 +216,7 @@ test('a failed put is logged and the next beat follows with the next seq', async
   assert.deepEqual(beats().map((b) => b.seq), [2]);
 });
 
-test('the template loads the binding and starts the probe before the payload wait, awaits its puts and ends with the tail', () => {
+test('the template answers the hand-over and starts the probe before the payload wait, awaits its puts and ends with the tail', () => {
   const tmpl = fs.readFileSync(path.join(SRC, 'securelock.js.tmpl'), 'utf8');
   const rendered = tmpl
     .replace(/__ETNY_CHAIN_ID__/g, '80002')
@@ -231,26 +227,28 @@ test('the template loads the binding and starts the probe before the payload wai
   assert.match(tmpl, /require\("\.\/securelock_probe"\)/);
   const main = tmpl.slice(tmpl.indexOf('async function execute()'));
   const at = (re) => { const i = main.search(re); assert.ok(i >= 0, String(re)); return i; };
-  assert.ok(at(/await app\.loadTaskBinding\(\)/) < at(/await app\.startProbe\(\)/));
-  assert.ok(at(/await app\.startProbe\(\)/) < at(/await app\.waitForPayloadAndInput\(\)/));
+  assert.ok(at(/app\.loadSuite2Seed\(\)/) < at(/await app\.readEnv\(\)/));
+  assert.ok(at(/await app\.answerHandover\(\)/) < at(/await app\.waitForPayloadAndInput\(\)/));
   assert.ok(at(/await app\.waitForPayloadAndInput\(\)/) < at(/await app\.execute\(\)/));
   assert.ok(at(/await reportFailure\(currentApp, e\)/) < at(/await currentApp\.stopProbe\(\)/));
   assert.match(main, /if \(app\.transferred\) \{/);
   assert.match(main, /currentApp\.transferred\) process\.exit\(0\)/);
-  const push = tmpl.slice(tmpl.indexOf('async encryptFileAndPushToSwiftStream'), tmpl.indexOf('async getDORequestMetadata'));
-  assert.match(push, /await this\.swiftStreamService\.putFileContent\(/);
+  const push = tmpl.slice(tmpl.indexOf('async pushForTrustedzone'), tmpl.indexOf('async readFromTrustedzone'));
+  assert.match(push, /await this\.channel\.push\(/);
   assert.doesNotMatch(push, /try \{/);
   const exec = tmpl.slice(tmpl.indexOf('async execute() {'), tmpl.indexOf('async function execute()'));
   assert.match(exec, /task_result === TRANSFERRED/);
   assert.match(exec, /this\.probe\.busyStart\('T'\)/);
   assert.match(exec, /this\.probe\.busyEnd\(\)/);
   assert.doesNotMatch(exec, /loadOrderMetadata/, 'the metadata is loaded before the payload wait, not in execute()');
-  const binding = tmpl.slice(tmpl.indexOf('async loadTaskBinding()'), tmpl.indexOf('async startProbe()'));
-  assert.match(binding, /await this\.loadOrderMetadata\(\)/);
-  assert.match(binding, /await this\.getTrustedZonePublicKey\(\)/);
-  assert.match(binding, /isObjectInBucket\(this\.etny_bucket, 'task\.securelock'\)/);
-  const probe = tmpl.slice(tmpl.indexOf('async startProbe()'), tmpl.indexOf('async stopProbe()'));
-  assert.match(probe, /if \(!this\.task_binding\) return;/);
-  assert.match(probe, /await probe\.publishReady\(/);
-  assert.match(probe, /probe\.start\(\)/);
+  // The hand-over: the order, task.securelock, the trustedzone's key set,
+  // the ready object, then the beats.
+  const handover = tmpl.slice(tmpl.indexOf('async answerHandover()'), tmpl.indexOf('async stopProbe()'));
+  const step = (re) => { const i = handover.search(re); assert.ok(i >= 0, String(re)); return i; };
+  assert.ok(step(/await this\.loadOrderMetadata\(\)/) < step(/this\.suite2_seed === null/));
+  assert.ok(step(/this\.suite2_seed === null/) < step(/waitForObjectInBucket\(this\.etny_bucket, s2\.TASK_OBJECT\)/));
+  assert.ok(step(/s2\.openEnvelope\(taskBytes/) < step(/await trustedzoneKeySet\(/));
+  assert.ok(step(/await trustedzoneKeySet\(/) < step(/s2\.sealEnvelope\(/));
+  assert.ok(step(/putFileContent\(this\.etny_bucket, s2\.READY_OBJECT, '', ready\.envelope\)/) < step(/probe\.start\(\)/));
+  assert.match(handover, /randomness: hybrid_kem\.freshRandomness\(\)/);
 });

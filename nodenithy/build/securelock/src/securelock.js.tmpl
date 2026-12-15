@@ -11,15 +11,18 @@ const ethers = require('ethers');
 const crypto = require('crypto');
 const {isUtf8} = require('buffer');
 const fs = require("fs");
-const etny_crypto = require("./etny_crypto");
 const {DOReqMetadata, Order} = require("./models");
-const {getWalletAddress} = require("./wallet");
 const {executeTask} = require("./etny_exec");
 const {TaskStatus} = require("./task_status");
 const SwiftStreamService = require("./swift_stream_service");
 const {SecurelockProbe} = require("./securelock_probe");
-const {runSession, pushSignedForTrustedzone, TRANSFERRED} = require("./etny_session_exec");
+const {runSession, TRANSFERRED} = require("./etny_session_exec");
 const {errorClass, resultDigest} = require("./log_text");
+const mlkem = require("./mlkem");
+const hybrid_kem = require("./hybrid_kem");
+const s2 = require("./suite2_handover");
+const {trustedzoneKeySet} = require("./trustedzone_key_set");
+const sgx_report = require("./sgx_report");
 
 // An error a network socket emits after its request's caller has moved on
 // (a connection the server closed, ECONNRESET) reaches no handler of the
@@ -67,7 +70,6 @@ class EtnySecureLock {
         this.pub_cert_file = "/app/__ENCLAVE_NAME_SECURELOCK__/enclave_pub_cert.pem";
         this.payload = "payload.etny.securelock";
         this.input = "input.txt.securelock";
-        this.result_file = "/app/result.txt";
         this.transaction_file = "/app/transaction.txt";
         this.smart_contract_address = "__ETNY_SMART_CONTRACT_ADDRESS__";
         this.image_registry_address = '__ETNY_IMAGE_REGISTRY_ADDRESS__';
@@ -79,8 +81,18 @@ class EtnySecureLock {
         this.web3_provider = "__ETNY_WEB3_PROVIDER__";
         this.signed_tx_as_bytes = null;
         this.client_challenge = "";
-        // The heartbeat probe (startProbe) and whether the transfer control
-        // ended the session (execute).
+        // The suite-2 seed (loadSuite2Seed): on a CAS-provisioned build the
+        // session injects its secret SUITE2_KEY into suite2_seed_file as 64
+        // lower-case hex, the file named by the secret as the trustedzone's
+        // session names its own.
+        this.suite2_seed_file = "/private/__ENCLAVE_NAME_SECURELOCK__/SUITE2_KEY";
+        this.suite2_seed = null;
+        // The hand-over (answerHandover): the task binding of task.securelock
+        // and the channel of the two directions' keys, held in memory alone.
+        this.task_binding = null;
+        this.channel = null;
+        // The heartbeat probe (answerHandover) and whether the transfer
+        // control ended the session (execute).
         this.probe = null;
         this.transferred = false;
 
@@ -89,7 +101,6 @@ class EtnySecureLock {
             this.cert_file = "/app/cert.pem";
             this.payload = "./app/payload.js";
             this.input = "./app/input.txt";
-            this.result_file = "./app/result.txt";
             this.transaction_file = "./app/transaction.txt";
             this.pub_cert_file = "./app/enclave_pub_cert.pem";
         }
@@ -99,7 +110,6 @@ class EtnySecureLock {
             this.cert_file = "./certs/cert.pem";
             this.payload = "./app/payload.js";
             this.input = "./app/input.txt";
-            this.result_file = "./app/result.txt";
             this.transaction_file = "./app/transaction.txt";
             this.pub_cert_file = "./app/enclave_pub_cert.pem";
         }
@@ -731,9 +741,9 @@ class EtnySecureLock {
     }
 
     // The order metadata, from the chain, retried over transient RPC failures.
-    // It names the trustedzone whose certificate checks the handover and
-    // encrypts the result, so without it no result reaches the trustedzone.
-    // Returns whether it was loaded; a persistent failure sets SYSTEM_ERROR.
+    // It names the trustedzone whose key set the hand-over answers, so
+    // without it no hand-over is answered. Returns whether it was loaded; a
+    // persistent failure sets SYSTEM_ERROR.
     async loadOrderMetadata() {
         const maxRetries = 5;
         for (let attempt = 1; ; attempt++) {
@@ -841,49 +851,23 @@ class EtnySecureLock {
         await this.waitForObjectInBucket(this.etny_bucket, this.input);
     }
 
-    async getFileContentAndDecrypt(bucketName, objectName) {
-        try {
-            const encryptedBase64 = await this.swiftStreamService.getFileContent(bucketName, objectName);
-
-            const encryptedTuple = etny_crypto.encryptedDataFromBase64Json(encryptedBase64);
-            const decryptedResult = etny_crypto.decrypt(this.privateKeyMaterial(), encryptedTuple);
-            // decrypt() returns false for an object that does not decrypt.
-            return decryptedResult === false ? false : decryptedResult.toString();
-        } catch (e) {
-            console.log(`Failed to get ${objectName} file`);
-            return false;
-        }
+    // Seals the text `data` for the trustedzone as the ECH2 back object
+    // <baseName>.securelock under Kb and puts it. A failed put rejects.
+    async pushForTrustedzone(data, baseName) {
+        await this.channel.push(this.swiftStreamService, this.etny_bucket, baseName, data);
+        console.log(`${baseName}.securelock sealed for the trustedzone and saved`);
     }
 
-    async getTrustedZonePublicKey() {
-        try {
-            // The certificate of the trustedzone the order runs with: the latest
-            // v3 image registered under the trustedzone name in metadata1 field 2,
-            // as the Python securelock reads it. Field 1 is this securelock's own
-            // hash, which is not a trustedzone entry.
-            console.log('Getting the public key of the trusted zone enclave');
-            const trustedZoneName = this._metadata.image_metadata.split(':')[2];
-            console.log('trustedZoneName:', trustedZoneName);
-            const latest = await this.image_registry.getLatestTrustedZoneImageCertPublicKey(trustedZoneName, 'v3');
-            this.trustedZonePublicKey = latest[1];
-            console.log('Public key of the TrustedZone enclave from smart contract:', this.trustedZonePublicKey);
-        } catch (e) {
-            console.log('getTrustedZonePublicKey', e);
-        }
+    // The text of the trustedzone's ECH2 forward object <baseName>.securelock,
+    // read under Kf; false where it is absent or does not open.
+    async readFromTrustedzone(baseName) {
+        return this.channel.pull(this.swiftStreamService, this.etny_bucket, baseName);
     }
 
-    // Encrypts fileData for the trustedzone and puts it as <fileName>.securelock.
-    // Resolves once the put is done; a failed put rejects, so a caller that
-    // can still sign a failure result does.
-    async encryptFileAndPushToSwiftStream(fileData, fileName) {
-        console.log(`Started saving file ${fileName}.securelock...`);
-        const encryptedInput = etny_crypto.encrypt(this.trustedZonePublicKey, fileData);
-        const encryptedInputBase64 = etny_crypto.encryptedDataToBase64Json(encryptedInput);
-
-        // File name should end with the '.securelock' extension
-        fileName += '.securelock';
-        await this.swiftStreamService.putFileContent(this.etny_bucket, fileName, '', encryptedInputBase64);
-        console.log(`File ${fileName} encrypted and saved to swift stream successfully`);
+    // The trustedzone's name, field 2 of the order's image string (field 1
+    // is this securelock's own hash).
+    trustedZoneName() {
+        return this._metadata.image_metadata.split(':')[2];
     }
 
     async getDORequestMetadata() {
@@ -897,29 +881,59 @@ class EtnySecureLock {
     }
 
     resetPrivateCertFile() {
-        // Wipes the CAS-injected key from disk after it has been loaded
-        // (mainnet PRODUCTION hygiene). On testnet the key was never written --
-        // it lives only in memory -- so there is nothing on disk to wipe and the
-        // truncate/read below would throw on a file that does not exist.
+        // Wipes the CAS-injected key and suite-2 seed from disk after they
+        // have been loaded (PRODUCTION hygiene). On a self-signing testnet
+        // neither was written -- both live only in memory -- so there is
+        // nothing on disk to wipe.
         //
-        // The in-memory key is deliberately NOT cleared here: waitForPayloadAndInput
-        // still needs it later to decrypt the payload/input, which runs after
-        // create() has called this. Clearing it would break the task on testnet only.
+        // The in-memory identity key is not cleared here: the ESR wallet and
+        // the state registry derive from it after create() has called this.
         if (this.identity_private_key_pem) {
             return;
         }
-        try {
-            fs.truncate(this.key_file, 0, function () {
-                //console.log('Private certificate file was cleaned.')
-            });
-        } catch (e) {
-            //console.log('Error while removing the private key file content', e);
+        for (const file of [this.key_file, this.suite2_seed_file]) {
+            try {
+                fs.truncate(file, 0, function () {});
+            } catch (e) {
+                // A file the session does not inject has nothing to wipe.
+            }
         }
+    }
+
+    // The securelock's suite-2 seed, the 32 bytes that are its MLKEM1024-P384
+    // decapsulation key (pox-smart-contract-litvm spec key-set.json
+    // value.seedRule, value.unsafeRule), held in memory alone and written to
+    // no log: on a self-signing build the compiled module's seed of role 0,
+    // derived where the certificate's key is; on a CAS-provisioned build the
+    // session's secret of kind hybrid-kem-seed and key type MLKEM1024-P384,
+    // which the session template injects into suite2_seed_file as 64
+    // lower-case hex (secret-kinds.json injection). Stays null where there is
+    // none: the securelock then prints no harvest line and answers no
+    // hand-over.
+    loadSuite2Seed() {
+        let seedHex;
         try {
-            fs.readFileSync(this.key_file, 'utf8');
+            seedHex = this.casProvisioned()
+                ? fs.readFileSync(this.suite2_seed_file, 'utf8')
+                : sgx_report.deriveSuite2Seed(0);
         } catch (e) {
-            // Nothing to read back; the wipe above is what mattered.
+            console.log(`suite 2: this securelock holds no seed (${errorClass(e)})`);
+            return;
         }
+        if (!/^[0-9a-f]{64}$/.test(seedHex)) {
+            console.log('suite 2: the seed is not 64 lower-case hex digits; this securelock holds no seed');
+            return;
+        }
+        const seed = Buffer.from(seedHex, 'hex');
+        try {
+            this.suite2_public_key = hybrid_kem.keyPair(seed, mlkem).publicKey;
+        } catch (e) {
+            // A seed whose P-384 scalar is 0 or not below the group order,
+            // or no ML-KEM addon: no key pair.
+            console.log(`suite 2: the seed gives no key pair; this securelock holds no seed (${errorClass(e)})`);
+            return;
+        }
+        this.suite2_seed = seed;
     }
 
     // Testnet non-CAS mode: derive a deterministic self-signed cert/key from this
@@ -932,10 +946,9 @@ class EtnySecureLock {
     // all removes every at-rest attack on it outright, instead of relying on the
     // file protection being keyed by something trustworthy on this path.
     //
-    // MAINNET IS UNCHANGED: this method returns immediately there, CAS still
-    // injects cert+key into key_file/cert_file, and every consumer still reads
-    // key_file exactly as before (this.identity_private_key_pem stays null, and
-    // privateKeyMaterial() falls back to the path).
+    // On mainnet this method returns at once: the CAS injects cert+key into
+    // key_file/cert_file, and every consumer reads key_file
+    // (this.identity_private_key_pem stays null).
     //
     // Idempotent: the key is a pure function of the enclave identity, so it is
     // identical across restarts without needing to persist it.
@@ -961,14 +974,6 @@ class EtnySecureLock {
     casProvisioned() {
         const registry = String(this.validator_registry_address || '');
         return NETWORK_TYPE === "mainnet" || (registry !== '' && !registry.startsWith('__'));
-    }
-
-    // The enclave's identity private key, in whatever form this network provides
-    // it: the in-memory PEM on a self-signing testnet, or the CAS-injected
-    // key_file path otherwise. etny_crypto accepts either, so callers do not
-    // branch on network.
-    privateKeyMaterial() {
-        return this.identity_private_key_pem || this.key_file;
     }
 
     async savePublicCert() {
@@ -1019,37 +1024,21 @@ class EtnySecureLock {
         }
     }
 
+    // The result and its code go to the trustedzone as the ECH2 back objects
+    // result.txt.securelock and result_code.txt.securelock under Kb, in that
+    // order (pox-smart-contract-litvm spec handover.json objects): only the
+    // trustedzone that wrote this run's task.securelock and opened its ready
+    // object holds Kb. The trustedzone seals the result to the customer.
+    // Without a hand-over nothing is written: the trustedzone ends the order
+    // by its rules for a securelock that does not answer.
     async saveResult() {
+        if (!this.channel) {
+            console.log('Save result: no hand-over with the trustedzone; nothing is written');
+            return;
+        }
         try {
-            // A failure reported before execute() loaded the order metadata
-            // (one thrown in create(), see reportFailure) loads it here.
-            if (!this._metadata && !(await this.loadOrderMetadata())) {
-                console.log('Save result: no order metadata, so no trustedzone certificate to encrypt the result to');
-                return;
-            }
-            await this.getTrustedZonePublicKey();
-            // THE HANDOVER IS ALWAYS SIGNED: the trustedzone refuses an
-            // unverifiable result/result-code, so the operator's storage
-            // layer between the enclaves can never substitute either value.
-            // Signed over the task binding when the trustedzone supplied one
-            // ("<challenge>:<order_id>:" ahead of the data), so each signature
-            // attests this order and this run's challenge; the data itself is
-            // pushed unchanged. Without a binding (older trustedzone) the bare
-            // data is signed, which that trustedzone verifies.
-            const binding = this.task_binding
-                ? `${this.task_binding.challenge}:${this.task_binding.order_id}:` : '';
-            await this.encryptFileAndPushToSwiftStream(this.task_result, 'result.txt');
-            await this.encryptFileAndPushToSwiftStream(
-                etny_crypto.signData(this.privateKeyMaterial(), binding + String(this.task_result)),
-                'result.txt.sig');
-            await this.encryptFileAndPushToSwiftStream(this.task_code.toString(), 'result_code.txt');
-            await this.encryptFileAndPushToSwiftStream(
-                etny_crypto.signData(this.privateKeyMaterial(), binding + this.task_code.toString()),
-                'result_code.txt.sig');
-
-            const encrypted = etny_crypto.encryptWithPublicKey(this._metadata.public_key, this.task_result);
-            const result = await this.swiftStreamService.putFileContent(this.etny_bucket, 'result.txt', this.result_file, encrypted.toString('hex'));
-            //console.log('Save result put: ', result);
+            await this.pushForTrustedzone(this.task_result, 'result.txt');
+            await this.pushForTrustedzone(this.task_code.toString(), 'result_code.txt');
         } catch (e) {
             // Logged by class: the encryption's error can quote a result
             // that is not text.
@@ -1089,70 +1078,91 @@ class EtnySecureLock {
         }
     }
 
-    // How long the task binding is waited for: the trustedzone stages
-    // task.securelock before the payload, so it is there well within this.
-    static TASK_BINDING_WAIT_SECONDS = 60;
-
-    // The order metadata names the trustedzone whose certificate checks the
-    // handover and encrypts the result, and the task binding is signed into
-    // the result; both are read before the payload wait, so every outcome
-    // reaches the trustedzone as a result it can verify and the heartbeat's
-    // AAD exists before any beat. Returns whether the metadata was loaded.
-    async loadTaskBinding() {
+    // The hand-over of suite 2 from the securelock's side
+    // (pox-smart-contract-litvm spec handover.json securelock, key-set.json
+    // readers.securelock), before the payload wait:
+    //   1. task.securelock, read as its bytes once it is there (as long as
+    //      the payload is waited for), opened as an envelope of kind 0x05 for
+    //      this order under the securelock's own seed; its plaintext the four
+    //      members with order_id this order and handover 3;
+    //   2. the trustedzone's key set: the order's request names the
+    //      trustedzone, whose newest v3 entry's value passes K1 to K7 (K1 to
+    //      K5 on a build that bakes no ValidatorRegistry);
+    //   3. securelock.ready.securelock, the ready object of a fresh heartbeat
+    //      key sealed as kind 0x06 to the trustedzone's key under the PSK of
+    //      task.securelock's context, with fresh encapsulation randomness;
+    //      Kf and Kb exported from its context, in memory alone; then the
+    //      beats start.
+    // Answers false at the first step that fails, with nothing written and
+    // nothing run: the trustedzone ends the order by its rules for a
+    // securelock that does not answer.
+    async answerHandover() {
         if (!(await this.loadOrderMetadata())) {
+            console.log('Hand-over: the order is not read; no ready object is written');
             return false;
         }
-        await this.getTrustedZonePublicKey();
-
-        // Task binding: the order id and enclave challenge the trustedzone
-        // generated for this task, forwarded as task.securelock + .sig. When
-        // present (and only with a valid trustedzone signature) the result and
-        // the code are signed over "<challenge>:<order_id>:" and the envelope
-        // carries both, so the trustedzone can refuse a result captured from
-        // any other run. Absent with an older trustedzone, which then verifies
-        // the bare result as before.
-        this.task_binding = null;
-        try {
-            // The trustedzone stores the signature first and the data object
-            // last, so the data object's presence means both are there.
-            for (let i = 0; i < EtnySecureLock.TASK_BINDING_WAIT_SECONDS; i++) {
-                const [, present] = await this.swiftStreamService.isObjectInBucket(this.etny_bucket, 'task.securelock');
-                if (present) break;
-                await this.wait(1000);
-            }
-            const taskValue = await this.getFileContentAndDecrypt(this.etny_bucket, 'task.securelock');
-            const taskSig = await this.getFileContentAndDecrypt(this.etny_bucket, 'task.securelock.sig');
-            if (etny_crypto.verifySignature(this.trustedZonePublicKey, taskValue, taskSig)) {
-                const task = JSON.parse(String(taskValue));
-                if (Number.isInteger(Number(task.order_id)) && typeof task.challenge === 'string' && task.challenge) {
-                    this.task_binding = { order_id: Number(task.order_id), challenge: task.challenge };
-                    console.log(`Task binding attested by trustedzone: order ${this.task_binding.order_id}`);
-                }
-            } else {
-                console.error('task.securelock signature validation FAILED; result will not be bound');
-            }
-        } catch (e) {
-            console.log('No task binding supplied; result will not be bound');
+        if (this.suite2_seed === null) {
+            console.log('Hand-over: this securelock holds no suite-2 seed; it answers no hand-over');
+            return false;
         }
-        return true;
-    }
-
-    // The heartbeat (securelock_probe): with a verified task binding, the
-    // ready object carrying the key is staged and the beats start, before the
-    // payload wait. Without a binding (an older trustedzone) no probe runs.
-    async startProbe() {
-        this.probe = null;
-        if (!this.task_binding) return;
+        await this.waitForObjectInBucket(this.etny_bucket, s2.TASK_OBJECT);
+        let taskBytes = null;
+        try {
+            taskBytes = await this.swiftStreamService.getFileContentBytes(this.etny_bucket, s2.TASK_OBJECT);
+        } catch (e) {
+            taskBytes = null;
+        }
+        if (!taskBytes) {
+            console.log('Hand-over: no task.securelock; no ready object is written');
+            return false;
+        }
+        taskBytes = Buffer.from(taskBytes);
+        const task = s2.openEnvelope(taskBytes, {
+            kind: s2.KIND_TASK, orderId: this.order_id, seed: this.suite2_seed,
+            chainId: this.chain_id, pox: this.smart_contract_address, mlkem,
+        });
+        const binding = task.why === null ? s2.readTaskPlaintext(task.plaintext, this.order_id) : null;
+        if (binding === null) {
+            console.log(`Hand-over: task.securelock is not this order's (${task.why || 'plaintext'}); no ready object is written`);
+            return false;
+        }
+        let trustedzone;
+        try {
+            trustedzone = await trustedzoneKeySet({
+                provider: this.w3,
+                registryAddress: this.image_registry_address,
+                validatorRegistryAddress: this.validator_registry_address,
+                trustedZoneName: this.trustedZoneName(),
+                unsafe: !this.casProvisioned(),
+            });
+        } catch (e) {
+            console.log(`Hand-over: the trustedzone's key set is not read (${errorClass(e)}); no ready object is written`);
+            return false;
+        }
+        if (trustedzone.refusal !== null) {
+            console.log(`Hand-over: the trustedzone's key set fails ${trustedzone.refusal}; no ready object is written`);
+            return false;
+        }
+        this.task_binding = { order_id: binding.orderId, challenge: binding.challenge };
+        this.task_caller = binding.caller;
         const probe = new SecurelockProbe({
             swiftStreamService: this.swiftStreamService,
             bucket: this.etny_bucket,
-            challenge: this.task_binding.challenge,
-            orderId: this.task_binding.order_id,
+            challenge: binding.challenge,
+            orderId: binding.orderId,
         });
-        await probe.publishReady((data, baseName) => pushSignedForTrustedzone(this, data, baseName));
+        const ready = s2.sealEnvelope({
+            kind: s2.KIND_READY, publicKey: trustedzone.publicKey, keyVersion: trustedzone.keyVersion, orderId: this.order_id,
+            chainId: this.chain_id, pox: this.smart_contract_address, plaintext: Buffer.from(probe.readyPlaintext(), 'utf8'),
+            psk: s2.pskOf(task.context), pskId: s2.pskIdOf(taskBytes), randomness: hybrid_kem.freshRandomness(), mlkem,
+        });
+        await this.swiftStreamService.putFileContent(this.etny_bucket, s2.READY_OBJECT, '', ready.envelope);
+        this.channel = new s2.HandoverChannel(s2.directionKeysOf(ready.context));
+        console.log(`Hand-over answered: order ${binding.orderId}, caller ${binding.caller}`);
         probe.start();
         this.probe = probe;
         console.log('Heartbeat started');
+        return true;
     }
 
     // The idle tail of the heartbeat, on every exit path.
@@ -1174,31 +1184,24 @@ class EtnySecureLock {
                 `the trustedzone ends the order as a dApp fault.`;
             return;
         }
-        const payload_data = await this.getFileContentAndDecrypt(this.etny_bucket, this.payload);
-        const input_data = await this.getFileContentAndDecrypt(this.etny_bucket, this.input);
-
-        // THE HANDOVER IS ALWAYS SIGNED: the trustedzone signs the payload
-        // and input it forwards, and this enclave refuses an unverifiable
-        // handover -- the operator's storage layer between the enclaves must
-        // not be able to substitute either. Mirrors the pynithy
-        // validate_trustedzone_data behavior.
-        const payloadSig = await this.getFileContentAndDecrypt(this.etny_bucket, this.payload + '.sig');
-        const inputSig = await this.getFileContentAndDecrypt(this.etny_bucket, this.input + '.sig');
-        if (payloadSig === false ||
-            !etny_crypto.verifySignature(this.trustedZonePublicKey, String(payload_data), String(payloadSig))) {
-            console.log('Payload signature validation FAILED');
+        // Nothing runs before the payload's object opens under Kf: only the
+        // trustedzone that wrote this run's task.securelock and opened its
+        // ready object derives Kf. An object that does not open is code 20,
+        // SIGNATURE_ERROR, as an object whose signature does not verify is
+        // in the hand-over of suite 1.
+        const payload_data = await this.readFromTrustedzone('payload.etny');
+        if (payload_data === false) {
             this.task_code = TaskStatus.SIGNATURE_ERROR;
             this.task_result = 'INVALID PAYLOAD SIGNATURE';
             return false;
         }
-        if (inputSig === false ||
-            !etny_crypto.verifySignature(this.trustedZonePublicKey, String(input_data), String(inputSig))) {
-            console.log('Input signature validation FAILED');
+        const input_data = await this.readFromTrustedzone('input.txt');
+        if (input_data === false) {
             this.task_code = TaskStatus.SIGNATURE_ERROR;
             this.task_result = 'INVALID INPUT SIGNATURE';
             return false;
         }
-        console.log('Trustedzone handover signatures validated successfully');
+        console.log('Trustedzone hand-over objects opened under the hand-over key');
 
         console.log('Validating client payload and input...');
         await this.validateClientPayload(payload_data, input_data);
@@ -1210,29 +1213,8 @@ class EtnySecureLock {
             return false;
         }
 
-        // Attested task caller: the DO-request owner, forwarded by the
-        // trustedzone as caller.securelock + .sig. Accepted ONLY with a valid
-        // trustedzone signature -- this build's crypto module has no verify
-        // helper yet, so until one lands the caller stays unset (anonymous)
-        // rather than trusting an unverifiable value.
-        this.task_caller = null;
-        try {
-            const callerValue = await this.getFileContentAndDecrypt(this.etny_bucket, 'caller.securelock');
-            const callerSig = await this.getFileContentAndDecrypt(this.etny_bucket, 'caller.securelock.sig');
-            if (typeof etny_crypto.verifySignature === 'function') {
-                if (etny_crypto.verifySignature(this.trustedZonePublicKey, callerValue, callerSig)) {
-                    this.task_caller = String(callerValue).trim();
-                    console.log(`Task caller attested by trustedzone: ${this.task_caller}`);
-                } else {
-                    console.error('caller.securelock signature validation FAILED; treating task as anonymous');
-                }
-            } else {
-                console.log('No signature-verify support in this build; ignoring caller.securelock (anonymous)');
-            }
-        } catch (e) {
-            console.log('No attested task caller supplied; treating task as anonymous');
-        }
-
+        // The attested task caller is task.securelock's caller
+        // (answerHandover).
         this.configureStateRegistry();
 
         // Interactive session: the trustedzone stages session.config when the
@@ -1273,9 +1255,9 @@ class EtnySecureLock {
         // fails the task locally if a forgery is detected. Defence in depth;
         // the trustedzone (separate enclave) and the CID-bound caller remain the
         // authoritative layers. The re-stamped ledger and the task binding are
-        // then attested inside the result envelope saveResult() signs, so the
-        // trustedzone reads them from the signature rather than from the
-        // node's storage.
+        // then carried inside the result envelope saveResult() seals under
+        // Kb, so the trustedzone reads them from the sealed object rather
+        // than from the node's storage.
         let ledgerAttestation = null;
         try {
             const ecld_state = require("./ecld_state");
@@ -1304,8 +1286,8 @@ class EtnySecureLock {
 
 }
 
-// Attests this securelock's view of the task inside the result envelope the
-// identity key signs in saveResult(). esr.wallet is the enclave's ESR address
+// Attests this securelock's view of the task inside the result envelope
+// saveResult() seals under Kb. esr.wallet is the enclave's ESR address
 // and esr.commits the signed authorization records it staged (the same
 // objects staged to esr.authorizations.json), taken AFTER restampLedgerCaller
 // so they carry the attested caller; the payload's own entries are kept.
@@ -1399,6 +1381,7 @@ async function execute() {
     // file paths before anything reads them (harvest + decrypt). No-op on mainnet
     // (CAS provides those files).
     app.generateSelfSignedCertIfTestnet();
+    app.loadSuite2Seed();
 
     const hasReadEnvFile = await app.readEnv();
     if (!hasReadEnvFile && !EtnySecureLock.debug) {
@@ -1418,15 +1401,13 @@ async function execute() {
             return;
         }
 
-        // The order metadata and the task binding come before the payload
-        // wait: the ready object and the heartbeat need the binding's
-        // challenge, and a task that cannot load its metadata reports that.
-        if (!(await app.loadTaskBinding())) {
-            console.log('Failed loading the order metadata.');
-            await app.saveResult();
+        // The hand-over comes before the payload wait: the ready object and
+        // the heartbeat need task.securelock's challenge, and every later
+        // object travels under its keys.
+        if (!(await app.answerHandover())) {
+            console.log('No hand-over: nothing is run and nothing is written.');
             return;
         }
-        await app.startProbe();
 
         console.log('Waiting for payload and input to be downloaded...');
         await app.waitForPayloadAndInput();
@@ -1436,7 +1417,7 @@ async function execute() {
             const wasExecuted = await app.execute();
             if (!wasExecuted) {
                 console.log('Failed execution of SecureLock enclave.')
-                // Still hand over the (signed) failure result -- the
+                // Still hand over the sealed failure result -- the
                 // trustedzone must see the task code (e.g. SIGNATURE_ERROR)
                 // instead of waiting for a result that never comes.
                 await app.saveResult();

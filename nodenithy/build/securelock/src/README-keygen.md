@@ -41,6 +41,16 @@ The securelock Dockerfile bakes `src/` into binary-fs but does **not** compile
 the addon, so the SDK must carry the prebuilt `.node`. `build.mjs` fails fast if
 `src/sgx_report.node` is missing.
 
+## The ML-KEM addon of suite 2 (`mlkem.node`)
+
+`mlkem.js` loads `mlkem.node`, the N-API addon the etny-nodenithy trustedzone's
+Dockerfile compiles from its `mlkem_napi.c` over its vendored mlkem-native
+(release v2.1.0) into `/etny-trustedzone/mlkem.node` of its `release` stage:
+`keyPair1024`, `decapsulate1024` and `encapsulate1024` are the ones the
+securelock calls. It ships prebuilt as `securelock/src/mlkem.node`, as
+`sgx_report.node` does, and `build.mjs` fails fast if it is missing; without it
+the securelock holds no suite-2 key and answers no hand-over.
+
 ## Honest scope
 
 This hides the SOURCE, not the algorithm: the `.node` still contains the

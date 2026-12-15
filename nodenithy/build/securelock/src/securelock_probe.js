@@ -1,8 +1,10 @@
 'use strict';
-// The securelock's heartbeat and ready object (spec/heartbeat.json). At boot
-// the securelock draws a 32-byte key, announces it to the trustedzone in
-// securelock.ready (encrypted for the trustedzone, signed over the task
-// binding) and then overwrites securelock.heartbeat once per second with a
+// The securelock's heartbeat and the plaintext of its ready object
+// (spec/heartbeat.json). At boot the securelock draws a 32-byte key,
+// announces it to the trustedzone in the plaintext of
+// securelock.ready.securelock, the hand-over's envelope of kind 0x06
+// (spec/handover.json ready; securelock.js answerHandover), and then
+// overwrites securelock.heartbeat once per second with a
 // fixed-size AES-256-GCM record under that key: the trustedzone reads busy,
 // runs and phase from it to gate its probes. Nothing here starts a timer on
 // require: a probe runs only once start() is called.
@@ -14,7 +16,6 @@ const READY_BASE = 'securelock.ready';
 // Every object the JS securelock writes carries the .securelock suffix.
 const HEARTBEAT_OBJECT = `${HEARTBEAT_BASE}.securelock`;
 const READY_OBJECT = `${READY_BASE}.securelock`;
-const READY_SIGNATURE_OBJECT = `${READY_BASE}.sig.securelock`;
 
 const HEARTBEAT_PERIOD_MS = 1000;
 // Beats with busy 0 and phase E written before the process exits, one per
@@ -97,12 +98,6 @@ class SecurelockProbe {
         return readyPlaintext(this.orderId, this.key.toString('hex'), SEQ0);
     }
 
-    // Stages securelock.ready through `push(data, baseName)`, the securelock's
-    // signed and encrypted put for the trustedzone, before any beat is written.
-    async publishReady(push) {
-        await push(this.readyPlaintext(), READY_BASE);
-    }
-
     // The first beat at once, then one per second, as the Python securelock
     // beats. A tick that finds the previous put still in flight is skipped,
     // never queued.
@@ -168,7 +163,6 @@ module.exports = {
     SecurelockProbe,
     HEARTBEAT_OBJECT,
     READY_OBJECT,
-    READY_SIGNATURE_OBJECT,
     READY_BASE,
     HEARTBEAT_PERIOD_MS,
     IDLE_TAIL_SECONDS,

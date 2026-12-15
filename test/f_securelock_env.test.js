@@ -309,7 +309,7 @@ function assertOrderStarted(L, run, orderId, challenge) {
     assert.equal(call.name, '_getOrder');
     assert.equal(call.args[0], BigInt(orderId));
   }
-  assert.ok(run.lines.includes('Failed loading the order metadata.'));
+  assert.ok(run.lines.includes('Hand-over: the order is not read; no ready object is written'));
 }
 
 // ------------------------------------------------------------- the template

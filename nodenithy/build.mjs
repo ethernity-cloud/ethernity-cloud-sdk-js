@@ -247,6 +247,17 @@ if (!fs.existsSync('src/sgx_report.node')) {
   console.error('       securelock/src/ (see src/README-keygen.md) before building.');
   process.exit(1);
 }
+// The ML-KEM addon of suite 2 ships prebuilt the same way: mlkem.node, the
+// trustedzone build's addon over its vendored mlkem-native, which mlkem.js
+// loads. Without it the securelock holds no suite-2 key and answers no
+// hand-over.
+if (!fs.existsSync('src/mlkem.node')) {
+  console.error('ERROR: securelock/src/mlkem.node not found.');
+  console.error('       The SDK ships the ML-KEM addon of suite 2 as a prebuilt .node.');
+  console.error('       It is a build artifact of the etny-nodenithy pipeline; copy it into');
+  console.error('       securelock/src/ (see src/README-keygen.md) before building.');
+  process.exit(1);
+}
 // ESR fail-fast gate (RFC §5.4), mirroring the Python SDK's validate_esr_config:
 // never build an ESR-enabled enclave with an unresolved registry address. The
 // enclave is SEALED -- a missing value bakes in as empty, and every task then

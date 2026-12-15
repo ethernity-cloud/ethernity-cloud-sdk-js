@@ -1,7 +1,7 @@
 // What the nodenithy securelock writes to its stdout and stderr, which the
 // node's container log keeps and the operator reads. The data owner's
-// payload, input and result reach this enclave encrypted and leave it
-// encrypted for the trustedzone and the data owner; none of them, nothing of
+// payload, input and result reach this enclave sealed and leave it sealed
+// for the trustedzone; none of them, nothing of
 // a session's inputs, outputs and summary, and no key is written there. The
 // template and its modules write only through console (asserted below), so
 // every console method is captured as console formats it (util.format)
@@ -21,9 +21,10 @@
 // main(), and the rest is compiled with a require that resolves from the
 // securelock's src/ and a process of the test's own (its environment, the
 // handlers the template registers, its exit code). etny_crypto is stood in
-// for by helpers/securelock_app.js's signatures and the AES-256-GCM sealing
-// below, the object store by esr_local's MemSwift, SwiftStreamService by a
-// class that answers the test's store.
+// for by helpers/securelock_app.js's cryptoStub, the hand-over's objects
+// are the securelock's ECH2 objects under keys of the test's own, the object
+// store is esr_local's MemSwift, SwiftStreamService a class that answers the
+// test's store.
 'use strict';
 
 const test = require('node:test');
@@ -62,48 +63,7 @@ const METHODS = ['log', 'info', 'debug', 'error', 'warn', 'trace', 'dir'];
 
 const sha256 = (text) => crypto.createHash('sha256').update(text).digest('hex');
 
-// etny_crypto's sealing on node's crypto: AES-256-GCM under the SHA-256 of
-// the recipient's public key (SPKI DER), the tuple stored as base64 JSON as
-// the enclaves store it. encrypt reads its message as etny_crypto's
-// encrypt_ecc does (cipher.update(message, 'utf8', 'hex')), so a message
-// that is not text throws as it does there; decrypt answers false for an
-// object that does not open, with etny_crypto's fixed log line.
-const sealKey = (keyPem) => crypto.createHash('sha256')
-  .update(crypto.createPublicKey(keyPem).export({ type: 'spki', format: 'der' })).digest();
-const sealing = {
-  encrypt(certificate, message) {
-    const nonce = crypto.randomBytes(16);
-    const cipher = crypto.createCipheriv('aes-256-gcm', sealKey(certificate), nonce);
-    let ciphertext = cipher.update(message, 'utf8', 'hex');
-    ciphertext += cipher.final('hex');
-    return { ciphertext, nonce, authTag: cipher.getAuthTag().toString('hex') };
-  },
-  encryptedDataToBase64Json(m) {
-    return Buffer.from(JSON.stringify({ ciphertext: m.ciphertext, nonce: m.nonce.toString('hex'), authTag: m.authTag }), 'utf8').toString('base64');
-  },
-  encryptedDataFromBase64Json(base64Data) {
-    return JSON.parse(Buffer.from(base64Data, 'base64').toString('utf8'));
-  },
-  decrypt(privateKeyPem, m) {
-    try {
-      const decipher = crypto.createDecipheriv('aes-256-gcm', sealKey(privateKeyPem), Buffer.from(m.nonce, 'hex'));
-      decipher.setAuthTag(Buffer.from(m.authTag, 'hex'));
-      return decipher.update(m.ciphertext, 'hex', 'utf8') + decipher.final('utf8');
-    } catch (e) {
-      console.log('Error while decrypting ECC');
-      return false;
-    }
-  },
-  // The data owner's encryption: the data read as Buffer.from reads it, as
-  // etny_crypto's encryptWithPublicKey reads it.
-  encryptWithPublicKey(publicKey, data) {
-    const nonce = crypto.randomBytes(12);
-    const cipher = crypto.createCipheriv('aes-256-gcm', crypto.createHash('sha256').update(String(publicKey)).digest(), nonce);
-    return Buffer.concat([nonce, cipher.update(Buffer.from(data)), cipher.final(), cipher.getAuthTag()]);
-  },
-};
-const sealed = (publicPem, text) => sealing.encryptedDataToBase64Json(sealing.encrypt(publicPem, text));
-const opened = (privatePem, stored) => sealing.decrypt(privatePem, sealing.encryptedDataFromBase64Json(String(stored)));
+const SUITE2 = require(path.join(SRC, 'suite2_handover.js'));
 
 // The template compiled off SGX: its EtnySecureLock, reportFailure and
 // main() (the statement that starts the run), the process it was given, and
@@ -123,7 +83,7 @@ function loadTemplate({ store = null } = {}) {
 
   const storeOf = store || (() => new mods.esrLocal.MemSwift());
   const standIns = {
-    './etny_crypto': { ...cryptoStub, ...sealing },
+    './etny_crypto': cryptoStub,
     './swift_stream_service': class SwiftStreamService {
       constructor() { return storeOf(); }
     },
@@ -167,45 +127,44 @@ function assertNothingOf(lines, secrets, what) {
   }
 }
 
-// An order handed to the template's securelock: the payload and the input
-// sealed for it and signed by the trustedzone, the order metadata their
-// checksums, the task binding the trustedzone's. stage() puts a session
-// object as the trustedzone stages it, signed over the plain text.
+// An order handed to the template's securelock after its hand-over: the
+// channel of the two directions' keys, the payload and the input staged as
+// the trustedzone's ECH2 forward objects under Kf, the order metadata their
+// checksums, the task binding task.securelock's. stage() puts a session
+// object as the trustedzone stages it; back() opens the securelock's back
+// object under Kb as the trustedzone does.
 function order({ payload, input = INPUT, store = null } = {}) {
   const L = loadTemplate({ store });
   const swift = new L.mods.esrLocal.MemSwift();
-  const tz = p384KeyPair();
   const sl = p384KeyPair();
   const app = new L.EtnySecureLock(swift);
   app.identity_private_key_pem = sl.privateKeyPem;
-  app.trustedZonePublicKey = tz.publicKeyPem;
-  app.image_registry = { getLatestTrustedZoneImageCertPublicKey: async () => ['v3', tz.publicKeyPem] };
   app.task_binding = { order_id: ORDER_ID, challenge: CHALLENGE };
+  const kf = crypto.randomBytes(32);
+  const kb = crypto.randomBytes(32);
+  app.channel = new SUITE2.HandoverChannel({ kf, kb });
   app._metadata = {
     image_metadata: 'v3:QmSecurelock:etny-suite-trustedzone',
     payload_metadata_obj: { has_checksum: true, checksum: sha256(payload) },
     input_metadata_obj: { has_checksum: true, checksum: sha256(input), ipfs_hash: 'QmInput' },
-    public_key: `0x${'42'.repeat(32)}`,
   };
-  const put = (name, text) => { swift._store.set(`${BUCKET}/${name}`, Buffer.from(text, 'utf8')); };
-  const get = (name) => {
-    const v = swift._store.get(`${BUCKET}/${name}`);
-    return v === undefined ? undefined : v.toString('utf8');
-  };
-  put('payload.etny.securelock', sealed(sl.publicKeyPem, payload));
-  put('payload.etny.securelock.sig', sealed(sl.publicKeyPem, cryptoStub.signData(tz.privateKeyPem, payload)));
-  put('input.txt.securelock', sealed(sl.publicKeyPem, input));
-  put('input.txt.securelock.sig', sealed(sl.publicKeyPem, cryptoStub.signData(tz.privateKeyPem, input)));
+  const put = (name, bytes) => { swift._store.set(`${BUCKET}/${name}`, Buffer.from(bytes)); };
+  const get = (name) => swift._store.get(`${BUCKET}/${name}`);
+  let counter = 0;
   const stage = (base, text) => {
-    put(`${base}.sig.securelock`, sealed(sl.publicKeyPem, cryptoStub.signData(tz.privateKeyPem, text)));
-    put(`${base}.securelock`, sealed(sl.publicKeyPem, text));
+    const name = `${base}.securelock`;
+    put(name, SUITE2.sealObject({ key: kf, direction: SUITE2.FORWARD, name, counter, plaintext: Buffer.from(text, 'utf8') }));
+    counter += 1;
   };
-  // The store puts the objects of session object `from` in the place of `to`.
-  const copy = (from, to) => {
-    put(`${to}.sig.securelock`, get(`${from}.sig.securelock`));
-    put(`${to}.securelock`, get(`${from}.securelock`));
+  stage('payload.etny', payload);
+  stage('input.txt', input);
+  // The store puts the object of session object `from` in the place of `to`.
+  const copy = (from, to) => put(`${to}.securelock`, get(`${from}.securelock`));
+  const back = (name) => {
+    const read = SUITE2.readObject(get(name), { key: kb, direction: SUITE2.BACK, name, last: null });
+    return read.why === null ? read.plaintext.toString('utf8') : null;
   };
-  return { ...L, app, swift, tz, sl, get, stage, copy };
+  return { ...L, app, swift, sl, get, stage, copy, back };
 }
 
 const resultLine = (code, result) => `TASK RESULT: code ${code}, ${Buffer.byteLength(String(result), 'utf8')} bytes, sha256 ${sha256(String(result))}`;
@@ -258,10 +217,7 @@ const COMMENTED_CONSOLE = {
   'securelock.js.tmpl': [
     "//console.log('order', order);",
     "//console.log('metadata', this._metadata);",
-    "//console.log('Private certificate file was cleaned.')",
-    "//console.log('Error while removing the private key file content', e);",
     '//console.log(`Public certificate saved to ${this.pub_cert_file}`);',
-    "//console.log('Save result put: ', result);",
   ],
 };
 
@@ -286,7 +242,7 @@ test('a plain task that succeeds: its payload, input and result are not written;
   const envelope = JSON.parse(o.app.task_result);
   assert.equal(envelope.data, `${RESULT}:${INPUT}`);
   assert.equal(envelope.order_id, ORDER_ID);
-  assert.equal(opened(o.tz.privateKeyPem, o.get('result.txt.securelock')), o.app.task_result);
+  assert.equal(o.back('result.txt.securelock'), o.app.task_result);
   assert.ok(lines.includes(resultLine(0, o.app.task_result)), 'the TASK RESULT line');
 });
 
@@ -302,7 +258,7 @@ test('a result that is not text: the encryption\'s error, which quotes it, is lo
   assert.equal(value, true);
   assert.equal(o.app.task_code, 0);
   assert.equal(o.app.task_result, Number(NUMBER));
-  assert.equal(o.get('result.txt.securelock'), undefined, 'the result is not encrypted');
+  assert.equal(o.get('result.txt.securelock'), undefined, 'the result is not sealed');
   assert.ok(lines.includes(resultLine(0, NUMBER)));
   assert.ok(lines.includes('Save result failed: TypeError'));
 
@@ -387,7 +343,7 @@ test('a session: its input, its output and its summary are not written; the summ
   assertNothingOf(lines, [...SECRETS, SESSION_INPUT, SESSION_OUTPUT], 'a session');
   assert.ok(!lines.join('\n').includes(o.app.task_result), 'the summary is not written');
   assert.equal(value, true);
-  const output = JSON.parse(opened(o.tz.privateKeyPem, o.get('session.output.0.securelock')));
+  const output = JSON.parse(o.back('session.output.0.securelock'));
   assert.equal(output.data, `reply to ${SESSION_INPUT}: ${SESSION_OUTPUT}`);
   assert.equal(o.app.task_code, 0);
   assert.deepEqual(JSON.parse(o.app.task_result), { session: 'v1', reason: 'CLOSED', seen: 1, processed: 1, emitted: 1, unprocessed: [] });
@@ -411,7 +367,7 @@ test('a session input the store puts in the place of session.control is not writ
   assertNothingOf(lines, [...SECRETS, SESSION_INPUT, SESSION_OUTPUT], 'a session input as the control');
   assert.equal(value, true);
   assert.equal(JSON.parse(o.app.task_result).reason, 'CLOSED');
-  assert.ok(lines.includes('session: unknown control -- ignoring'));
+  assert.ok(lines.includes('session.control.securelock does not open under the hand-over\'s key (name)'));
 });
 
 test('a session input the store puts in the place of session.config is not written', async (t) => {
@@ -424,9 +380,9 @@ test('a session input the store puts in the place of session.config is not writt
   assertNothingOf(lines, [...SECRETS, SESSION_INPUT, SESSION_OUTPUT], 'a session input as the config');
   assert.equal(value, true);
   assert.equal(o.app.task_code, TaskStatus.SYSTEM_ERROR);
-  assert.match(o.app.task_result, /^SESSION EXECUTOR ERROR: /);
-  assert.ok(o.app.task_result.includes(SESSION_INPUT.slice(0, 10)), 'the parse error quotes the text it parsed');
-  assert.ok(lines.includes('session executor failed: SyntaxError'));
+  assert.equal(o.app.task_result, 'SESSION EXECUTOR ERROR: session config does not open under the hand-over\'s key');
+  assert.ok(lines.includes('session.config.securelock does not open under the hand-over\'s key (name)'));
+  assert.ok(lines.includes('session executor failed: Error'));
 });
 
 test('errorClass and resultDigest', () => {

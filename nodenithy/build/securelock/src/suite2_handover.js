@@ -210,6 +210,35 @@ class HandoverChannel {
         this.backCounter += 1n;
         return bytes;
     }
+
+    // Seals the text `data` as the back object <baseName>.securelock and puts
+    // it in `bucket` of the store `swift`. A `data` that is no string throws
+    // a TypeError.
+    async push(swift, bucket, baseName, data) {
+        const name = `${baseName}.securelock`;
+        if (typeof data !== 'string') throw new TypeError(`${name} is text`);
+        await swift.putFileContent(bucket, name, '', this.sealBack(name, Buffer.from(data, 'utf8')));
+    }
+
+    // The text of the forward object <baseName>.securelock of `bucket`, read
+    // as its bytes; false where the store answers none and where it does not
+    // read under Kf, which is logged with the test that failed.
+    async pull(swift, bucket, baseName) {
+        const name = `${baseName}.securelock`;
+        let bytes;
+        try {
+            bytes = await swift.getFileContentBytes(bucket, name);
+        } catch (e) {
+            return false;
+        }
+        if (bytes === null || bytes === undefined) return false;
+        const read = this.readForward(name, Buffer.from(bytes));
+        if (read.why !== null) {
+            console.log(`${name} does not open under the hand-over's key (${read.why})`);
+            return false;
+        }
+        return read.plaintext.toString('utf8');
+    }
 }
 
 module.exports = {

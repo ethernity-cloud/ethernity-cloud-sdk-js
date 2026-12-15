@@ -47,4 +47,17 @@ function deriveIdentityScalar(role) {
   return v;
 }
 
-module.exports = { getMrEnclave, getMrSigner, deriveIdentityScalar };
+// The 32-byte suite-2 seed of an enclave that signs its own certificate,
+// derived inside the compiled addon (get_sgx_report.c derive_suite2_seed;
+// pox-smart-contract-litvm spec key-set.json value.unsafeSeed) for role 0,
+// the securelock, or 1, the trustedzone: 64 lower-case hex digits. Throws
+// where the addon answers no value or exports no deriveSuite2Seed.
+function deriveSuite2Seed(role) {
+  const addon = load();
+  if (typeof addon.deriveSuite2Seed !== 'function') throw new Error('sgx_report.node exports no deriveSuite2Seed');
+  const v = addon.deriveSuite2Seed(role | 0);
+  if (!v) throw new Error('deriveSuite2Seed() returned null');
+  return v;
+}
+
+module.exports = { getMrEnclave, getMrSigner, deriveIdentityScalar, deriveSuite2Seed };

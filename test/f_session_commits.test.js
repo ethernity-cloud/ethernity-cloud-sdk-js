@@ -17,6 +17,7 @@ const fs = require('fs');
 const path = require('path');
 const { ethers } = require('ethers');
 const { SRC, freshModules, p384KeyPair, StubApp } = require('./helpers/securelock_app');
+const SUITE2 = require(path.join(SRC, 'suite2_handover.js'));
 
 const FIXTURE = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'session-commits.json'), 'utf8'));
 const BUCKET = 'ecld-local';
@@ -71,24 +72,23 @@ test('a two-commit step stages nothing before its output, then exactly the fixtu
     assert.equal(await app.object(file.name), file.content);
   }
   assert.equal(await app.object('esr.authorizations.json'), FIXTURE.authorizations.afterSteps[0].content);
-  assert.equal(await app.object(`session.output.${FIXTURE.steps.withCommits.outputObject}.securelock`), FIXTURE.steps.withCommits.envelopeJson);
-  assert.ok(names.includes(`session.output.${FIXTURE.steps.withCommits.outputObject}.sig.securelock`));
+  assert.equal(await app.opened(`session.output.${FIXTURE.steps.withCommits.outputObject}.securelock`), FIXTURE.steps.withCommits.envelopeJson);
+  assert.ok(!names.some((n) => n.endsWith('.sig.securelock')), 'no signature object is written');
   assert.ok(!names.some((n) => n.startsWith('esr.commit.')), 'a step commit never takes the esr.commit name');
   assert.equal(session.emitted, FIXTURE.steps.withCommits.outputObject + 1);
   // The ledger's records are the envelope's, in staging order.
   assert.deepEqual(ecldState.ledgerAttestation().commits, FIXTURE.steps.withCommits.envelope.esr.commits);
   assert.equal(JSON.stringify(ecldState.ledgerAttestation().commits), FIXTURE.authorizations.ledgerJson);
   assert.equal(ecldState.cidv1Raw(Buffer.from(await app.object('esr.authorizations.json'), 'utf8')), FIXTURE.authorizations.ledgerCid);
-  // The signature over the envelope binds the challenge, the order and the object.
-  const { cryptoStub } = require('./helpers/securelock_app');
-  const sig = await app.object(`session.output.${FIXTURE.steps.withCommits.outputObject}.sig.securelock`);
-  assert.ok(cryptoStub.verifySignature(app.securelock.publicKeyPem,
-    `k7p2x9qv4m1zr8t3hw6n:${FIXTURE.orderId}:session.output.${FIXTURE.steps.withCommits.outputObject}:${FIXTURE.steps.withCommits.envelopeJson}`, sig));
+  // The output is an ECH2 back object bound to its store name: read under
+  // another output's name it does not open.
+  const output = await app.swiftStreamService.getFileContentBytes(BUCKET, `session.output.${FIXTURE.steps.withCommits.outputObject}.securelock`);
+  assert.equal(SUITE2.readObject(output, { key: app.kb, direction: SUITE2.BACK, name: 'session.output.0.securelock', last: null }).why, 'name');
 
   /* the step without commits */
   session.emitted = FIXTURE.steps.withoutCommits.outputObject;
   await session.emit(FIXTURE.steps.withoutCommits.envelope.ack, FIXTURE.steps.withoutCommits.envelope.code, FIXTURE.steps.withoutCommits.envelope.data);
-  assert.equal(await app.object(`session.output.${FIXTURE.steps.withoutCommits.outputObject}.securelock`), FIXTURE.steps.withoutCommits.envelopeJson);
+  assert.equal(await app.opened(`session.output.${FIXTURE.steps.withoutCommits.outputObject}.securelock`), FIXTURE.steps.withoutCommits.envelopeJson);
   assert.equal(await app.object('esr.authorizations.json'), FIXTURE.authorizations.afterSteps[1].content);
   assert.equal((await app.names()).filter((n) => n.startsWith('session.commit.')).length, 2);
 
@@ -115,7 +115,7 @@ test('the names and the records keep the commit order, a second commit to a key 
   await registry._sendCommit(ledger.keyHash, ledger.cid, 0, CALLER, 0);
   await registry._sendCommit(audit.keyHash, audit.cid, 1, CALLER, 0);
   await session.emit(0, 0, 'x');
-  const envelope = JSON.parse(await app.object('session.output.0.securelock'));
+  const envelope = JSON.parse(await app.opened('session.output.0.securelock'));
   assert.deepEqual(envelope.commits, [
     `session.commit.0.${audit.keyHash.slice(2, 18)}.0.json`,
     `session.commit.0.${ledger.keyHash.slice(2, 18)}.0.json`,
@@ -134,7 +134,7 @@ test('a step whose record was given another caller is restamped with the atteste
   ecldState.setTaskCaller('0x' + 'ee'.repeat(20));
   await registry._sendCommit(ledger.keyHash, ledger.cid, 0, '0x' + 'ee'.repeat(20), 0);
   await session.emit(0, 0, 'x');
-  const envelope = JSON.parse(await app.object('session.output.0.securelock'));
+  const envelope = JSON.parse(await app.opened('session.output.0.securelock'));
   assert.equal(envelope.code, TaskStatus.SECURITY_VIOLATION);
   assert.match(envelope.data, /^SECURITY_VIOLATION: the task attempted to forge the state commit caller/);
   assert.equal(envelope.esr.commits[0].callerUsed, CALLER);
@@ -153,8 +153,8 @@ test('a session step without a state registry carries wallet null and empty list
   const session = new sessionExec.SecureLockSession(app, { order_id: 7 });
   ecldState.beginStep();
   await session.emit(0, 0, 'plain');
-  assert.equal(await app.object('session.output.0.securelock'), '{"ack":0,"code":0,"data":"plain","commits":[],"esr":{"wallet":null,"commits":[]}}');
-  assert.deepEqual((await app.names()).sort(), ['session.output.0.securelock', 'session.output.0.sig.securelock']);
+  assert.equal(await app.opened('session.output.0.securelock'), '{"ack":0,"code":0,"data":"plain","commits":[],"esr":{"wallet":null,"commits":[]}}');
+  assert.deepEqual((await app.names()).sort(), ['session.output.0.securelock']);
 });
 
 test('a session that ends before any output stages its held commits as a plain task does', async () => {

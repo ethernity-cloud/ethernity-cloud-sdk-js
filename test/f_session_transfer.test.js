@@ -1,33 +1,34 @@
 // The transfer control and the fence signal in the nodenithy securelock's
 // session executor (PHASE-D-PLAN.md WS-F.3, the securelock side of F.4): a
-// signed transfer on session.control mid-step stops the step, stages no
-// output, no commit file and no result, discards the held records and closes
-// the registry, so a commit the cut handler issues afterwards is refused; a
+// transfer on session.control mid-step stops the step, stages no output, no
+// commit file and no result, discards the held records and closes the
+// registry, so a commit the cut handler issues afterwards is refused; a
 // transfer between inputs does the same; a close after a finished step keeps
 // the summary result and closes the registry, so a handler hung past the
-// close writes nothing more; a control that does not verify is ignored; the
-// held commits of a session that fails before any output are staged as a
-// plain task's (A25); before its first input the session waits for
-// session.fence, bounded by READY_WINDOW: on an order the config marks
+// close writes nothing more; a control that does not open under Kf is
+// ignored; the held commits of a session that fails before any output are
+// staged as a plain task's (A25); before its first input the session waits
+// for session.fence, bounded by READY_WINDOW: on an order the config marks
 // reserved whatever else is staged, ending the task without it; otherwise
 // until session.input.0 or a control is present without one (the
 // trustedzone writes the fence before the input on every reserved order);
-// a fence with a bound is applied; a fence that does not verify ends the
-// session; the fence verifier reproduces
-// test/fixtures/session-fence.json. The chain and the bucket are esr_local's
-// stand-ins, the clock node:test's.
+// a fence with a bound is applied; a fence that does not open ends the
+// session; the fence reader takes the plaintexts of
+// test/fixtures/session-fence.json. Every object between the enclaves is an
+// ECH2 object of the hand-over (test/helpers/securelock_app.js). The chain
+// and the bucket are esr_local's stand-ins, the clock node:test's.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const { freshModules, p384KeyPair, StubApp, settle, cryptoStub } = require('./helpers/securelock_app');
+const { freshModules, p384KeyPair, StubApp, settle } = require('./helpers/securelock_app');
 
 const BUCKET = 'ecld-local';
 const CALLER = '0x5d4e1b3cf4ad01a7c7a9c1f6a2d4e8b9c0f1a2b3';
 const ORDER_ID = 4101;
 const CHALLENGE = 'k7p2x9qv4m1zr8t3hw6n';
 const FENCE = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'session-fence.json'), 'utf8'));
-const TZ_KEY = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'capability-record.json'), 'utf8')).trustedzoneKey;
 
 // A session payload: the handler commits once per input and, on 'slow',
 // holds the step for five seconds.
@@ -122,7 +123,7 @@ test('a commit the cut handler issues after the transfer is refused and nothing 
   // The handler's wait ends during the idle tail; its commit is refused.
   await ticks(t, 4);
   const after = await app.names();
-  assert.deepEqual(after.filter((n) => !before.includes(n)), ['session.control.sig.securelock', 'session.control.securelock']);
+  assert.deepEqual(after.filter((n) => !before.includes(n)), ['session.control.securelock']);
   assert.deepEqual(commitFiles(after), []);
   assert.deepEqual(stateBlobs(after), []);
   assert.deepEqual(ecldState.ledgerAttestation().commits, []);
@@ -147,7 +148,7 @@ test('a close after a finished step keeps the summary result, the step\'s commit
   await settle();
   let names = await app.names();
   assert.deepEqual(outputs(names), ['session.output.0.securelock']);
-  const envelope = JSON.parse(await app.object('session.output.0.securelock'));
+  const envelope = JSON.parse(await app.opened('session.output.0.securelock'));
   assert.equal(envelope.ack, 0);
   assert.equal(envelope.code, 0);
   assert.equal(envelope.data, 'done fast');
@@ -184,9 +185,9 @@ test('a handler hung past the close leaves its input unprocessed; its commit aft
   assert.deepEqual(ecldState.ledgerAttestation().commits, []);
 });
 
-test('a control that does not verify against the trustedzone key is ignored', async (t) => {
+test('a control that does not open under Kf is ignored', async (t) => {
   const { sessionExec, TaskStatus, app } = await setup(t, { maxMessages: 1 });
-  await app.stageFromTrustedzone('transfer', 'session.control', { signer: p384KeyPair() });
+  await app.stageFromTrustedzone('transfer', 'session.control', { key: crypto.randomBytes(32) });
   await app.stageFromTrustedzone('fast', 'session.input.0');
   const result = sessionExec.runSession(app, PAYLOAD, '');
   await settle();
@@ -236,8 +237,7 @@ test('with neither fence nor input the session waits READY_WINDOW, then serves a
 });
 
 async function stageFence(app, signal) {
-  const plaintext = JSON.stringify(signal);
-  await app.stageFromTrustedzone(plaintext, 'session.fence', { binding: `${CHALLENGE}:${ORDER_ID}:session.fence:` });
+  await app.stageFromTrustedzone(JSON.stringify(signal), 'session.fence');
 }
 
 test('an order the config marks reserved waits for the fence whatever else is staged and ends the task when the window passes without it', async (t) => {
@@ -305,14 +305,14 @@ test('a fence with a bound re-commits the registry before the first input', asyn
   assert.deepEqual(outputs(await app.names()), ['session.output.0.securelock']);
 });
 
-test('a fence signed over the plaintext alone ends the session with an executor error at once', async (t) => {
+test('a fence that does not open under Kf ends the session with an executor error at once', async (t) => {
   const { sessionExec, TaskStatus, app } = await setup(t);
-  await app.stageFromTrustedzone(JSON.stringify({ order_id: ORDER_ID, bound: 0, kind: 'none' }), 'session.fence');
+  await app.stageFromTrustedzone(JSON.stringify({ order_id: ORDER_ID, bound: 0, kind: 'none' }), 'session.fence', { key: crypto.randomBytes(32) });
   const result = sessionExec.runSession(app, PAYLOAD, '');
   await settle();
   const [code, message] = await result;
   assert.equal(code, TaskStatus.SYSTEM_ERROR);
-  assert.match(message, /SESSION EXECUTOR ERROR: trustedzone signature INVALID for session\.fence/);
+  assert.match(message, /SESSION EXECUTOR ERROR: session\.fence does not open under the hand-over's key/);
   assert.deepEqual(outputs(await app.names()), []);
 });
 
@@ -326,28 +326,18 @@ test('a malformed fence ends the session with an executor error', async (t) => {
   assert.match(message, /bound 0 goes with kind none alone/);
 });
 
-test('the fence verifier reproduces session-fence.json under the fixture trustedzone key', async () => {
+test('the fence reader takes each plaintext of session-fence.json as the ECH2 forward object session.fence.securelock, once', async () => {
   const { sessionExec, esrLocal } = freshModules();
   for (const name of ['toBlock', 'resultBlock', 'none']) {
     const example = FENCE.examples[name];
     const swift = new esrLocal.MemSwift(null);
-    const app = new StubApp({
-      swift, bucket: BUCKET, orderId: example.orderId, challenge: CHALLENGE, caller: CALLER,
-      trustedzone: TZ_KEY, securelock: p384KeyPair(),
-    });
-    assert.equal(`${CHALLENGE}:${example.orderId}:session.fence:${example.plaintext}`, example.signedText);
-    assert.ok(cryptoStub.verifySignature(TZ_KEY.publicKeyPem, example.signedText, example.signatureDerHex));
-    assert.equal(await sessionExec.getVerifiedFence(app), false, 'absent');
-    await swift.putFileContent(BUCKET, FENCE.objects.nodenithy.signature, '', example.signatureDerHex);
-    await swift.putFileContent(BUCKET, FENCE.objects.nodenithy.fence, '', example.plaintext);
-    assert.deepEqual(await sessionExec.getVerifiedFence(app), { order_id: example.orderId, bound: example.bound, kind: example.kind });
-    app.task_binding = { order_id: example.orderId, challenge: 'another-challenge' };
-    await assert.rejects(sessionExec.getVerifiedFence(app), /signature INVALID/);
-    app.task_binding = null;
-    await assert.rejects(sessionExec.getVerifiedFence(app), /no task binding/);
+    const app = new StubApp({ swift, bucket: BUCKET, orderId: example.orderId, challenge: CHALLENGE, caller: CALLER, securelock: p384KeyPair() });
+    assert.equal(await sessionExec.readFence(app), false, 'absent');
+    await app.stageFromTrustedzone(example.plaintext, 'session.fence');
+    assert.deepEqual(await sessionExec.readFence(app), { order_id: example.orderId, bound: example.bound, kind: example.kind });
+    await assert.rejects(sessionExec.readFence(app), /does not open/, 'the same object is not taken twice');
   }
   assert.equal(FENCE.objects.nodenithy.fence, 'session.fence.securelock');
-  assert.equal(FENCE.objects.nodenithy.signature, 'session.fence.sig.securelock');
   assert.equal(sessionExec.READY_WINDOW_SECONDS, FENCE.timing.readyWindowSeconds);
 });
 

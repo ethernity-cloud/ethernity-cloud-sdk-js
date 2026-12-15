@@ -378,19 +378,36 @@ execution object, the relays per hour and a fractional price take effect
 with the runner that accepts them.
 
 ### The securelock at run time
-This section describes the securelock of the Phase D release, sdk-js 1.8.0:
-what a securelock built by `ecld-build` from that version or later writes to
-the order's bucket beside the result, and what it does on the trustedzone's
-controls (the fixtures under `test/fixtures/`: `heartbeat.json`,
+This section describes what a securelock built by `ecld-build` of this line
+writes to the order's bucket beside the result, and what it does on the
+trustedzone's controls (the fixtures under `test/fixtures/`: `heartbeat.json`,
 `session-commits.json`, `session-fence.json`; every object the JS securelock
-writes carries the `.securelock` suffix). A securelock built by an earlier
-version writes none of these objects: the trustedzone serves it as before, and
-the validators probe its node after the result only. A dApp takes them up by
-rebuilding and republishing on 1.8.0.
+writes carries the `.securelock` suffix).
 
-- **Ready and heartbeat.** At boot the securelock writes
-  `securelock.ready.securelock` (and its signature) with the per-order key the
-  heartbeat is encrypted under, then overwrites `securelock.heartbeat.securelock`
+- **The hand-over of suite 2.** Every order of a PoX 2.0 network is of suite 2
+  (pox-smart-contract-litvm `spec/handover.json`, `spec/key-set.json`). The
+  securelock holds its suite-2 seed, the decapsulation key of its
+  MLKEM1024-P384 key pair: the CAS session's secret `SUITE2_KEY` of kind
+  `hybrid-kem-seed` (injected into `/private/<session>/SUITE2_KEY`), or, on a
+  self-signing `-unsafe` build, the seed `sgx_report.node` derives from its
+  measurement. It reads the order, opens `task.securelock` (an envelope of
+  kind 0x05 sealed to its key, holding the order, the enclave challenge and the
+  task caller), reads the trustedzone's key set from the Image Registry and
+  checks it (K1 to K7: the value's form, the key, the session name and the
+  members' record of its SHA-256; K1 to K5 on a build that bakes no
+  ValidatorRegistry), and writes `securelock.ready.securelock`, an envelope of
+  kind 0x06 sealed to the trustedzone's key under the pre-shared key of
+  `task.securelock`. Every later object is an `ECH2` object under one of the two
+  keys exported from the ready object: the payload, the input and the session's
+  config, fence, inputs and control from the trustedzone; the session's ready
+  and outputs, the result and its code to the trustedzone. No signature is
+  carried between the enclaves; an object that does not open is refused (code
+  20 for the payload and the input), and without a hand-over the securelock
+  runs nothing and writes nothing. The trustedzone seals the result to the
+  customer.
+- **Ready and heartbeat.** The plaintext of `securelock.ready.securelock`
+  carries the per-order key the heartbeat is encrypted under; the securelock
+  then overwrites `securelock.heartbeat.securelock`
   every second: a fixed-width AES-256-GCM record whose nonce is derived from the
   sequence number and whose AAD binds the beat to the order, with a `busy` flag
   set while the payload or a session step runs. The tick runs on the event
@@ -400,14 +417,14 @@ rebuilding and republishing on 1.8.0.
 - **Step commits and the output envelope.** In a session, the `commit` calls of
   a step are held until the step's output: they are then staged as
   `session.commit.<n>.<key16>.<relayNonce>.json` (never `esr.commit.*.json`) and
-  the step's signed output envelope names them (`commits`) and carries the
+  the step's output envelope names them (`commits`) and carries the
   signed authorization records with the securelock's ESR wallet (`esr`); the
   trustedzone stages the names beside the row's proof as
   `session.output.<seq>.commits`, and the node relays a named commit once that
   `etny-so` row's receipt is in. A plain task's commits and the fence's are
   `esr.commit.<key16>.<relayNonce>.json`, relayed as they appear.
 - **The `transfer` stop.** In the last two minutes of a reserved order's
-  window the trustedzone may write the signed `transfer` control on
+  window the trustedzone may write the `transfer` control on
   `session.control` (beside `close`): the securelock stops the step in hand and
   exits without a result, discarding the step's held commits. The step is
   replayed by the successor order as one of its first inputs, so a step may
