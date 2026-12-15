@@ -16,13 +16,17 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { ethers } = require('ethers');
-const { freshModules, objectNames, settle } = require('./helpers/securelock_app');
+const { SRC, freshModules, objectNames, settle } = require('./helpers/securelock_app');
+const { cidOfPointer } = require(require('path').join(SRC, 'esr_pointer.js'));
 
 const BUCKET = 'ecld-local';
 const HOLDER = '0x' + '11'.repeat(20);
 const OTHER = '0x' + 'cd'.repeat(20);
 const KH = (key) => ethers.utils.id(key);
 const K16 = (key) => KH(key).slice(2, 18);
+// The CID and the version the registry holds for a key (getState's pointer
+// turned into the CID's text).
+const cidAndVersion = (state) => [cidOfPointer(state.kind, ethers.utils.arrayify(state.digest)), String(state.version)];
 
 function setup(t) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
@@ -117,14 +121,14 @@ test('the keys the holder may write are re-committed at their state as of the bo
   assert.notEqual(ledger.cid, cids.ledger3);
   assert.deepEqual([ledger.expectedVersion, ledger.relayNonce, ledger.nonce, ledger.callerUsed, ledger.owned], [3, 3, 4, HOLDER, true]);
   assert.deepEqual([spot.expectedVersion, spot.relayNonce, spot.nonce, spot.callerUsed, spot.owned], [1, 1, 2, HOLDER, true]);
-  assert.deepEqual((await contract.getState(enclave, KH('ledger'))).slice(0, 2).map(String), [ledger.cid, '4']);
-  assert.deepEqual((await contract.getState(enclave, KH('spot'))).slice(0, 2).map(String), [spot.cid, '2']);
+  assert.deepEqual(cidAndVersion(await contract.getState(enclave, KH('ledger'))), [ledger.cid, '4']);
+  assert.deepEqual(cidAndVersion(await contract.getState(enclave, KH('spot'))), [spot.cid, '2']);
   // The other holder's key, the unowned key and the key created after the
   // bound stand.
   assert.equal(Number(await contract.getVersion(enclave, KH('theirs'))), 2);
   assert.equal(Number(await contract.getVersion(enclave, KH('open'))), 2);
   assert.equal(Number(await contract.getVersion(enclave, KH('late'))), 1);
-  assert.equal(String((await contract.getState(enclave, KH('late')))[0]), cids.late);
+  assert.equal(cidAndVersion(await contract.getState(enclave, KH('late')))[0], cids.late);
   // The re-committed state is the bound's, with the fence's nonce copy.
   const registry = new ecldState.StateRegistry();
   assert.deepEqual(await registry.get('ledger'), { n: 2 });
@@ -148,7 +152,7 @@ test('the keys the holder may write are re-committed at their state as of the bo
   assert.deepEqual(ecldState.ledgerAttestation().commits, []);
   // A read of a fenced key resumes at the bound's state before any new commit.
   const log = (await contract.queryFilter(contract.filters.StateCommitted(enclave, KH('ledger')))).pop();
-  assert.equal(log.args.cid, ledger.cid);
+  assert.equal(cidOfPointer(log.args.kind, ethers.utils.arrayify(log.args.digest)), ledger.cid);
   assert.equal(log.blockNumber, 40);
 });
 
@@ -186,7 +190,7 @@ test('a commit landing first makes the fence re-sign on the fresh version and re
   assert.deepEqual([first.expectedVersion, first.relayNonce, first.nonce], [3, 3, 4]);
   // Another commit to the key lands first: the staged signature reverts.
   contract.landAt(41);
-  contract.applyCommit(enclave, KH('ledger'), 'bafy-foreign', 3);
+  contract.applyCommit(enclave, KH('ledger'), ecldState.cidv1Raw(Buffer.from('foreign', 'utf8')), 3);
   assert.throws(() => contract.applyCommit(...pending.shift()), /VersionMismatch/);
   t.mock.timers.tick(2000);
   await settle(256);
@@ -198,7 +202,7 @@ test('a commit landing first makes the fence re-sign on the fresh version and re
   const fenced = await drive(t, env, fencePromise);
   const ledger = fenced.find((f) => f.keyHash === KH('ledger'));
   assert.deepEqual(ledger, second, 'the landing record is returned');
-  assert.equal(String((await contract.getState(enclave, KH('ledger')))[1]), '5');
+  assert.equal(String((await contract.getState(enclave, KH('ledger'))).version), '5');
   assert.deepEqual(await new ecldState.StateRegistry().get('ledger'), { n: 2 });
   assert.deepEqual(ecldState.ledgerAttestation().commits, []);
 });

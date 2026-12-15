@@ -36,7 +36,11 @@
 const crypto = require('crypto');
 const { ethers } = require('ethers');
 const esr_wallet = require('./esr_wallet');
-const ESR_ABI = require('./esr_abi');
+// EnclaveStateRegistry's ABI: pox-smart-contract-litvm abi/EnclaveStateRegistry.json
+// at c7e8f4a9, byte for byte. The registry holds a CID as its pointer
+// (kind, digest), which esr_pointer turns into the CID's text and back.
+const ESR_ABI = require('./esr_abi.json');
+const { cidPointer, cidOfPointer } = require('./esr_pointer');
 
 const DOMAIN_SEP_STATE = 'ethernity-cloud/esr-encryption/v1';
 
@@ -482,23 +486,6 @@ function base32Encode(buf) {
   return out;
 }
 
-/**
- * True only for values shaped like an IPFS CID.
- *
- * The contract accepts any non-empty string as the pointer, so a buggy writer
- * can commit something that is not a CID (the live registry holds one 0x…
- * digest). That is a defect in the writer, not a supported format: such an
- * entry is rejected rather than fetched, because passing it on means an error
- * at best and a retry-loop at worst.
- */
-function looksLikeCID(value) {
-  const cid = (value || '').trim();
-  if (!cid || cid.startsWith('0x')) return false;
-  if (cid.startsWith('Qm') && cid.length === 46) return true;
-  if (cid.startsWith('b') && cid.length >= 46 && cid === cid.toLowerCase()) return true;
-  return false;
-}
-
 function encrypt(plaintext) {
   const nonce = crypto.randomBytes(NONCE_LEN);
   const cipher = crypto.createCipheriv('aes-256-gcm', stateKey(), nonce, {
@@ -527,6 +514,20 @@ function keyHash(key) {
   return ethers.utils.id(key);
 }
 
+/** The CID's text of the registry's pointer (`kind`, `digest`) of `key`. */
+function pointerCid(kind, digest, key) {
+  try {
+    return cidOfPointer(kind, ethers.utils.arrayify(digest));
+  } catch (e) {
+    throw new Error(`ESR entry for '${key}' holds a pointer of no CID kind (kind ${kind}): ${e.message}`);
+  }
+}
+
+/** The CID's text a StateCommitted log names. */
+function logCid(log) {
+  return cidOfPointer(log.args.kind, ethers.utils.arrayify(log.args.digest));
+}
+
 // Order-wide ledger of signed authorizations. ESR commits do NOT pay their own
 // gas (see contracts/esr/RELAY-DESIGN.md): the enclave only SIGNS each commit
 // (commitFor); the NODE relays it and pays, and does all gas accounting. The
@@ -551,7 +552,7 @@ let _taskWrites = {};
 let _taskRelayNonces = {};
 
 // The fence's chain reads, the values of the Python securelock's ecld_state:
-// getEntriesFrom is paged by ENTRIES_PAGE entries and StateCommitted logs
+// keysOf is paged by ENTRIES_PAGE keys and StateCommitted logs
 // are read in spans of at most LOG_RANGE_BLOCKS blocks, inclusive (the LitVM
 // LiteForge RPC hosted by Zeeve refuses a wider eth_getLogs range:
 // "eth_getLogs range exceeds 3000 blocks; split the range").
@@ -633,7 +634,9 @@ class StateRegistry {
   /** [acl, data, version, cid] for `key`; NO permission check here. */
   async _readContainer(key, fallback = {}) {
     const kh = keyHash(key);
-    const [cid, version] = await this._contract().getState(this.walletAddress, kh);
+    const state = await this._contract().getState(this.walletAddress, kh);
+    const version = Number(state.version);
+    const cid = version > 0 ? pointerCid(state.kind, state.digest, key) : '';
     // This task's last commit of the key serves the read while the chain
     // still shows an older version, and once the chain shows that very
     // commit (its version and CID): the bytes are the ones this enclave
@@ -642,14 +645,8 @@ class StateRegistry {
     if (own && (own[2] > Number(version || 0) || (own[2] === Number(version || 0) && own[3] === cid))) {
       return own;
     }
-    if (!version || !cid) {
+    if (!version) {
       return [null, fallback, 0, null];
-    }
-    if (!looksLikeCID(cid)) {
-      throw new Error(
-        `ESR entry for '${key}' holds a pointer that is not a CID (${cid.slice(0, 32)}…). ` +
-          'The committing code is writing a non-CID value.'
-      );
     }
     const blob = await this._fetch(key, cid);
     const stored = JSON.parse(decrypt(blob).toString('utf8'));
@@ -904,9 +901,11 @@ class StateRegistry {
     const chainRn = Number(await contract.relayNonce(enclave, keyHashHex));
     const relayNonce = Math.max(chainRn, Number(_taskRelayNonces[khHex] || 0));
     // The idempotency nonce is signature-bound: it is part of the digest the
-    // enclave signs, so the relaying node cannot alter or strip it.
+    // enclave signs, so the relaying node cannot alter or strip it. The
+    // registry takes the CID as its pointer (kind, digest).
+    const pointer = cidPointer(cid);
     const digest = await contract.commitDigest(
-      enclave, keyHashHex, cid, expectedVersion, relayNonce, Math.trunc(nonce || 0));
+      enclave, keyHashHex, pointer.kind, pointer.digest, expectedVersion, relayNonce, Math.trunc(nonce || 0));
     // Sign the raw 32-byte digest as an eth_sign message (matches the
     // contract's "\x19Ethereum Signed Message:\n32" recovery).
     const signature = await signer.signMessage(ethers.utils.arrayify(digest));
@@ -991,7 +990,7 @@ class StateRegistry {
       const head = Number(await contract.provider.getBlockNumber());
       // eslint-disable-next-line no-await-in-loop
       const logs = await logsInRange(contract, contract.filters.StateCommitted(enclave, kh), bound + 1, head);
-      const landed = logs.find((log) => String(log.args.cid) === cid);
+      const landed = logs.find((log) => logCid(log) === cid);
       if (landed) {
         _taskNonces[kh] = auth.nonce;
         _taskWrites[kh] = [acl, data, Number(landed.args.version), cid];
@@ -1027,7 +1026,7 @@ class StateRegistry {
  * bound had no state as of it and is left as it is. The state as of the
  * bound is read once the head is RPC_REPLICA_LAG_BLOCKS past it, at that
  * block. Returns the landing record of each key re-committed, in the
- * registry's entry order; nothing without a task caller.
+ * identity's key order (keysOf); nothing without a task caller.
  */
 async function fence(bound) {
   const b = Number(bound);
@@ -1077,28 +1076,28 @@ async function settledBlock(contract, bound) {
   }
 }
 
-// The identity's keys, by hash, with their version as of `readAt` (the
-// number of commits landed to each by then), from the registry's entry
-// enumeration.
+// The identity's keys, by hash, in their first-commit order, with their
+// version as of `readAt` (the number of commits landed to each by then):
+// keysOf(enclave) in pages of ENTRIES_PAGE keys, then getVersion of each,
+// every read at `readAt`.
 async function identityKeys(contract, enclave, readAt) {
-  const wanted = String(enclave).toLowerCase();
   const keys = new Map();
   for (let start = 0; ; start += ENTRIES_PAGE) {
+    // Positional: an ethers Result names no member `keys`, an Array method.
     // eslint-disable-next-line no-await-in-loop
-    const page = await contract.getEntriesFrom(start, ENTRIES_PAGE, { blockTag: readAt });
-    for (let i = 0; i < page.enclaves.length; i += 1) {
-      if (String(page.enclaves[i]).toLowerCase() === wanted) {
-        keys.set(String(page.keys[i]).toLowerCase(), Number(page.versions[i]));
-      }
+    const [page, total] = await contract.keysOf(enclave, start, ENTRIES_PAGE, { blockTag: readAt });
+    for (const kh of page) {
+      // eslint-disable-next-line no-await-in-loop
+      keys.set(String(kh).toLowerCase(), Number(await contract.getVersion(enclave, kh, { blockTag: readAt })));
     }
-    if (page.enclaves.length === 0 || start + page.enclaves.length >= Number(page.total)) break;
+    if (page.length === 0 || start + page.length >= Number(total)) break;
   }
   return keys;
 }
 
 // The last StateCommitted at or before `bound` of every key of the identity
-// that has one, as Map(keyHash -> { cid, version, block }) in the registry's
-// entry order (first commit first), every read at block `readAt`. The
+// that has one, as Map(keyHash -> { cid, version, block }) in the identity's
+// key order (first commit first), every read at block `readAt`. The
 // commits in (bound, readAt] are counted first, so a key whose version at
 // readAt equals that count has no state as of the bound and is not looked
 // for; the others are read from the bound backwards in LOG_RANGE_BLOCKS
@@ -1123,7 +1122,7 @@ async function commitsAtOrBefore(contract, enclave, bound, readAt) {
     for (let i = logs.length - 1; i >= 0; i -= 1) {
       const kh = String(logs[i].args.key).toLowerCase();
       if (!need.has(kh)) continue;
-      found.set(kh, { cid: String(logs[i].args.cid), version: Number(logs[i].args.version), block: logs[i].blockNumber });
+      found.set(kh, { cid: logCid(logs[i]), version: Number(logs[i].args.version), block: logs[i].blockNumber });
       need.delete(kh);
     }
     if (from === 0) break;
@@ -1231,7 +1230,6 @@ module.exports = {
   StateRegistry,
   configure,
   cidv1Raw,
-  looksLikeCID,
   ledgerSnapshot,
   taskCaller,
   setTaskCaller,

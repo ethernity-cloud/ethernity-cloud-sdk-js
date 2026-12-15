@@ -8,15 +8,19 @@
  *   MemSwift    -- state-blob store (replaces SwiftStream): putFileContent /
  *                  getFileContentBytes over a Map, optionally mirrored to a JSON
  *                  file so state survives across `ecld-test` runs.
- *   MemContract -- the ESR contract methods StateRegistry calls
- *                  (getState / getVersion / relayNonce / commitDigest), the
- *                  enumeration (getEntriesFrom / entryCount / commitSeq), the
+ *   MemContract -- the methods of pox-smart-contract-litvm's
+ *                  EnclaveStateRegistry (abi/EnclaveStateRegistry.json at
+ *                  c7e8f4a9) StateRegistry calls (getState / getVersion /
+ *                  getNonce / relayNonce / commitDigest), the enumeration
+ *                  (keysOf / keyCount / commitSeq / lastCommitBlock), the
  *                  StateCommitted logs (filters.StateCommitted + queryFilter,
  *                  as ethers.Contract serves them), the chain head
  *                  (provider.getBlockNumber) plus the commit APPLY the node
  *                  would do on-chain, keyed by (enclave, keyHash) ->
- *                  { cid, version }. A commit lands at the emulator's current
- *                  block; landAt(block) moves the landings that follow.
+ *                  { cid, version }. The registry's answers carry a CID as
+ *                  its pointer (kind, digest; esr_pointer.js). A commit lands
+ *                  at the emulator's current block; landAt(block) moves the
+ *                  landings that follow.
  *
  * install(ecldState, { caller, filePrefix }) wires these into ecld_state via its
  * local-testing hooks. Used only by the local test harness; the real enclave
@@ -27,6 +31,7 @@
 
 const fs = require('fs');
 const { ethers } = require('ethers');
+const { POINTER_KIND, cidPointer } = require('./esr_pointer');
 
 function key(enclave, keyHash) {
   return `${String(enclave).toLowerCase()}|${String(keyHash).toLowerCase()}`;
@@ -141,8 +146,9 @@ class MemContract {
   /**
    * The StateCommitted events of [fromBlock, toBlock], as ethers.Contract
    * returns them: { blockNumber, transactionHash, logIndex, event, args }, args
-   * holding enclave, key, cid, version, seq, nonce by name and by position. A
-   * null filter argument matches every value, as an unset indexed topic does.
+   * holding enclave, key, kind, digest, version, sequence, nonce,
+   * previousKeyBlock, previousCommitBlock by name and by position. A null
+   * filter argument matches every value, as an unset indexed topic does.
    */
   async queryFilter(filter, fromBlock = 0, toBlock = 'latest') {
     const from = Number(fromBlock || 0);
@@ -154,11 +160,15 @@ class MemContract {
       if (log.blockNumber < from || log.blockNumber > to) continue;
       if (wantEnclave && log.enclave.toLowerCase() !== wantEnclave) continue;
       if (wantKey && log.keyHash.toLowerCase() !== wantKey) continue;
+      const { kind, digest } = cidPointer(log.cid);
+      const digestHex = ethers.utils.hexlify(digest);
       const version = ethers.BigNumber.from(log.version);
-      const seq = ethers.BigNumber.from(log.seq);
+      const sequence = ethers.BigNumber.from(log.seq);
       const nonce = ethers.BigNumber.from(log.nonce);
-      const args = Object.assign([log.enclave, log.keyHash, log.cid, version, seq, nonce], {
-        enclave: log.enclave, key: log.keyHash, cid: log.cid, version, seq, nonce,
+      const previousKeyBlock = ethers.BigNumber.from(log.previousKeyBlock || 0);
+      const previousCommitBlock = ethers.BigNumber.from(log.previousCommitBlock || 0);
+      const args = Object.assign([log.enclave, log.keyHash, kind, digestHex, version, sequence, nonce, previousKeyBlock, previousCommitBlock], {
+        enclave: log.enclave, key: log.keyHash, kind, digest: digestHex, version, sequence, nonce, previousKeyBlock, previousCommitBlock,
       });
       events.push({
         blockNumber: log.blockNumber,
@@ -176,51 +186,51 @@ class MemContract {
     return ethers.BigNumber.from(this._seq);
   }
 
-  /** The (enclave, key) at `index` of the first-commit-ordered entry list. */
-  async entryAt(index) {
-    const all = Object.entries(this._entries);
-    const i = Number(index);
-    if (!(i >= 0 && i < all.length)) throw new Error(`entryAt: index ${index} is out of range (${all.length} entries)`);
-    const [k, e] = all[i];
-    const [enclave, keyHash] = k.split('|');
-    const pair = [e.enclave || enclave, e.keyHash || keyHash];
-    return Object.assign(pair, { enclave: pair[0], key: pair[1] });
+  /** The block of the last commit landed; 0 for none. */
+  async lastCommitBlock() {
+    return ethers.BigNumber.from(this._logs.length ? this._logs[this._logs.length - 1].blockNumber : 0);
+  }
+
+  /** The number of `enclave`'s keys. */
+  async keyCount(enclave) {
+    return ethers.BigNumber.from(this._keysOf(enclave).length);
   }
 
   /**
-   * The entries [startIndex, startIndex + limit) in first-commit order, as the
-   * contract returns them: enclaves, keys, cids, versions, updatedAts, total,
-   * by name and by position; empty arrays past the end or for limit 0.
+   * Up to `limit` of `enclave`'s keys from index `start`, in first-commit
+   * order, and the number of its keys: keys and total by name and by
+   * position, keys empty past the end or for limit 0.
    */
-  async getEntriesFrom(startIndex, limit) {
-    const all = Object.entries(this._entries);
+  async keysOf(enclave, start, limit) {
+    const all = this._keysOf(enclave);
+    const s = Number(start);
+    const keys = s >= all.length ? [] : all.slice(s, s + Number(limit));
     const total = ethers.BigNumber.from(all.length);
-    const start = Number(startIndex);
-    const n = Number(limit);
-    const page = (start >= all.length || n === 0) ? [] : all.slice(start, Math.min(all.length, start + n));
-    const enclaves = [];
-    const keys = [];
-    const cids = [];
-    const versions = [];
-    const updatedAts = [];
-    for (const [k, e] of page) {
-      const [enclave, keyHash] = k.split('|');
-      enclaves.push(e.enclave || enclave);
-      keys.push(e.keyHash || keyHash);
-      cids.push(e.cid);
-      versions.push(ethers.BigNumber.from(e.version));
-      updatedAts.push(ethers.BigNumber.from(e.updatedAt || 0));
-    }
-    return Object.assign([enclaves, keys, cids, versions, updatedAts, total], {
-      enclaves, keys, cids, versions, updatedAts, total,
-    });
+    return Object.assign([keys, total], { keys, total });
   }
 
+  _keysOf(enclave) {
+    const wanted = String(enclave).toLowerCase();
+    return Object.values(this._entries).filter((e) => String(e.enclave).toLowerCase() === wanted).map((e) => e.keyHash);
+  }
+
+  async KIND_CIDV0() { return POINTER_KIND.cidv0; }
+
+  async KIND_CIDV1_RAW() { return POINTER_KIND.cidv1Raw; }
+
+  async KIND_CIDV1_DAG_PB() { return POINTER_KIND.cidv1DagPb; }
+
   // ---- the ethers.Contract methods StateRegistry calls ----
+  /** kind, digest, version and committedBlock of (enclave, key); zeros for none. */
   async getState(enclave, keyHash) {
     const e = this._entries[key(enclave, keyHash)];
-    if (!e) return ['', ethers.BigNumber.from(0), ethers.BigNumber.from(0)];
-    return [e.cid, ethers.BigNumber.from(e.version), ethers.BigNumber.from(e.updatedAt || 0)];
+    const answer = (kind, digest, version, committedBlock) => Object.assign([kind, digest, version, committedBlock], {
+      kind, digest, version, committedBlock,
+    });
+    if (!e) return answer(0, ethers.constants.HashZero, ethers.BigNumber.from(0), ethers.BigNumber.from(0));
+    const pointer = cidPointer(e.cid);
+    return answer(pointer.kind, ethers.utils.hexlify(pointer.digest), ethers.BigNumber.from(e.version),
+      ethers.BigNumber.from(e.committedBlock || 0));
   }
 
   async getVersion(enclave, keyHash) {
@@ -234,12 +244,12 @@ class MemContract {
     return ethers.BigNumber.from(this._nonce[key(enclave, keyHash)] || 0);
   }
 
-  async commitDigest(enclave, keyHash, cid, expectedVersion, relayNonce, nonce = 0) {
+  async commitDigest(enclave, keyHash, kind, digest, expectedVersion, relayNonce, nonce = 0) {
     // Deterministic 32-byte digest (no real signing needed locally; the
-    // securelock still signs it with the local test key). The idempotency
-    // nonce is part of the digest, like on-chain.
-    return ethers.utils.id(JSON.stringify([String(enclave).toLowerCase(), keyHash, cid,
-      Number(expectedVersion), Number(relayNonce), Number(nonce || 0)]));
+    // securelock still signs it with the local test key). The pointer and
+    // the idempotency nonce are part of the digest, like on-chain.
+    return ethers.utils.id(JSON.stringify([String(enclave).toLowerCase(), keyHash, Number(kind),
+      ethers.utils.hexlify(digest), Number(expectedVersion), Number(relayNonce), Number(nonce || 0)]));
   }
 
   /** Last accepted idempotency nonce for (enclave, key) -- public data,
@@ -249,19 +259,22 @@ class MemContract {
     return ethers.BigNumber.from(e && e.nonce ? e.nonce : 0);
   }
 
-  async entryCount() {
-    return ethers.BigNumber.from(Object.keys(this._entries).length);
-  }
-
   // ---- the on-chain commitFor, applied locally ----
   // The per-key nonce advances by EXACTLY 1 on every commit, like the
   // contract: nonce == 0 ("omitted") gets the next value assigned by the
   // registry itself; a non-zero nonce is a client-pinned guard and must be
   // EXACTLY the stored value + 1 (no gaps, no reuse) or NonceOutOfOrder.
   // The landing advances the relay nonce, stamps the next commitSeq and emits
-  // StateCommitted(enclave, key, cid, version, seq, effective nonce) in the
-  // current block, as the contract does.
+  // StateCommitted(enclave, key, kind, digest, version, sequence, effective
+  // nonce, the key's previous commit block, the registry's previous commit
+  // block) in the current block, as the contract does. A CID of no pointer
+  // kind is refused (UnknownKind) and nothing changes.
   applyCommit(enclave, keyHash, cid, expectedVersion, nonce = 0) {
+    try {
+      cidPointer(cid);
+    } catch (e) {
+      throw new Error(`UnknownKind: ${e.message}`);
+    }
     const k = key(enclave, keyHash);
     const entry = this._entries[k] || {};
     const cur = entry.version ? Number(entry.version) : 0;
@@ -278,7 +291,9 @@ class MemContract {
       }
       storedNonce = n;
     }
-    this._entries[k] = { enclave, keyHash, cid, version: cur + 1, updatedAt: 0, nonce: storedNonce };
+    const previousKeyBlock = Number(entry.committedBlock || 0);
+    const previousCommitBlock = this._logs.length ? this._logs[this._logs.length - 1].blockNumber : 0;
+    this._entries[k] = { enclave, keyHash, cid, version: cur + 1, committedBlock: this._block, nonce: storedNonce };
     this._nonce[k] = (this._nonce[k] || 0) + 1;
     this._seq += 1;
     this._logs.push({
@@ -288,6 +303,8 @@ class MemContract {
       version: cur + 1,
       seq: this._seq,
       nonce: storedNonce,
+      previousKeyBlock,
+      previousCommitBlock,
       blockNumber: this._block,
       transactionHash: ethers.utils.id(`esr-local-commit-${this._seq}`),
       logIndex: this._logs.filter((l) => l.blockNumber === this._block).length,

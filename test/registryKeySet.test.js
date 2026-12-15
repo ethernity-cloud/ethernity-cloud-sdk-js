@@ -151,11 +151,15 @@ for (const runner of ['nodenithy/run.js', 'pynithy/run.js']) {
   });
 }
 
-test('image_registry.js, both copies: the actions writeKeySet and checkKeySetName; the key set is written through writeOn with the key-set ABI', () => {
+test('image_registry.js, both copies: the actions writeKeySet and checkKeySetName; the key set is written through write() on the registry\'s ABI copy, which holds setImageKeySet', () => {
   const a = fs.readFileSync(path.join(ROOT, 'nodenithy/run/image_registry.js'), 'utf8');
   assert.equal(a, fs.readFileSync(path.join(ROOT, 'pynithy/run/image_registry.js'), 'utf8'));
   assert.match(a, /if \(action === 'writeKeySet'\) \{/);
   assert.match(a, /if \(action === 'checkKeySetName'\) \{/);
-  assert.match(a, /imageRegistry\.writeOn\(imageRegistry\.keySetContract, method, \.\.\.args\)/);
+  assert.match(a, /\(method, \.\.\.args\) => imageRegistry\.write\(method, \.\.\.args\)\);\n\s+console\.log\(`The suite-2 key set/);
+  const abi = JSON.parse(fs.readFileSync(path.join(ROOT, 'nodenithy/run/image_registry.abi'), 'utf8'));
+  for (const name of ['setImageKeySet', 'imageKeySet', 'getLatestImageVersionPublicKey', 'KeySetRefused']) {
+    assert.ok(abi.some((e) => e.name === name), name);
+  }
   assert.ok(a.indexOf("action === 'writeKeySet'") < a.indexOf("action === 'setImageCert'"));
 });

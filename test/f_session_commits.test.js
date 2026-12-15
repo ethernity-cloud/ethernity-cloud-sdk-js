@@ -24,11 +24,13 @@ const BUCKET = 'ecld-local';
 const CALLER = FIXTURE.steps.withCommits.envelope.esr.commits[0].callerUsed;
 const WALLET = new ethers.Wallet(FIXTURE.esr.enclaveWalletPrivateKey);
 
-// EnclaveStateRegistry.commitDigest as the fixture's digestRule gives it.
-function commitDigest(enclave, keyHash, cid, expectedVersion, relayNonce, nonce) {
+// EnclaveStateRegistry.commitDigest as the fixture's digestRule gives it:
+// the CID's pointer (kind, digest), uint64 expectedVersion and relayNonce,
+// uint56 nonce.
+function commitDigest(enclave, keyHash, kind, digest, expectedVersion, relayNonce, nonce) {
   return ethers.utils.keccak256(ethers.utils.defaultAbiCoder.encode(
-    ['string', 'uint256', 'address', 'address', 'bytes32', 'bytes32', 'uint256', 'uint256', 'uint256'],
-    ['EnclaveStateRegistry.commitFor', FIXTURE.chainId, FIXTURE.registry, enclave, keyHash, ethers.utils.id(cid),
+    ['string', 'uint256', 'address', 'address', 'bytes32', 'uint8', 'bytes32', 'uint64', 'uint64', 'uint56'],
+    ['EnclaveStateRegistry.commitFor', FIXTURE.chainId, FIXTURE.registry, enclave, keyHash, kind, digest,
       expectedVersion, relayNonce, nonce]));
 }
 

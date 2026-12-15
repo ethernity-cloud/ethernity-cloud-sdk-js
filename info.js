@@ -9,8 +9,9 @@
  *   NETWORK       name, type, chain id, RPC, contract addresses, live block
  *   TRUSTEDZONE   the gatekeeper enclave's Image Registry record
  *   SECURELOCK    the executor enclave's Image Registry record
- *   ESR           registry address, total keys, and -- with --enclave <wallet>
- *                 -- this enclave's recent StateCommitted events
+ *   ESR           registry address, total commits, and -- with --enclave
+ *                 <wallet> -- this enclave's keys and recent StateCommitted
+ *                 events
  *   EXECUTION     the order's execution object from the EXEC_* keys of .env
  *                 (execution.js; the defaults where .env has none) and the
  *                 relays-per-hour default it gives with ESR_ENABLED
@@ -98,17 +99,13 @@ const IMAGE_REGISTRY_ABI = [
   'function trustedZoneImageVersions(string, uint256) view returns (string)',
 ];
 
-const ESR_ABI = [
-  'function getState(address enclave, bytes32 key) view returns (string cid, uint256 version, uint64 updatedAt)',
-  'function getVersion(address enclave, bytes32 key) view returns (uint256)',
-  'function exists(address enclave, bytes32 key) view returns (bool)',
-  // The idempotency nonce is PUBLIC on-chain data, recorded next to the
-  // version and enforced strictly in-order per (enclave, key).
-  'function getNonce(address enclave, bytes32 key) view returns (uint256)',
-  'function entryCount() view returns (uint256)',
-  'function getEntriesFrom(uint256 start, uint256 limit) view returns (address[] enclaves, bytes32[] keys, string[] cids, uint256[] versions, uint64[] updatedAts, uint256 total)',
-  'event StateCommitted(address indexed enclave, bytes32 indexed key, string cid, uint256 version, uint256 seq, uint256 nonce)',
-];
+// The EnclaveStateRegistry's ABI the securelock carries (pox-smart-contract-litvm
+// abi/EnclaveStateRegistry.json at c7e8f4a9, byte for byte); the registry
+// holds a CID as its pointer (kind, digest), which esr_pointer turns into the
+// CID's text. The idempotency nonce is PUBLIC on-chain data, recorded next to
+// the version and enforced strictly in-order per (enclave, key).
+const ESR_ABI = require('./nodenithy/build/securelock/src/esr_abi.json');
+const { cidOfPointer } = require('./nodenithy/build/securelock/src/esr_pointer.js');
 
 // The widest eth_getLogs range LitVM LiteForge's RPC serves: a wider one is
 // refused ("eth_getLogs range exceeds 3000 blocks; split the range").
@@ -146,8 +143,14 @@ function keyHash(key) {
   return ethers.utils.id(key); // keccak256(utf8(key))
 }
 
-function looksLikeCID(cid) {
-  return typeof cid === 'string' && (cid.startsWith('Qm') || cid.startsWith('bafk')) && cid.length > 20;
+// The CID's text of a registry pointer, or null for kind 0 (none committed)
+// and a kind of no CID.
+function pointerCid(kind, digest) {
+  try {
+    return Number(kind) === 0 ? null : cidOfPointer(kind, ethers.utils.arrayify(digest));
+  } catch (e) {
+    return null;
+  }
 }
 
 function decodeDetails(d, fallbackName) {
@@ -215,8 +218,9 @@ async function sectionEsr(prov, net, enclaveWallet, eventsN) {
   if (!net.esr) return { note: 'ESR is not deployed on this network' };
   const esr = new ethers.Contract(net.esr, ESR_ABI, prov);
   const out = { esr_contract: net.esr };
-  try { out.total_registry_entries = (await esr.entryCount()).toNumber(); } catch (e) { /* ignore */ }
+  try { out.total_registry_commits = (await esr.commitSeq()).toNumber(); } catch (e) { /* ignore */ }
   if (enclaveWallet) {
+    try { out.enclave_keys = (await esr.keyCount(ethers.utils.getAddress(enclaveWallet))).toNumber(); } catch (e) { /* ignore */ }
     try {
       const latest = await prov.getBlockNumber();
       const from = Math.max(0, latest - COMMIT_LOOKBACK_BLOCKS);
@@ -225,8 +229,8 @@ async function sectionEsr(prov, net, enclaveWallet, eventsN) {
       out.recent_commits = logs.map((l) => ({
         key_hash: l.args.key,
         version: l.args.version.toNumber(),
-        cid: l.args.cid,
-        seq: l.args.seq.toNumber(),
+        cid: pointerCid(l.args.kind, l.args.digest),
+        seq: l.args.sequence.toNumber(),
         // PUBLIC per-key nonce (advances by 1 on every commit).
         nonce: l.args.nonce.toNumber(),
         block: l.blockNumber,
@@ -284,7 +288,12 @@ async function esrQuery(prov, name, net, args) {
   if (sub === 'address') return { network: name, esr_contract: esrAddr || '(not deployed)', rpc: net.rpc };
   if (!esrAddr) throw new Error(`ESR is not deployed on ${name}.`);
   const c = new ethers.Contract(esrAddr, ESR_ABI, prov);
-  if (sub === 'count') return { network: name, entry_count: (await c.entryCount()).toNumber() };
+  if (sub === 'count') {
+    // The registry counts commits overall and keys per enclave.
+    const out = { network: name, commit_count: (await c.commitSeq()).toNumber() };
+    if (args.enclave) out.key_count = (await c.keyCount(ethers.utils.getAddress(args.enclave))).toNumber();
+    return out;
+  }
   if (sub === 'version') {
     const v = (await c.getVersion(ethers.utils.getAddress(args.enclave), keyHash(args.key))).toNumber();
     return { enclave: args.enclave, key: args.key, version: v };
@@ -302,26 +311,36 @@ async function esrQuery(prov, name, net, args) {
   if (sub === 'state') {
     const enclave = ethers.utils.getAddress(args.enclave);
     const kh = keyHash(args.key);
-    const [cid, version, updated] = await c.getState(enclave, kh);
+    const state = await c.getState(enclave, kh);
     const exists = await c.exists(enclave, kh);
+    const cid = pointerCid(state.kind, state.digest);
     return {
       network: name, enclave: args.enclave, key: args.key, key_hash: kh,
-      exists, version: version.toNumber(),
+      exists, version: state.version.toNumber(),
       // PUBLIC per-key nonce; 0 = key never committed.
       nonce: (await c.getNonce(enclave, kh)).toNumber(),
-      cid: cid || null, cid_valid: looksLikeCID(cid),
-      updated_at: updated.toNumber(),
+      cid, pointer_kind: Number(state.kind), cid_valid: cid !== null,
+      committed_block: state.committedBlock.toNumber(),
       note: 'cid points at ENCRYPTED state; only the enclave can decrypt it',
     };
   }
   if (sub === 'list') {
+    // An enclave's keys in first-commit order (keysOf), each with its state.
+    if (!args.enclave) throw new Error('esr list needs --enclave <ESR wallet>: the registry lists keys per enclave.');
+    const enclave = ethers.utils.getAddress(args.enclave);
     const start = parseInt(args.start || 0, 10);
     const limit = parseInt(args.limit || 50, 10);
-    const [encs, keys, cids, versions, updated, total] = await c.getEntriesFrom(start, limit);
-    const entries = encs.map((e, i) => ({
-      enclave: e, key_hash: keys[i], cid: cids[i] || null,
-      version: versions[i].toNumber(), updated_at: updated[i].toNumber(),
-    }));
+    // Positional: an ethers Result names no member `keys`, an Array method.
+    const [keys, total] = await c.keysOf(enclave, start, limit);
+    const entries = [];
+    for (const kh of keys) {
+      // eslint-disable-next-line no-await-in-loop
+      const state = await c.getState(enclave, kh);
+      entries.push({
+        enclave: args.enclave, key_hash: kh, cid: pointerCid(state.kind, state.digest),
+        version: state.version.toNumber(), committed_block: state.committedBlock.toNumber(),
+      });
+    }
     return { network: name, total: total.toNumber(), start, returned: entries.length, entries };
   }
   throw new Error(`unknown esr subcommand: ${sub}`);
@@ -375,7 +394,8 @@ function printFull(info) {
     console.log(`  ${e.note}`);
   } else {
     console.log(`  registry:     ${e.esr_contract}`);
-    if ('total_registry_entries' in e) console.log(`  total keys:   ${e.total_registry_entries} (all enclaves)`);
+    if ('total_registry_commits' in e) console.log(`  commits:      ${e.total_registry_commits} (all enclaves)`);
+    if ('enclave_keys' in e) console.log(`  keys:         ${e.enclave_keys} (this enclave)`);
     if (e.recent_commits) {
       console.log(`  recent state commits for this enclave: ${e.recent_commits.length}`);
       e.recent_commits.forEach((c) => console.log(`    v${c.version}  seq ${c.seq}  nonce ${c.nonce}  ${c.key_hash}  ${c.cid}  (block ${c.block})`));
@@ -424,7 +444,7 @@ async function main() {
   printFull(info);
 }
 
-module.exports = { lastLogs, LOG_CHUNK_BLOCKS };
+module.exports = { lastLogs, LOG_CHUNK_BLOCKS, sectionEsr, esrQuery };
 
 if (require.main === module) {
   main().catch((e) => { console.error(`ecld-info: ${e.message}`); process.exit(1); });

@@ -113,12 +113,6 @@ class ImageRegistry {
                 this.imageRegistryAbi,
                 this.acct
             );
-            // ECImageRegistryV4's key-set calls (registryKeySet.js).
-            this.keySetContract = new ethers.Contract(
-                this.imageRegistryAddress,
-                registryKeySet.KEY_SET_ABI,
-                this.acct
-            );
         } catch (e) {
             console.error(e);
         }
@@ -239,25 +233,19 @@ class ImageRegistry {
     // costs depends on the pending list, which other publishers change
     // between the estimate and the block.
     async write(method, ...args) {
-        return this.writeOn(this.imageRegistryContract, method, ...args);
-    }
-
-    // write() through `contract`, the registry at the same address under
-    // another ABI.
-    async writeOn(contract, method, ...args) {
         try {
-            await contract.callStatic[method](...args);
+            await this.imageRegistryContract.callStatic[method](...args);
         } catch (e) {
-            throw new Error(`the image registry refuses ${method}: ${revertReason(e, contract.interface)}`);
+            throw new Error(`the image registry refuses ${method}: ${revertReason(e, this.imageRegistryContract.interface)}`);
         }
-        const gas = await contract.estimateGas[method](...args);
+        const gas = await this.imageRegistryContract.estimateGas[method](...args);
         const overrides = { gasLimit: gas.mul(13).div(10) };
         if (BLOCKCHAIN_NETWORK.includes("Polygon")) {
             overrides.nonce = await this.provider.getTransactionCount(this.acct.address, 'pending');
             overrides.gasPrice = (await this.provider.getGasPrice()).mul(110).div(100);
         }
-        const tx = await contract[method](...args, overrides);
-        const receipt = await contract.provider.waitForTransaction(tx.hash);
+        const tx = await this.imageRegistryContract[method](...args, overrides);
+        const receipt = await this.imageRegistryContract.provider.waitForTransaction(tx.hash);
         console.log("transaction receipt: ", tx.hash);
         if (receipt.status !== 1) {
             throw new Error(`${method} reverted (${tx.hash})`);
@@ -468,7 +456,7 @@ class ImageRegistry {
                 const value = registryKeySet.keySetValue(road, key, record);
                 if (value instanceof Error) throw value;
                 const done = await registryKeySet.writeKeySet(imageRegistry.provider, IMAGE_REGISTRY_ADDRESS, process.env.IPFS_HASH || "", value,
-                    (method, ...args) => imageRegistry.writeOn(imageRegistry.keySetContract, method, ...args));
+                    (method, ...args) => imageRegistry.write(method, ...args));
                 console.log(`The suite-2 key set of ${process.env.IPFS_HASH} is ${done} (keyVersion ${value.readUInt32BE(6)}).`);
             } catch (e) {
                 console.error(`Error: the suite-2 key set is not written: ${e.message}`);

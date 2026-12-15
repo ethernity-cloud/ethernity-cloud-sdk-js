@@ -28,16 +28,16 @@
  * it is another. */
 
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const { ethers } = require('ethers');
 const { isRevert } = require('./revert.js');
 const key_set = require('./nodenithy/build/securelock/src/key_set.js');
 
-const KEY_SET_ABI = [
-  'function setImageKeySet(string ipfsHash, uint8 suite, bytes keySet)',
-  'function imageKeySet(string ipfsHash, uint8 suite) view returns (bytes)',
-  'function getLatestImageVersionPublicKey(string imageName, string version) view returns (string, string, string)',
-  'error KeySetRefused(string ipfsHash, uint8 reason)',
-];
+// ECImageRegistryV4's ABI as ecld-publish calls it (nodenithy/run/image_registry.abi,
+// pox-smart-contract-litvm abi/ECImageRegistryV4.json at c7e8f4a9):
+// imageKeySet, setImageKeySet, getLatestImageVersionPublicKey, KeySetRefused.
+const REGISTRY_ABI = JSON.parse(fs.readFileSync(path.join(__dirname, 'nodenithy', 'run', 'image_registry.abi'), 'utf8'));
 const VALIDATOR_REGISTRY_ABI = ['function keyStore() view returns (address)'];
 // identityKey of ethernity-cas contracts/CasKeyStore.sol (feature/matching
 // 8d3185d): the newest recorded version of a name, its key and the time it
@@ -121,7 +121,7 @@ function keySetValue(road, key, record) {
 // `write(method, ...args)` unless the registry holds it already: answers
 // 'written' or 'kept'; throws for another value written already.
 async function writeKeySet(provider, registryAddress, ipfsHash, value, write) {
-  const registry = new ethers.Contract(registryAddress, KEY_SET_ABI, provider);
+  const registry = new ethers.Contract(registryAddress, REGISTRY_ABI, provider);
   const held = bytesOf(await registry.imageKeySet(ipfsHash, key_set.SUITE));
   if (held.length > 0) {
     if (held.equals(value)) return 'kept';
@@ -134,7 +134,7 @@ async function writeKeySet(provider, registryAddress, ipfsHash, value, write) {
 // Whether the newest certified v3 entry of the securelock name `imageName`
 // holds a suite-2 key set; false where the name has none.
 async function newestEntryHoldsKeySet(provider, registryAddress, imageName) {
-  const registry = new ethers.Contract(registryAddress, KEY_SET_ABI, provider);
+  const registry = new ethers.Contract(registryAddress, REGISTRY_ABI, provider);
   let hash;
   try {
     [hash] = await registry.getLatestImageVersionPublicKey(imageName, 'v3');
@@ -146,7 +146,6 @@ async function newestEntryHoldsKeySet(provider, registryAddress, imageName) {
 }
 
 module.exports = {
-  KEY_SET_ABI,
   ROADS,
   keySetRoad,
   sessionNameRefusal,
