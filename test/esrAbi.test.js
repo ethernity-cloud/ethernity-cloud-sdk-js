@@ -2,20 +2,21 @@
 // the securelock's state module and ecld-info call the registry with, is the
 // byte copy of pox-smart-contract-litvm abi/EnclaveStateRegistry.json at
 // SOURCE_COMMIT: every entry's selector or topic0 is the one
-// test/fixtures/abi-selectors.json lists for EnclaveStateRegistry.json, that
-// file lists none the copy lacks, and, where a checkout is found, the copy
-// equals `git show SOURCE_COMMIT:abi/EnclaveStateRegistry.json`.
+// spec/abi-selectors.json at SOURCE_COMMIT lists for
+// EnclaveStateRegistry.json, that file lists none the copy lacks, and, where a
+// checkout is found, the copy equals `git show
+// SOURCE_COMMIT:abi/EnclaveStateRegistry.json`.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const { ethers } = require('ethers');
-const { LITVM_ENV, SOURCE_COMMIT, litvmCheckout, shownAt } = require('./helpers/litvmCheckout');
+const { LITVM_ENV, SOURCE_COMMIT, litvmCheckout, notHeld, shownAt, specJson } = require('./helpers/litvmCheckout');
 
 const COPY = path.join(__dirname, '..', 'nodenithy', 'build', 'securelock', 'src', 'esr_abi.json');
-const SELECTORS = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'abi-selectors.json'), 'utf8'));
+const SELECTORS = specJson('abi-selectors.json');
 
-test('every entry of esr_abi.json has the selector abi-selectors.json lists for EnclaveStateRegistry.json, and it lists none the copy lacks', () => {
+test('every entry of esr_abi.json has the selector abi-selectors.json lists for EnclaveStateRegistry.json, and it lists none the copy lacks', { skip: SELECTORS === null && notHeld() }, () => {
   const iface = new ethers.utils.Interface(JSON.parse(fs.readFileSync(COPY, 'utf8')));
   const ours = [];
   for (const f of Object.values(iface.functions)) ours.push(`function ${f.format()} ${iface.getSighash(f)}`);

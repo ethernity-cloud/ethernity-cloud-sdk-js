@@ -1,5 +1,5 @@
 // ecld-publish's suite-2 key set (registryKeySet.js; pox-smart-contract-litvm
-// spec key-set.json, its copy in test/fixtures: registrant, members.recordName,
+// spec key-set.json at SOURCE_COMMIT: registrant, members.recordName,
 // harvest, readers.checks): the road of a publish; the session names that get
 // no record; the harvest's key on each road over the file's harvest cases and
 // a key that fails K4; the value of the attested road at the members'
@@ -15,11 +15,12 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
-const { suite2Spec } = require('./helpers/litvmCheckout');
+const { notHeld, specJson } = require('./helpers/litvmCheckout');
 const { REGISTRY, VALIDATOR_REGISTRY, startKeySetChain } = require('./helpers/keySetChain');
 const registryKeySet = require('../registryKeySet.js');
 
-const keySet = suite2Spec('key-set.json');
+const keySet = specJson('key-set.json');
+const skip = keySet === null && notHeld();
 const hex = (value) => Buffer.from(String(value).replace(/^0x/, ''), 'hex');
 const ROOT = path.join(__dirname, '..');
 const { ROADS } = registryKeySet;
@@ -30,8 +31,8 @@ test('the road: unsafe on an -unsafe network, attested on a CAS-attested testnet
   assert.equal(registryKeySet.keySetRoad({ casTestnet: false, unsafe: false }), ROADS.none);
 });
 
-test.describe('the key set of a publish', () => {
-  const images = keySet.vectors.images;
+test.describe('the key set of a publish', { skip }, () => {
+  const images = keySet && keySet.vectors.images;
 
   test('a session name of 1 to 247 bytes holding no / gets a record on the attested road; another stops it; the other roads take any name', () => {
     assert.equal(registryKeySet.sessionNameRefusal(ROADS.attested, images.securelock.session), null);

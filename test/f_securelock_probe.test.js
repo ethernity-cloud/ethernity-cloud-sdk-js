@@ -1,5 +1,7 @@
 // The nodenithy securelock's heartbeat and ready object (PHASE-D-PLAN.md
-// WS-F.1) against test/fixtures/heartbeat.json: the beats reproduced from
+// WS-F.1) against pox-smart-contract-litvm spec/heartbeat.json at
+// SOURCE_COMMIT (test/helpers/litvmCheckout.js; the file skips where no
+// checkout holds the commit): the beats reproduced from
 // key, seq, record and AAD, the 60-byte body, the nonce equal to the seq, the
 // ready plaintext; a MemSwift-backed probe under node:test's mock timers: the
 // first beat at start, then one per second, a tick skipped while a put is in
@@ -13,8 +15,13 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const { SRC, freshModules, settle } = require('./helpers/securelock_app');
+const { notHeld, specJson } = require('./helpers/litvmCheckout');
 
-const FIXTURE = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'heartbeat.json'), 'utf8'));
+const FIXTURE = specJson('heartbeat.json');
+if (FIXTURE === null) {
+  test('the securelock probe against spec/heartbeat.json', { skip: notHeld() }, () => {});
+  return;
+}
 const KEY = Buffer.from(FIXTURE.key.hex, 'hex');
 const AAD = FIXTURE.aad.value;
 const BUCKET = 'ecld-local';

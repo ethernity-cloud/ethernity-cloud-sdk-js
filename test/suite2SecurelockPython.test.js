@@ -1,6 +1,6 @@
 // The Python securelock's suite-2 primitives (pynithy/build/securelock/src/
-// suite2.py) against the vectors of pox-smart-contract-litvm spec, their
-// copies in test/fixtures (handover.json, key-set.json): test/helpers/suite2_py_check.py
+// suite2.py) against the vectors of pox-smart-contract-litvm spec at
+// SOURCE_COMMIT (handover.json, key-set.json): test/helpers/suite2_py_check.py
 // runs the module in the interpreter ETHERNITY_SECURELOCK_PYTHON names, which
 // holds pyca/cryptography 47 or later (ML-KEM), and prints what its code
 // computes. pyca's ML-KEM encapsulation draws its own randomness, so the ready
@@ -18,7 +18,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { ethers } = require('ethers');
-const { specCopyPath } = require('./helpers/litvmCheckout');
+const { notHeld, specBytes } = require('./helpers/litvmCheckout');
 
 const SRC = path.join(__dirname, '..', 'nodenithy', 'build', 'securelock', 'src');
 const s2 = require(path.join(SRC, 'suite2_handover'));
@@ -46,6 +46,7 @@ function unavailable() {
   if (!python) return `${PYTHON_ENV} names no Python interpreter`;
   const probe = spawnSync(python, ['-c', 'from cryptography.hazmat.primitives.asymmetric import mlkem'], { encoding: 'utf8' });
   if (probe.status !== 0) return `${python} holds no pyca/cryptography with ML-KEM`;
+  if (specBytes('handover.json') === null || specBytes('key-set.json') === null) return notHeld();
   return null;
 }
 
@@ -53,8 +54,8 @@ const skip = unavailable();
 
 test('the Python securelock\'s suite2.py reproduces handover.json and key-set.json', { skip: skip || false }, () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecld-suite2-py-'));
-  const handoverBytes = fs.readFileSync(specCopyPath('handover.json'));
-  const keySetBytes = fs.readFileSync(specCopyPath('key-set.json'));
+  const handoverBytes = specBytes('handover.json');
+  const keySetBytes = specBytes('key-set.json');
   fs.writeFileSync(path.join(dir, 'handover.json'), handoverBytes);
   fs.writeFileSync(path.join(dir, 'key-set.json'), keySetBytes);
   const handover = JSON.parse(handoverBytes.toString('utf8'));

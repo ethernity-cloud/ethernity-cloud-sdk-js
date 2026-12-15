@@ -354,9 +354,8 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
 ### The order's execution object
 `execution.js` (`require('@ethernity-cloud/sdk-js/execution.js')`, CJS, also
 loaded with `createRequire` from the template's `src/preStart.mjs`) is the
-runner-side execution object of `test/fixtures/execution-spec.json`, the copy
-of `pox-smart-contract-litvm/spec/execution-spec.json` both SDKs and both
-runners follow:
+runner-side execution object of `pox-smart-contract-litvm/spec/execution-spec.json`,
+which both SDKs and both runners follow:
 
 | key | type | default | `.env` key | meaning |
 |---|---|---|---|---|
@@ -400,9 +399,9 @@ with the runner that accepts them.
 ### The securelock at run time
 This section describes what a securelock built by `ecld-build` of this line
 writes to the order's bucket beside the result, and what it does on the
-trustedzone's controls (the fixtures under `test/fixtures/`: `heartbeat.json`,
-`session-commits.json`, `session-fence.json`; every object the JS securelock
-writes carries the `.securelock` suffix).
+trustedzone's controls (pox-smart-contract-litvm `spec/heartbeat.json`,
+`spec/session-commits.json`, `spec/session-fence.json`; every object the JS
+securelock writes carries the `.securelock` suffix).
 
 - **The hand-over of suite 2.** Every order of a PoX 2.0 network is of suite 2
   (pox-smart-contract-litvm `spec/handover.json`, `spec/key-set.json`). The

@@ -1,5 +1,7 @@
 // A session step's commit hold and output envelope (PHASE-D-PLAN.md WS-F.2)
-// against test/fixtures/session-commits.json: the commits a step signs stay
+// against pox-smart-contract-litvm spec/session-commits.json at SOURCE_COMMIT
+// (test/helpers/litvmCheckout.js; the file skips where no checkout holds the
+// commit): the commits a step signs stay
 // out of the bucket until its output, then land as
 // session.commit.<n>.<key16>.<relayNonce>.json beside the signed envelope
 // {ack, code, data, commits, esr: {wallet, commits}} and the rewritten
@@ -13,13 +15,17 @@
 // module's local-testing hooks.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('fs');
 const path = require('path');
 const { ethers } = require('ethers');
 const { SRC, freshModules, p384KeyPair, StubApp } = require('./helpers/securelock_app');
 const SUITE2 = require(path.join(SRC, 'suite2_handover.js'));
+const { notHeld, specJson } = require('./helpers/litvmCheckout');
 
-const FIXTURE = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'session-commits.json'), 'utf8'));
+const FIXTURE = specJson('session-commits.json');
+if (FIXTURE === null) {
+  test('a session step\'s commits against spec/session-commits.json', { skip: notHeld() }, () => {});
+  return;
+}
 const BUCKET = 'ecld-local';
 const CALLER = FIXTURE.steps.withCommits.envelope.esr.commits[0].callerUsed;
 const WALLET = new ethers.Wallet(FIXTURE.esr.enclaveWalletPrivateKey);

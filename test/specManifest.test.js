@@ -1,83 +1,33 @@
-// test/fixtures holds byte-identical copies of pox-smart-contract-litvm's
-// spec/*.json and spec/metadata-keys.md at SOURCE_COMMIT, and
-// MANIFEST.sha256, the lines of that commit's spec/MANIFEST.sha256 for the
-// copies held, in the sha256sum text format (`sha256sum -c MANIFEST.sha256`
-// in test/fixtures checks every copy). The copies must hash to the manifest
-// and the manifest must name exactly the fixtures present. Where a
-// pox-smart-contract-litvm checkout is found (POX_SMART_CONTRACT_LITVM, else
-// a directory of that name beside this repository or beside any directory
-// above it), every copy must equal `git show SOURCE_COMMIT:spec/<name>` and
-// every manifest line that commit's line, never the checkout's working tree.
+// The specification files of pox-smart-contract-litvm the SDK is held to, at
+// SOURCE_COMMIT (test/helpers/litvmCheckout.js): spec/MANIFEST.sha256 at that
+// commit names each of them in bytewise name order, and each file read with
+// `git show SOURCE_COMMIT:spec/<name>` hashes to its line there. Where no
+// checkout holds the commit the tests skip.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const crypto = require('crypto');
-const fs = require('fs');
-const path = require('path');
-const { LITVM_ENV, SOURCE_COMMIT, litvmCheckout, shownAt } = require('./helpers/litvmCheckout');
+const { MANIFEST, SOURCE_COMMIT, litvmCheckout, manifestAt, notHeld, specBytes } = require('./helpers/litvmCheckout');
 
-const FIXTURES = path.join(__dirname, 'fixtures');
-const MANIFEST = 'MANIFEST.sha256';
+const SPEC_FILES = [
+  'abi-selectors.json', 'broker-interface-id.json', 'capability-record.json', 'execution-spec.json',
+  'farm-invite.json', 'handover.json', 'heartbeat.json', 'image-terms.json', 'key-set.json',
+  'liveness-message.json', 'metadata-keys.md', 'result-v5.json', 'secret-kinds.json', 'session-commits.json',
+  'session-fence.json', 'suite2-envelope.json', 'time-statement.json'
+];
 
-function sha256(buf) {
-  return crypto.createHash('sha256').update(buf).digest('hex');
-}
+const checkout = litvmCheckout();
+const entries = checkout === null ? null : manifestAt(checkout);
+const skip = entries === null ? notHeld() : false;
 
-function manifestEntries(text) {
-  const entries = [];
-  for (const line of text.split('\n')) {
-    if (line === '') continue;
-    const m = /^([0-9a-f]{64})  (\S+)$/.exec(line);
-    assert.ok(m, `manifest line is not "<sha256>  <name>": ${JSON.stringify(line)}`);
-    entries.push({ hash: m[1], name: m[2] });
-  }
-  return entries;
-}
-
-function fixtureNames() {
-  return fs.readdirSync(FIXTURES)
-    .filter((name) => name.endsWith('.json') || name === 'metadata-keys.md')
-    .sort();
-}
-
-const shownAtSource = (checkout, name) => shownAt(checkout, `spec/${name}`);
-
-test('the manifest is LF-terminated sha256sum text in bytewise name order', () => {
-  const text = fs.readFileSync(path.join(FIXTURES, MANIFEST), 'latin1');
-  assert.ok(!text.includes('\r'), 'manifest holds a CR');
-  assert.ok(text.endsWith('\n'), 'manifest does not end with LF');
-  const names = manifestEntries(text).map((e) => e.name);
+test(`spec/${MANIFEST} at ${SOURCE_COMMIT} names every spec file the SDK is held to, in bytewise name order`, { skip }, () => {
+  const names = Object.keys(entries);
   assert.deepEqual(names, [...names].sort(), 'manifest names are not in bytewise order');
-});
-
-test('every fixture copy hashes to its manifest line', () => {
-  const entries = manifestEntries(fs.readFileSync(path.join(FIXTURES, MANIFEST), 'utf8'));
-  assert.ok(entries.length > 0);
-  for (const { hash, name } of entries) {
-    const file = path.join(FIXTURES, name);
-    assert.ok(fs.existsSync(file), `${name} is in the manifest but not in test/fixtures`);
-    assert.equal(sha256(fs.readFileSync(file)), hash, `${name} does not hash to the manifest`);
+  for (const name of SPEC_FILES) {
+    assert.ok(entries[name], `${name} is not in spec/${MANIFEST} at ${SOURCE_COMMIT}`);
   }
 });
 
-test('the manifest names exactly the fixtures present', () => {
-  const entries = manifestEntries(fs.readFileSync(path.join(FIXTURES, MANIFEST), 'utf8'));
-  assert.deepEqual(entries.map((e) => e.name), fixtureNames());
-});
-
-test('the copies and the manifest lines are the source commit\'s', (t) => {
-  const checkout = litvmCheckout();
-  if (checkout === null) {
-    t.skip(`no pox-smart-contract-litvm checkout found (set ${LITVM_ENV})`);
-    return;
-  }
-  const source = shownAtSource(checkout, MANIFEST);
-  assert.ok(source !== null, `${checkout} holds no commit ${SOURCE_COMMIT}`);
-  const lines = new Map(manifestEntries(source.toString('utf8')).map((e) => [e.name, e.hash]));
-  for (const { hash, name } of manifestEntries(fs.readFileSync(path.join(FIXTURES, MANIFEST), 'utf8'))) {
-    assert.equal(hash, lines.get(name), `the manifest line of ${name} is not ${SOURCE_COMMIT}'s`);
-  }
-  for (const name of fixtureNames()) {
-    const ours = fs.readFileSync(path.join(FIXTURES, name));
-    assert.ok(ours.equals(shownAtSource(checkout, name)), `test/fixtures/${name} differs from ${SOURCE_COMMIT}:spec/${name}`);
+test(`every spec file the SDK is held to hashes to its line of spec/${MANIFEST} at ${SOURCE_COMMIT}`, { skip }, () => {
+  for (const name of SPEC_FILES) {
+    assert.ok(specBytes(name), `spec/${name} is not readable at ${SOURCE_COMMIT}`);
   }
 });

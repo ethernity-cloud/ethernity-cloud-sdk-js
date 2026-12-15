@@ -13,22 +13,22 @@
 // until session.input.0 or a control is present without one (the
 // trustedzone writes the fence before the input on every reserved order);
 // a fence with a bound is applied; a fence that does not open ends the
-// session; the fence reader takes the plaintexts of
-// test/fixtures/session-fence.json. Every object between the enclaves is an
+// session; the fence reader takes the plaintexts of pox-smart-contract-litvm
+// spec/session-fence.json at SOURCE_COMMIT (test/helpers/litvmCheckout.js;
+// that test skips where no checkout holds the commit). Every object between the enclaves is an
 // ECH2 object of the hand-over (test/helpers/securelock_app.js). The chain
 // and the bucket are esr_local's stand-ins, the clock node:test's.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('crypto');
-const fs = require('fs');
-const path = require('path');
 const { freshModules, p384KeyPair, StubApp, settle } = require('./helpers/securelock_app');
+const { notHeld, specJson } = require('./helpers/litvmCheckout');
 
 const BUCKET = 'ecld-local';
 const CALLER = '0x5d4e1b3cf4ad01a7c7a9c1f6a2d4e8b9c0f1a2b3';
 const ORDER_ID = 4101;
 const CHALLENGE = 'k7p2x9qv4m1zr8t3hw6n';
-const FENCE = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'session-fence.json'), 'utf8'));
+const FENCE = specJson('session-fence.json');
 
 // A session payload: the handler commits once per input and, on 'slow',
 // holds the step for five seconds.
@@ -326,7 +326,7 @@ test('a malformed fence ends the session with an executor error', async (t) => {
   assert.match(message, /bound 0 goes with kind none alone/);
 });
 
-test('the fence reader takes each plaintext of session-fence.json as the ECH2 forward object session.fence.securelock, once', async () => {
+test('the fence reader takes each plaintext of session-fence.json as the ECH2 forward object session.fence.securelock, once', { skip: FENCE === null && notHeld() }, async () => {
   const { sessionExec, esrLocal } = freshModules();
   for (const name of ['toBlock', 'resultBlock', 'none']) {
     const example = FENCE.examples[name];

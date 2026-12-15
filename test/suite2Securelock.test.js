@@ -1,6 +1,6 @@
 // The nodenithy securelock's suite-2 primitives against the vectors of
-// pox-smart-contract-litvm spec (handover.json, key-set.json), read from their
-// copies in test/fixtures:
+// pox-smart-contract-litvm spec at SOURCE_COMMIT (handover.json, key-set.json),
+// read with `git show` from the checkout test/helpers/litvmCheckout.js finds:
 // the key pair of every image seed (hybrid_kem.js over mlkem_standin.js, the
 // stand-in of the mlkem.node addon), the opening of task.securelock and its
 // PSK, the ready object sealed to the trustedzone's key with the vector's
@@ -14,7 +14,7 @@ const crypto = require('crypto');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { ethers } = require('ethers');
-const { suite2Spec } = require('./helpers/litvmCheckout');
+const { notHeld, specJson } = require('./helpers/litvmCheckout');
 const standin = require('./helpers/mlkem_standin');
 
 const SRC = path.join(__dirname, '..', 'nodenithy', 'build', 'securelock', 'src');
@@ -23,8 +23,9 @@ const hpke = require(path.join(SRC, 'hpke'));
 const s2 = require(path.join(SRC, 'suite2_handover'));
 const key_set = require(path.join(SRC, 'key_set'));
 
-const handover = suite2Spec('handover.json');
-const keySet = suite2Spec('key-set.json');
+const handover = specJson('handover.json');
+const keySet = specJson('key-set.json');
+const skip = handover && keySet ? false : notHeld();
 
 const hex = (value) => Buffer.from(String(value).replace(/^0x/, ''), 'hex');
 const zeroX = (bytes) => `0x${Buffer.from(bytes).toString('hex')}`;
@@ -42,9 +43,9 @@ function bytesOf(label, count) {
   return Buffer.from(out.slice(0, count));
 }
 
-test.describe('suite-2 primitives of the nodenithy securelock', () => {
-  const v = handover.vectors;
-  const images = keySet.vectors.images;
+test.describe('suite-2 primitives of the nodenithy securelock', { skip }, () => {
+  const v = handover && handover.vectors;
+  const images = keySet && keySet.vectors.images;
   const seedOf = (which) => hex(images[which].seed);
   const at = (extra) => ({ chainId: v.chainId, pox: v.pox, mlkem: standin, ...extra });
 
