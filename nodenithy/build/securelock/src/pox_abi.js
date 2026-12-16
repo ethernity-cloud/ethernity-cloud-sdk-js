@@ -29,6 +29,43 @@ const abi = [
 		"inputs": [
 			{
 				"indexed": true,
+				"internalType": "uint256",
+				"name": "doRequestId",
+				"type": "uint256"
+			},
+			{
+				"indexed": false,
+				"internalType": "string",
+				"name": "metadata1",
+				"type": "string"
+			},
+			{
+				"indexed": false,
+				"internalType": "string",
+				"name": "metadata2",
+				"type": "string"
+			},
+			{
+				"indexed": false,
+				"internalType": "string",
+				"name": "metadata3",
+				"type": "string"
+			},
+			{
+				"indexed": false,
+				"internalType": "string",
+				"name": "metadata4",
+				"type": "string"
+			}
+		],
+		"name": "DORequestData",
+		"type": "event"
+	},
+	{
+		"anonymous": false,
+		"inputs": [
+			{
+				"indexed": true,
 				"internalType": "address",
 				"name": "_from",
 				"type": "address"
@@ -621,47 +658,6 @@ const abi = [
 				"internalType": "uint256",
 				"name": "status",
 				"type": "uint256"
-			}
-		],
-		"payable": false,
-		"stateMutability": "view",
-		"type": "function"
-	},
-	{
-		"constant": true,
-		"inputs": [
-			{
-				"internalType": "uint256",
-				"name": "_requestListItem",
-				"type": "uint256"
-			}
-		],
-		"name": "_getDORequestMetadata",
-		"outputs": [
-			{
-				"internalType": "address",
-				"name": "downer",
-				"type": "address"
-			},
-			{
-				"internalType": "string",
-				"name": "metadata1",
-				"type": "string"
-			},
-			{
-				"internalType": "string",
-				"name": "metadata2",
-				"type": "string"
-			},
-			{
-				"internalType": "string",
-				"name": "metadata3",
-				"type": "string"
-			},
-			{
-				"internalType": "string",
-				"name": "metadata4",
-				"type": "string"
 			}
 		],
 		"payable": false,
@@ -1265,6 +1261,70 @@ const abi = [
 			}
 		],
 		"payable": false,
+		"stateMutability": "view",
+		"type": "function"
+	},
+	{
+		"inputs": [
+			{
+				"internalType": "uint256",
+				"name": "id",
+				"type": "uint256"
+			}
+		],
+		"name": "getDORequestStamp",
+		"outputs": [
+			{
+				"internalType": "uint8",
+				"name": "cpuCores",
+				"type": "uint8"
+			},
+			{
+				"internalType": "uint16",
+				"name": "ramMemoryGB",
+				"type": "uint16"
+			},
+			{
+				"internalType": "uint8",
+				"name": "storageGB",
+				"type": "uint8"
+			},
+			{
+				"internalType": "uint8",
+				"name": "bandwidthMbps",
+				"type": "uint8"
+			},
+			{
+				"internalType": "uint32",
+				"name": "durationSec",
+				"type": "uint32"
+			},
+			{
+				"internalType": "uint8",
+				"name": "instances",
+				"type": "uint8"
+			},
+			{
+				"internalType": "uint32",
+				"name": "createdAt",
+				"type": "uint32"
+			},
+			{
+				"internalType": "uint48",
+				"name": "createdBlock",
+				"type": "uint48"
+			},
+			{
+				"internalType": "bytes22",
+				"name": "seedStamp",
+				"type": "bytes22"
+			},
+			{
+				"internalType": "uint8",
+				"name": "status",
+				"type": "uint8"
+			}
+		],
 		"stateMutability": "view",
 		"type": "function"
 	},

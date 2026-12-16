@@ -9,6 +9,23 @@ class Order {
     }
 }
 
+// The suite a DO request's payload or input string names
+// (pox-smart-contract-litvm spec reserved-prefixes.json suitePrefix): first
+// bytes `v`, a digit 3 to 9, then `:` or `s:` name the suite of the digit
+// less 2, a session with `s:`; any other first bytes name suite 1 and no
+// session. The bytes are compared as they are: case-sensitive, nothing
+// trimmed or decoded.
+const SUITE_PREFIX = /^v([3-9])(s?):/;
+
+function suiteOf(text) {
+    const m = SUITE_PREFIX.exec(String(text));
+    return m === null ? { suite: 1, session: false } : { suite: Number(m[1]) - 2, session: m[2] === 's' };
+}
+
+// The one suite the factories take: a PoX 2.0 network admits suite 2 alone
+// (MATCHING-DESIGN.md D306).
+const SERVED_SUITE = 2;
+
 class MetadataBase {
     constructor(metadata, version) {
         this.metadata = metadata;
@@ -34,176 +51,45 @@ class MetadataBase {
     }
 }
 
+// A payload or input string of suite 2: `v4:<ipfs hash>:<checksum>`, or
+// `v4s:` and the same fields for an input that opens a session. An absent
+// checksum (an empty or "0" third field) is null.
+class Suite2Metadata extends MetadataBase {
+    constructor(metadata) {
+        super(metadata, metadata.split(":")[0]);
+        const c = (metadata.split(":")[2] || "").trim();
+        this._checksum = (c && c !== "0") ? c : null;
+        this._ipfs_hash = metadata.split(":")[1];
+    }
+
+    get ipfs_hash() {
+        return this._ipfs_hash;
+    }
+
+    get checksum() {
+        return this._checksum;
+    }
+}
+
+// The metadata of a payload string of suite 2; a string of any other suite
+// throws.
 class PayloadFactory {
     static create_payload_metadata(metadata) {
-        if (metadata.includes(":")) {
-            if (metadata.startsWith("v1")) {
-                return new PayloadMetadataV1(metadata);
-            }
-            if (metadata.startsWith("v2")) {
-                return new PayloadMetadataV2(metadata);
-            }
-
-            if (metadata.startsWith("v3")) {
-                return new PayloadMetadataV3(metadata);
-            }
-
+        if (suiteOf(metadata).suite !== SERVED_SUITE) {
             throw new Error("Invalid payload metadata type");
-        } else {
-            return new PayloadMetadataV0(metadata);
         }
+        return new Suite2Metadata(metadata);
     }
 }
 
+// The metadata of an input string of suite 2, of a session or not; a string
+// of any other suite throws.
 class InputFactory {
     static create_input_metadata(metadata) {
-        if (metadata.includes(":")) {
-            if (metadata.startsWith("v1")) {
-                return new InputMetadataV1(metadata);
-            }
-            if (metadata.startsWith("v2")) {
-                return new InputMetadataV2(metadata);
-            }
-            if (metadata.startsWith("v3")) {
-                return new InputMetadataV3(metadata);
-            }
-
-            throw new Error("Invalid payload metadata type");
-        } else {
-            return new InputMetadataV0(metadata);
+        if (suiteOf(metadata).suite !== SERVED_SUITE) {
+            throw new Error("Invalid input metadata type");
         }
-    }
-}
-
-class InputMetadataV0 extends MetadataBase {
-    constructor(metadata) {
-        super(metadata, "v0");
-        this._ipfs_hash = metadata;
-    }
-
-    get ipfs_hash() {
-        return this._ipfs_hash;
-    }
-
-    get checksum() {
-        return null;
-    }
-}
-
-class PayloadMetadataV0 extends MetadataBase {
-    constructor(metadata) {
-        super(metadata, "v0");
-        this._ipfs_hash = metadata;
-    }
-
-    get ipfs_hash() {
-        return this._ipfs_hash;
-    }
-
-    get checksum() {
-        return null;
-    }
-}
-
-class PayloadMetadataV1 extends MetadataBase {
-    constructor(metadata) {
-        super(metadata, "v1");
-        this._checksum = metadata.split(":")[2];
-        this._ipfs_hash = metadata.split(":")[1];
-    }
-
-    get ipfs_hash() {
-        return this._ipfs_hash;
-    }
-
-    get checksum() {
-        return this._checksum;
-    }
-}
-
-class InputMetadataV1 extends MetadataBase {
-    constructor(metadata) {
-        super(metadata, "v1");
-        this._checksum = metadata.split(":")[2];
-        this._ipfs_hash = metadata.split(":")[1];
-    }
-
-    get ipfs_hash() {
-        return this._ipfs_hash;
-    }
-
-    get checksum() {
-        return this._checksum !== "0" ? this._checksum : this._checksum;
-    }
-}
-
-class PayloadMetadataV2 extends MetadataBase {
-    constructor(metadata) {
-        super(metadata, "v2");
-        this._checksum = metadata.split(":")[2];
-        this._ipfs_hash = metadata.split(":")[1];
-    }
-
-    get ipfs_hash() {
-        return this._ipfs_hash;
-    }
-
-    get checksum() {
-        return this._checksum;
-    }
-}
-
-class PayloadMetadataV3 extends MetadataBase {
-    constructor(metadata) {
-        super(metadata, "v3");
-        // An absent checksum (empty or "0" third field) is normalized to null so
-        // the rest of the code can rely on `has_checksum` instead of special-
-        // casing empty strings.
-        const c = (metadata.split(":")[2] || "").trim();
-        this._checksum = (c && c !== "0") ? c : null;
-        this._ipfs_hash = metadata.split(":")[1];
-    }
-
-    get ipfs_hash() {
-        return this._ipfs_hash;
-    }
-
-    get checksum() {
-        return this._checksum;
-    }
-}
-
-class InputMetadataV2 extends MetadataBase {
-    constructor(metadata) {
-        super(metadata, "v2");
-        this._checksum = metadata.split(":")[2];
-        this._ipfs_hash = metadata.split(":")[1];
-    }
-
-    get ipfs_hash() {
-        return this._ipfs_hash;
-    }
-
-    get checksum() {
-        return this._checksum !== "0" ? this._checksum : this._checksum;
-    }
-}
-
-class InputMetadataV3 extends MetadataBase {
-    constructor(metadata) {
-        super(metadata, "v3");
-        // An absent or "0" checksum field is normalized to null.
-        const c = (metadata.split(":")[2] || "").trim();
-        this._checksum = (c && c !== "0") ? c : null;
-        this._ipfs_hash = metadata.split(":")[1];
-    }
-
-    get ipfs_hash() {
-        return this._ipfs_hash;
-    }
-
-    get checksum() {
-        return this._checksum;
+        return new Suite2Metadata(metadata);
     }
 }
 
@@ -263,11 +149,9 @@ class DOReqMetadata {
 module.exports = {
     Order,
     MetadataBase,
+    Suite2Metadata,
     PayloadFactory,
     InputFactory,
-    InputMetadataV0,
-    PayloadMetadataV0,
-    InputMetadataV1,
-    PayloadMetadataV1,
-    DOReqMetadata
+    DOReqMetadata,
+    suiteOf,
 }

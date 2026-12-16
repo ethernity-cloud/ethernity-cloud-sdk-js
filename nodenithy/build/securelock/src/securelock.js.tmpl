@@ -933,14 +933,29 @@ class EtnySecureLock {
         return this._metadata.image_metadata.split(':')[2];
     }
 
+    // The order (_getOrder) and its DO request's strings (requestStrings);
+    // the request's owner is the order's data owner.
     async getDORequestMetadata() {
         const o_result = await this.etny.functions._getOrder(this.order_id);
         const order = new Order(o_result, this.order_id);
         //console.log('order', order);
         this._order_metadata = order;
-        const o_metadata = await this.etny.functions._getDORequestMetadata(order.do_req);
-        this._metadata = new DOReqMetadata(o_metadata, order.do_req);
+        const strings = await this.requestStrings(order.do_req);
+        this._metadata = new DOReqMetadata([order.do_owner, ...strings], order.do_req);
         //console.log('metadata', this._metadata);
+    }
+
+    // The four strings of DO request `doReq` (pox-smart-contract-litvm spec
+    // abi-selectors.json removed _getDORequestMetadata: "DORequestData, in
+    // the block of getDORequestStamp's createdBlock"): the DORequestData log
+    // of the request in the block its stamp names. A block that holds no
+    // such log, or more than one, rejects.
+    async requestStrings(doReq) {
+        const block = Number((await this.etny.getDORequestStamp(doReq)).createdBlock);
+        const logs = await this.etny.queryFilter(this.etny.filters.DORequestData(doReq), block, block);
+        if (logs.length !== 1) throw new Error(`block ${block} holds ${logs.length} DORequestData logs of DO request ${doReq}`);
+        const { metadata1, metadata2, metadata3, metadata4 } = logs[0].args;
+        return [metadata1, metadata2, metadata3, metadata4];
     }
 
     resetPrivateCertFile() {

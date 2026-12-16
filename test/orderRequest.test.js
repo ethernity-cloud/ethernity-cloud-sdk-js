@@ -1,0 +1,247 @@
+// The order's request on a PoX 2.0 network as the nodenithy securelock reads
+// it (securelock.js.tmpl loadOrderMetadata, getDORequestMetadata,
+// requestStrings; models.js): the order by _getOrder, then the DO request's
+// four strings from the DORequestData log of that request in the block of
+// getDORequestStamp's createdBlock (pox-smart-contract-litvm spec
+// abi-selectors.json removed _getDORequestMetadata), the request's owner the
+// order's. The PoX is a JSON-RPC stand-in on the loopback that answers by
+// the release's ABI, abi/EthernityImplementationV2_2_0.json at
+// SOURCE_COMMIT, read with `git show` from the checkout
+// test/helpers/litvmCheckout.js finds (the file skips without one); that
+// ABI holds no _getDORequestMetadata, and a call the stand-in does not know
+// reverts. The template is compiled off SGX with the real ethers, its Web3
+// provider the stand-in. The strings of suite 2 (reserved-prefixes.json
+// suitePrefix) go through models.js's factories.
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const http = require('http');
+const path = require('path');
+const Module = require('module');
+const { ethers } = require('ethers');
+const { litvmCheckout, notHeld, shownAt } = require('./helpers/litvmCheckout');
+const { SRC, cryptoStub, freshModules } = require('./helpers/securelock_app');
+
+const RELEASE_ABI = 'abi/EthernityImplementationV2_2_0.json';
+const checkout = litvmCheckout();
+const releaseBytes = checkout === null ? null : shownAt(checkout, RELEASE_ABI);
+const skip = releaseBytes === null ? notHeld() : false;
+const release = releaseBytes === null ? null : JSON.parse(releaseBytes.toString('utf8'));
+const models = require(path.join(SRC, 'models.js'));
+const poxAbi = require(path.join(SRC, 'pox_abi.js'));
+
+const POX = '0x00000000000000000000000000000000000000a1';
+const OWNER = '0x5B38Da6a701c568545dCfcB03FcB875f56beddC4';
+const NODE = '0xAb8483F64d9C6d1EcF9b849Ae677dD3315835cb2';
+const DO_REQ = 12;
+const CREATED_BLOCK = 30001100;
+const STRINGS = ['v3:QmSecurelock:etny-suite-trustedzone:v3:sha256', 'v4:QmPayload:aa11', 'v4s:QmInput:bb22', NODE];
+const OTHER = ['v3:QmOther:etny-other-trustedzone:v3:sha256', 'v4:QmOtherPayload:cc33', 'v4:QmOtherInput:dd44', NODE];
+const hexOf = (n) => `0x${n.toString(16)}`;
+
+// The release's PoX at POX over JSON-RPC: _getOrder answers `chain.order`,
+// getDORequestStamp a stamp whose createdBlock is `chain.createdBlock`,
+// eth_getLogs the DORequestData logs of `chain.logs` ({ doReq, block,
+// strings }) that the filter's address, topics and blocks match; any other
+// call reverts. `calls` records each call's function name and arguments
+// (the selector where the release's ABI names none) and each log filter.
+async function startPox(chain) {
+  const iface = new ethers.utils.Interface(release);
+  const event = iface.getEvent('DORequestData');
+  const calls = [];
+  const logOf = (log, index) => {
+    const { data, topics } = iface.encodeEventLog(event, [log.doReq, ...log.strings]);
+    return {
+      address: POX, topics, data, removed: false,
+      blockNumber: hexOf(log.block), blockHash: ethers.utils.hexZeroPad(hexOf(log.block), 32),
+      transactionHash: ethers.utils.id(`log ${index}`), transactionIndex: '0x0', logIndex: hexOf(index),
+    };
+  };
+  const matches = (log, filter) => {
+    const block = Number(log.blockNumber);
+    if (filter.address && filter.address.toLowerCase() !== POX) return false;
+    if (filter.fromBlock !== undefined && block < Number(filter.fromBlock)) return false;
+    if (filter.toBlock !== undefined && block > Number(filter.toBlock)) return false;
+    return (filter.topics || []).every((topic, i) => topic === null || (Array.isArray(topic) ? topic.includes(log.topics[i]) : topic === log.topics[i]));
+  };
+  const answer = (call) => {
+    switch (call.method) {
+      case 'eth_chainId': return '0x7a69';
+      case 'net_version': return '31337';
+      case 'eth_blockNumber': return hexOf(CREATED_BLOCK + 10);
+      case 'eth_getLogs':
+        calls.push(['logs', call.params[0]]);
+        return chain.logs.map(logOf).filter((log) => matches(log, call.params[0]));
+      case 'eth_call': {
+        let tx = null;
+        try {
+          tx = iface.parseTransaction({ data: call.params[0].data });
+        } catch (e) {
+          calls.push(['call', call.params[0].data.slice(0, 10)]);
+          throw new Error('execution reverted');
+        }
+        calls.push(['call', tx.name, tx.args.map(String)]);
+        if (tx.name === '_getOrder') return iface.encodeFunctionResult('_getOrder', chain.order);
+        if (tx.name === 'getDORequestStamp') {
+          return iface.encodeFunctionResult('getDORequestStamp', [2, 4, 10, 100, 3600, 1, 1765843200, chain.createdBlock, `0x${'00'.repeat(22)}`, 1]);
+        }
+        throw new Error('execution reverted');
+      }
+      default:
+        throw new Error(`no ${call.method}`);
+    }
+  };
+  const server = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (d) => { raw += d; });
+    req.on('end', () => {
+      const body = JSON.parse(raw);
+      const one = (call) => {
+        try {
+          return { jsonrpc: '2.0', id: call.id, result: answer(call) };
+        } catch (e) {
+          return { jsonrpc: '2.0', id: call.id, error: { code: 3, message: e.message, data: '0x' } };
+        }
+      };
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(Array.isArray(body) ? body.map(one) : one(body)));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return {
+    url: `http://127.0.0.1:${server.address().port}`,
+    calls,
+    names: () => calls.filter((c) => c[0] === 'call').map((c) => c[1]),
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
+
+// The template's EtnySecureLock compiled off SGX with the real ethers, its
+// PoX POX and its Web3 provider `url`, for order 7, its provider and
+// contracts made (initWeb3).
+function securelockOn(url) {
+  freshModules();
+  const rendered = {
+    __ETNY_NETWORK_TYPE__: 'testnet',
+    __ETNY_BUCKET__: 'etny-suite-v3',
+    __ENCLAVE_NAME_SECURELOCK__: 'etny-suite-securelock',
+    __ETNY_SMART_CONTRACT_ADDRESS__: POX,
+    __ETNY_IMAGE_REGISTRY_ADDRESS__: '0x00000000000000000000000000000000000000b2',
+    __ETNY_VALIDATOR_REGISTRY_ADDRESS__: '',
+    __ETNY_CHAIN_ID__: '31337',
+    __ETNY_WEB3_PROVIDER__: url,
+  };
+  let source = fs.readFileSync(path.join(SRC, 'securelock.js.tmpl'), 'utf8').replace(/\r\n/g, '\n');
+  for (const [token, value] of Object.entries(rendered)) source = source.split(token).join(value);
+  source = `${source.slice(0, source.lastIndexOf('\n(async () => {\n    let failed = false;'))}\nmodule.exports = { EtnySecureLock };\n`;
+  const standIns = {
+    './etny_crypto': cryptoStub,
+    './swift_stream_service': class SwiftStreamService {},
+    './self_sign': { generateCertFromMrEnclave() { throw new Error('no SGX report off the enclave'); } },
+  };
+  const fromSrc = Module.createRequire(path.join(SRC, 'securelock.js'));
+  const requireOf = (name) => (Object.prototype.hasOwnProperty.call(standIns, name) ? standIns[name] : fromSrc(name));
+  const proc = { env: {}, on() {}, stdout: {}, stderr: {}, exit() {} };
+  const compiled = { exports: {} };
+  new Function('require', 'module', 'exports', '__filename', '__dirname', 'process', source)(
+    requireOf, compiled, compiled.exports, path.join(SRC, 'securelock.js'), SRC, proc);
+  const app = new compiled.exports.EtnySecureLock(null);
+  app.order_id = 7n;
+  app.initWeb3();
+  return app;
+}
+
+test.describe('the order\'s request on a PoX 2.0 network', { skip }, () => {
+  const order = () => [OWNER, NODE, DO_REQ, 34, 1];
+
+  test('pox_abi.js holds the release\'s getDORequestStamp and DORequestData as abi/EthernityImplementationV2_2_0.json gives them, its _getOrder, and no _getDORequestMetadata, which the release does not hold', () => {
+    for (const name of ['getDORequestStamp', 'DORequestData']) {
+      assert.deepEqual(poxAbi.find((e) => e.name === name), release.find((e) => e.name === name), name);
+    }
+    assert.equal(poxAbi.some((e) => e.name === '_getDORequestMetadata'), false);
+    assert.equal(release.some((e) => e.name === '_getDORequestMetadata'), false);
+    const ours = new ethers.utils.Interface(poxAbi);
+    const theirs = new ethers.utils.Interface(release);
+    assert.equal(ours.getFunction('_getOrder').format('full'), theirs.getFunction('_getOrder').format('full'));
+  });
+
+  test('a request of the release\'s form: _getOrder, getDORequestStamp, then the DORequestData log of the request in its stamp\'s block alone; the request\'s owner is the order\'s', async () => {
+    const pox = await startPox({
+      order: order(),
+      createdBlock: CREATED_BLOCK,
+      logs: [
+        { doReq: DO_REQ - 1, block: CREATED_BLOCK, strings: OTHER },
+        { doReq: DO_REQ, block: CREATED_BLOCK, strings: STRINGS },
+        { doReq: DO_REQ, block: CREATED_BLOCK - 1, strings: OTHER },
+        { doReq: DO_REQ, block: CREATED_BLOCK + 1, strings: OTHER },
+      ],
+    });
+    try {
+      const app = securelockOn(pox.url);
+      assert.equal(await app.loadOrderMetadata(), true);
+      assert.deepEqual(pox.names(), ['_getOrder', 'getDORequestStamp']);
+      assert.deepEqual(pox.calls[0][2], ['7']);
+      assert.deepEqual(pox.calls[1][2], [String(DO_REQ)]);
+      const filter = pox.calls[2][1];
+      assert.equal(filter.address.toLowerCase(), POX);
+      assert.equal(Number(filter.fromBlock), CREATED_BLOCK);
+      assert.equal(Number(filter.toBlock), CREATED_BLOCK);
+      assert.deepEqual(filter.topics, [ethers.utils.id('DORequestData(uint256,string,string,string,string)'), ethers.utils.hexZeroPad(hexOf(DO_REQ), 32)]);
+      const m = app._metadata;
+      assert.equal(m.do_owner, OWNER);
+      assert.equal(String(m.do_req_id), String(DO_REQ));
+      assert.deepEqual([m.image_metadata, m.payload_metadata, m.input_metadata, m.node_address], STRINGS);
+      assert.equal(app.trustedZoneName(), 'etny-suite-trustedzone');
+      assert.deepEqual([m.payload_metadata_obj.ipfs_hash, m.payload_metadata_obj.checksum], ['QmPayload', 'aa11']);
+      assert.deepEqual([m.input_metadata_obj.ipfs_hash, m.input_metadata_obj.checksum], ['QmInput', 'bb22']);
+    } finally {
+      await pox.close();
+    }
+  });
+
+  test('a block that holds no DORequestData log of the request, or two, fails every attempt as a failed read does: the order is not read', async () => {
+    for (const [what, logs, count] of [
+      ['no log', [{ doReq: DO_REQ, block: CREATED_BLOCK - 1, strings: STRINGS }], 0],
+      ['two logs', [{ doReq: DO_REQ, block: CREATED_BLOCK, strings: STRINGS }, { doReq: DO_REQ, block: CREATED_BLOCK, strings: OTHER }], 2],
+    ]) {
+      const pox = await startPox({ order: order(), createdBlock: CREATED_BLOCK, logs });
+      try {
+        const app = securelockOn(pox.url);
+        assert.equal(await app.loadOrderMetadata(), false, what);
+        assert.equal(app.task_code, 1, what);
+        assert.equal(app.task_result, `Failed to fetch metadata after 5 attempts: block ${CREATED_BLOCK} holds ${count} DORequestData logs of DO request ${DO_REQ}`, what);
+        assert.equal(app._metadata, undefined, what);
+        assert.deepEqual(pox.names(), Array(5).fill(['_getOrder', 'getDORequestStamp']).flat(), what);
+      } finally {
+        await pox.close();
+      }
+    }
+  });
+});
+
+test('the strings of suite 2: a payload and an input v4:<hash>:<checksum>, an input v4s: that opens a session, an empty or 0 checksum as none; every other form refused', () => {
+  const take = (payload, input) => new models.DOReqMetadata([OWNER, STRINGS[0], payload, input, NODE], DO_REQ);
+  const read = (meta) => [meta.version, meta.ipfs_hash, meta.checksum, meta.has_checksum];
+  let m = take('v4:QmPayload:aa11', 'v4:QmInput:bb22');
+  assert.deepEqual(read(m.payload_metadata_obj), ['v4', 'QmPayload', 'aa11', true]);
+  assert.deepEqual(read(m.input_metadata_obj), ['v4', 'QmInput', 'bb22', true]);
+  m = take('v4:QmPayload:aa11', 'v4s:QmInput:bb22');
+  assert.deepEqual(read(m.input_metadata_obj), ['v4s', 'QmInput', 'bb22', true]);
+  m = take('v4:QmPayload:', 'v4s::0');
+  assert.deepEqual(read(m.payload_metadata_obj), ['v4', 'QmPayload', null, false]);
+  assert.deepEqual(read(m.input_metadata_obj), ['v4s', '', null, false]);
+  m = take('v4:QmPayload:0', 'v4::');
+  assert.deepEqual(read(m.payload_metadata_obj), ['v4', 'QmPayload', null, false]);
+  assert.deepEqual(read(m.input_metadata_obj), ['v4', '', null, false]);
+  // A payload string the suite prefix names suite 2 with `s:`, as the
+  // trustedzone's metadataOf takes it.
+  assert.deepEqual(read(take('v4s:QmPayload:aa11', 'v4:QmInput:bb22').payload_metadata_obj), ['v4s', 'QmPayload', 'aa11', true]);
+  for (const other of ['v3:QmPayload:aa11', 'v3s::aa11', 'v2:QmPayload:aa11', 'v1:QmPayload:aa11', 'QmPayload', 'v5:QmPayload:aa11', 'V4:QmPayload:aa11', ' v4:QmPayload:aa11', 'v4', 'v4-:QmPayload:aa11']) {
+    assert.throws(() => take(other, 'v4:QmInput:bb22'), /^Error: Invalid payload metadata type$/, other);
+    assert.throws(() => take('v4:QmPayload:aa11', other), /^Error: Invalid input metadata type$/, other);
+  }
+  assert.deepEqual(models.suiteOf('v4s:QmInput:bb22'), { suite: 2, session: true });
+  assert.deepEqual(models.suiteOf('v3:QmInput:bb22'), { suite: 1, session: false });
+});
