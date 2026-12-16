@@ -23,7 +23,7 @@ const fs = require('fs');
 const path = require('path');
 const Module = require('module');
 const { notHeld, specJson } = require('./helpers/litvmCheckout');
-const { cryptoStub, freshModules } = require('./helpers/securelock_app');
+const { cryptoStub, freshModules, settle } = require('./helpers/securelock_app');
 const standin = require('./helpers/mlkem_standin');
 const { REGISTRY, VALIDATOR_REGISTRY, startKeySetChain } = require('./helpers/keySetChain');
 
@@ -97,7 +97,7 @@ test.describe('trustedzone_key_set.js', { skip }, () => {
 
 // The template compiled off SGX for chain 31337 and handover.json's PoX,
 // with the stand-ins of ML-KEM and of the trustedzone's key set: its
-// EtnySecureLock class and the modules it loaded.
+// EtnySecureLock class, its reportFailure and the modules it loaded.
 function loadTemplate({ keySetAnswer, validatorRegistry = '', sgxReport = null }) {
   const mods = freshModules();
   const rendered = {
@@ -113,7 +113,7 @@ function loadTemplate({ keySetAnswer, validatorRegistry = '', sgxReport = null }
   let source = fs.readFileSync(path.join(SRC, 'securelock.js.tmpl'), 'utf8').replace(/\r\n/g, '\n');
   for (const [token, v] of Object.entries(rendered)) source = source.split(token).join(v);
   const start = source.lastIndexOf('\n(async () => {\n    let failed = false;');
-  source = `${source.slice(0, start)}\nmodule.exports = { EtnySecureLock };\n`;
+  source = `${source.slice(0, start)}\nmodule.exports = { EtnySecureLock, reportFailure };\n`;
   const keySetCalls = [];
   const standIns = {
     './etny_crypto': cryptoStub,
@@ -199,7 +199,7 @@ test.describe('the securelock\'s hand-over', { skip }, () => {
     halt(second.app);
   });
 
-  test('the payload and the input staged under Kf run; the result and its code are read under Kb in that order, and no other object is written', async () => {
+  test('the clock, the payload and the input staged under Kf run; the mark, the result and its code are read under Kb in that order, and no other object is written', async () => {
     const { app, swift, get } = securelock();
     await app.answerHandover();
     const { kf, kb } = app.channel;
@@ -208,18 +208,21 @@ test.describe('the securelock\'s hand-over', { skip }, () => {
       swift._store.set(`${BUCKET}/${name}`, s2.sealObject({ key: kf, direction: s2.FORWARD, name, counter, plaintext: Buffer.from(text, 'utf8') }));
       counter += 1;
     };
+    stage(s2.CLOCK_OBJECT, v.clock.plaintext);
     stage('payload.etny.securelock', 'ecld.result("ran " + ecld.input)');
     stage('input.txt.securelock', 'the input');
     assert.equal(await app.execute(), true);
     await app.saveResult();
+    const mark = s2.readObject(get(s2.STARTED_OBJECT), { key: kb, direction: s2.BACK, name: s2.STARTED_OBJECT, last: null });
     const result = s2.readObject(get('result.txt.securelock'), { key: kb, direction: s2.BACK, name: 'result.txt.securelock', last: null });
     const code = s2.readObject(get('result_code.txt.securelock'), { key: kb, direction: s2.BACK, name: 'result_code.txt.securelock', last: null });
+    assert.equal(mark.plaintext.toString('utf8'), v.clock.plaintext);
     assert.equal(result.why, null);
     assert.equal(JSON.parse(result.plaintext.toString('utf8')).data, 'ran the input');
     assert.equal(code.plaintext.toString('utf8'), '0');
-    assert.ok(result.counter < code.counter);
+    assert.deepEqual([mark.counter, result.counter, code.counter], [0n, 1n, 2n]);
     const names = [...swift._store.keys()].map((k) => k.slice(BUCKET.length + 1)).sort();
-    assert.deepEqual(names.filter((n) => !n.startsWith('securelock.heartbeat')), ['input.txt.securelock', 'payload.etny.securelock', 'result.txt.securelock', 'result_code.txt.securelock', 'securelock.ready.securelock', 'task.securelock']);
+    assert.deepEqual(names.filter((n) => !n.startsWith('securelock.heartbeat')), ['input.txt.securelock', 'payload.etny.securelock', 'result.txt.securelock', 'result_code.txt.securelock', 'run.started.securelock', 'securelock.ready.securelock', 'task.clock.securelock', 'task.securelock']);
     halt(app);
   });
 
@@ -236,6 +239,7 @@ test.describe('the securelock\'s hand-over', { skip }, () => {
       assert.equal(await app.execute(), false);
       assert.equal(Number(app.task_code), 20);
       assert.equal(app.task_result, which.startsWith('payload') ? 'INVALID PAYLOAD SIGNATURE' : 'INVALID INPUT SIGNATURE');
+      assert.equal(swift._store.get(`${BUCKET}/${s2.STARTED_OBJECT}`), undefined);
       halt(app);
     }
   });
@@ -299,5 +303,354 @@ test.describe('the securelock\'s hand-over', { skip }, () => {
 
   test('key_set.js: the value of the securelock image is the vector\'s', () => {
     assert.equal(`0x${key_set.valueOf(1, hex(images.securelock.publicKey)).toString('hex')}`, images.securelock.value);
+  });
+});
+
+// The mark of the program's start (handover.json clock, started,
+// securelock[0], [3] and [4]; vectors.objects, marks, beforeMark, sequence):
+// the template's securelock after its hand-over, with the channel of the
+// vectors' Kf and Kb and order 7, over MemSwift. The stand-in trustedzone
+// stages its forward objects under Kf at its counters; the securelock's
+// wait of a second moves a clock of the test (seconds) and sleeps not; the
+// store's puts, the probe's busy flags and the program's own call
+// (ecldTestEvents) are recorded in one list in their order.
+test.describe('the mark of the program\'s start', { skip }, () => {
+  const v = handover && handover.vectors;
+  const zeroX = (bytes) => `0x${Buffer.from(bytes).toString('hex')}`;
+  const objectOf = (name) => v.objects.find((o) => o.name === name);
+  const PAYLOAD = 'ecldTestEvents.push(["program"]); ecld.result("ran " + ecld.input)';
+  const SESSION_PAYLOAD = 'ecldTestEvents.push(["program"]); ecld.onInput = async (data) => "reply to " + data; "context"';
+  const INPUT = 'the input';
+  const REFUSED = [20, 'INVALID CLOCK SIGNATURE'];
+  const sessionConfig = (extra = {}) => JSON.stringify({ order_id: v.orderId, close_after_seconds: 3600, input_cutoff_seconds: 3000, max_messages: 256, ...extra });
+  const storeError = (message, code) => Object.assign(new Error(message), { code });
+
+  test.afterEach(() => { delete globalThis.ecldTestEvents; });
+
+  // A securelock after its hand-over. `refuseMarkPuts` puts of the mark the
+  // store does not take: the first by its answer, the others by an error of
+  // the client.
+  function run({ payload = PAYLOAD, input = INPUT, refuseMarkPuts = 0 } = {}) {
+    const keys = { kf: hex(v.ready.kf), kb: hex(v.ready.kb) };
+    const L = loadTemplate({ keySetAnswer: null });
+    const swift = new L.mods.esrLocal.MemSwift(null);
+    const events = [];
+    globalThis.ecldTestEvents = events;
+    const put = swift.putFileContent.bind(swift);
+    let refused = 0;
+    swift.putFileContent = async (bucket, name, prefix, data) => {
+      if (name === s2.STARTED_OBJECT && refused < refuseMarkPuts) {
+        refused += 1;
+        events.push(['refused', name, Buffer.from(data)]);
+        throw refused === 1 ? storeError('Access Denied.', 'AccessDenied') : storeError('socket hang up', 'ECONNRESET');
+      }
+      events.push(['put', name, Buffer.from(data)]);
+      return put(bucket, name, prefix, data);
+    };
+    const app = new L.EtnySecureLock(swift);
+    app.order_id = BigInt(v.orderId);
+    app.task_binding = { order_id: v.orderId, challenge: v.enclaveChallenge };
+    app.task_caller = v.caller;
+    app.channel = new s2.HandoverChannel(keys);
+    app.probe = { busyStart: (phase) => events.push(['busy', phase]), busyEnd: () => events.push(['idle']) };
+    const clock = { seconds: 0 };
+    app.wait = async (ms) => { clock.seconds += ms / 1000; };
+    app._metadata = {
+      image_metadata: `v3:QmSecurelock:${TZ_NAME}`,
+      payload_metadata_obj: { has_checksum: true, checksum: cryptoStub.sha256(payload) },
+      input_metadata_obj: { has_checksum: true, checksum: cryptoStub.sha256(input), ipfs_hash: 'QmInput' },
+    };
+    let next = 0;
+    // The trustedzone's forward object `name` under Kf (or `key`) at its
+    // next counter (or `counter`).
+    const stage = (name, text, { key = keys.kf, counter = next } = {}) => {
+      swift._store.set(`${BUCKET}/${name}`, s2.sealObject({ key, direction: s2.FORWARD, name, counter, plaintext: Buffer.from(text, 'utf8') }));
+      next = counter + 1;
+    };
+    const get = (name) => swift._store.get(`${BUCKET}/${name}`);
+    const read = (name) => s2.readObject(get(name), { key: keys.kb, direction: s2.BACK, name, last: null });
+    const putNames = () => events.filter((e) => e[0] === 'put').map((e) => e[1]);
+    const programRan = () => events.some((e) => e[0] === 'program');
+    return { L, app, swift, events, clock, stage, get, read, putNames, programRan, payload, input };
+  }
+
+  // A plain task's forward objects in the trustedzone's order: the clock
+  // (`clock` in the place of staging it), the payload, the input.
+  function stagePlain(r, clock = () => r.stage(s2.CLOCK_OBJECT, v.clock.plaintext)) {
+    clock();
+    r.stage('payload.etny.securelock', r.payload);
+    r.stage('input.txt.securelock', r.input);
+  }
+
+  // The run as the template's main makes it after the payload wait:
+  // execute(), then the result unless the transfer control stopped it.
+  async function finish(r) {
+    const executed = await r.app.execute();
+    if (!r.app.transferred) await r.app.saveResult();
+    return executed;
+  }
+
+  // An end before any program: no mark, nothing run, the result at counter
+  // 0 and its code, `code`, at 1.
+  function assertEndBeforeProgram(r, code, what) {
+    assert.equal(r.get(s2.STARTED_OBJECT), undefined, `${what}: no mark`);
+    assert.ok(!r.events.some((e) => e[1] === s2.STARTED_OBJECT), `${what}: no put of the mark`);
+    assert.equal(r.programRan(), false, `${what}: nothing run`);
+    assert.equal(r.read('result.txt.securelock').counter, 0n, what);
+    const sealedCode = r.read('result_code.txt.securelock');
+    assert.equal(sealedCode.counter, 1n, what);
+    assert.equal(sealedCode.plaintext.toString('utf8'), String(code), what);
+  }
+
+  async function until(cond, what) {
+    for (let i = 0; i < 100000 && !cond(); i += 1) await Promise.resolve();
+    assert.ok(cond(), what);
+  }
+
+  async function ticks(t, n, ms = 2000) {
+    for (let i = 0; i < n; i += 1) {
+      t.mock.timers.tick(ms);
+      await settle();
+    }
+  }
+
+  test('handover.json objects clock, started, result and result-code and marks mark: the clock read under Kf at counter 0, the mark markStart seals over its bytes, then the result and its code saveResult seals over the same channel', async () => {
+    const r = run();
+    r.swift._store.set(`${BUCKET}/${s2.CLOCK_OBJECT}`, hex(objectOf('clock').hex));
+    assert.deepEqual(s2.readClockPlaintext(Buffer.from(objectOf('clock').plaintext.text, 'utf8'), v.orderId), { block: v.clock.block, hash: v.clock.hash });
+    assert.equal(await r.app.markStart(), null);
+    assert.equal(String(r.app.channel.lastForward.get(s2.CLOCK_OBJECT)), objectOf('clock').expected.counter);
+    assert.equal(zeroX(r.get(s2.STARTED_OBJECT)), objectOf('started').hex);
+    r.app.task_result = 'Hello, World!';
+    r.app.task_code = 0;
+    await r.app.saveResult();
+    assert.equal(zeroX(r.get('result.txt.securelock')), objectOf('result').hex);
+    assert.equal(zeroX(r.get('result_code.txt.securelock')), objectOf('result-code').hex);
+    assert.deepEqual(r.putNames(), [s2.STARTED_OBJECT, 'result.txt.securelock', 'result_code.txt.securelock']);
+    const mark = v.marks.vectors.find((m) => m.name === 'mark');
+    assert.equal(zeroX(r.get(s2.STARTED_OBJECT)), mark.hex);
+    const taken = s2.readObject(hex(mark.hex), { key: hex(v.ready.kb), direction: s2.BACK, name: mark.readUnder, last: null });
+    const clock = s2.readClockPlaintext(taken.plaintext, v.orderId);
+    assert.ok(v.marks.anchors.includes(taken.plaintext.toString('utf8')));
+    assert.deepEqual({ taken: true, counter: String(taken.counter), block: String(clock.block), hash: clock.hash }, mark.expected);
+  });
+
+  test('handover.json beforeMark end-before-program: the securelock\'s end of code 20 seals the result at counter 0 and its code at 1, the vector\'s bytes', async () => {
+    const before = v.beforeMark.vectors.find((b) => b.name === 'end-before-program');
+    assert.deepEqual(before.expected, { adopted: true, field20: '0' });
+    // Its own end: no clock in the store once the payload and the input are.
+    const r = run();
+    stagePlain(r);
+    r.swift._store.delete(`${BUCKET}/${s2.CLOCK_OBJECT}`);
+    assert.equal(await finish(r), false);
+    assert.deepEqual([Number(r.app.task_code), r.app.task_result], REFUSED);
+    assertEndBeforeProgram(r, 20, 'the clock absent');
+    assert.equal(zeroX(r.get('result_code.txt.securelock')), before.resultCode.hex);
+    // The vector's result text, sealed by saveResult with no mark.
+    const own = run();
+    own.app.task_code = 20;
+    own.app.task_result = 'Hello, World!';
+    await own.app.saveResult();
+    assert.equal(zeroX(own.get('result.txt.securelock')), before.result.hex);
+    assert.equal(zeroX(own.get('result_code.txt.securelock')), before.resultCode.hex);
+  });
+
+  test('handover.json sequence: the names and counters of the objects of a plain task, a session and a reserved successor, as the stand-in trustedzone writes them and the securelock reads and writes them; the mark once, before the program and before session.ready', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+    for (const expected of v.sequence.runs) {
+      const session = expected.name !== 'plain-task';
+      const r = run({ payload: session ? SESSION_PAYLOAD : PAYLOAD });
+      const texts = {
+        'session.config.securelock': sessionConfig(expected.name === 'reserved-successor' ? { reserved: true } : {}),
+        'session.fence.securelock': JSON.stringify({ order_id: v.orderId, bound: 0, kind: 'none' }),
+        [s2.CLOCK_OBJECT]: v.clock.plaintext,
+        'payload.etny.securelock': r.payload,
+        'input.txt.securelock': r.input,
+        'session.input.0.securelock': 'first',
+        'session.input.1.securelock': 'second',
+        'session.control.securelock': 'close',
+      };
+      const forward = expected.objects.filter((o) => o.direction === s2.FORWARD);
+      const back = expected.objects.filter((o) => o.direction === s2.BACK);
+      const control = forward.find((o) => o.name === 'session.control.securelock');
+      for (const o of forward) if (o !== control) r.stage(o.name, texts[o.name], { counter: o.counter });
+      const executing = finish(r);
+      if (control) {
+        await until(() => r.get('session.output.1.securelock') !== undefined, `${expected.name}: output 1 staged`);
+        r.stage(control.name, texts[control.name], { counter: control.counter });
+        await ticks(t, 1);
+      }
+      assert.equal(await executing, true, expected.name);
+      assert.equal(Number(r.app.task_code), 0, expected.name);
+      assert.deepEqual(r.putNames().filter((name) => back.some((o) => o.name === name)), back.map((o) => o.name), expected.name);
+      for (const o of back) assert.equal(r.read(o.name).counter, BigInt(o.counter), `${expected.name}: ${o.name}`);
+      for (const o of forward) assert.equal(r.app.channel.lastForward.get(o.name), BigInt(o.counter), `${expected.name}: ${o.name}`);
+      const at = (kind, name) => r.events.findIndex((e) => e[0] === kind && (name === undefined || e[1] === name));
+      assert.equal(r.events.filter((e) => e[1] === s2.STARTED_OBJECT).length, 1, `${expected.name}: one put of the mark`);
+      assert.ok(at('put', s2.STARTED_OBJECT) < at('busy') && at('busy') < at('program'), `${expected.name}: the mark, then the busy flag, then the program`);
+      if (session) assert.ok(at('program') < at('put', 'session.ready.securelock'), `${expected.name}: the program's first run before session.ready`);
+    }
+  });
+
+  test('no program code runs before the store took the mark: a store that refuses the first two puts gets three puts of the same bytes a second apart, then the program runs; the heartbeat is idle until it does', async () => {
+    const r = run({ refuseMarkPuts: 2 });
+    stagePlain(r);
+    assert.equal(await finish(r), true);
+    const marks = r.events.filter((e) => e[1] === s2.STARTED_OBJECT);
+    assert.deepEqual(marks.map((e) => e[0]), ['refused', 'refused', 'put']);
+    assert.ok(marks.every((e) => e[2].equals(marks[0][2])), 'the same bytes at every put');
+    assert.equal(r.clock.seconds, 2);
+    const order = r.events.map((e) => (e[0] === 'put' || e[0] === 'refused' ? `${e[0]} ${e[1]}` : e.join(' ')));
+    assert.deepEqual(order.slice(0, 6), [`refused ${s2.STARTED_OBJECT}`, `refused ${s2.STARTED_OBJECT}`, `put ${s2.STARTED_OBJECT}`, 'busy T', 'program', 'idle']);
+    assert.equal(r.read(s2.STARTED_OBJECT).plaintext.toString('utf8'), v.clock.plaintext);
+    assert.deepEqual([r.read('result.txt.securelock').counter, r.read('result_code.txt.securelock').counter], [1n, 2n]);
+  });
+
+  test('a clock that is absent, sealed under another key, with one bit changed, of another order, with white space or with an upper-case hash ends the run: code 20 over INVALID CLOCK SIGNATURE, no mark, nothing run', async () => {
+    const text = v.clock.plaintext;
+    const cases = {
+      absent: () => {},
+      'sealed under another key': (r) => r.stage(s2.CLOCK_OBJECT, text, { key: crypto.randomBytes(32) }),
+      'one bit changed': (r) => { r.stage(s2.CLOCK_OBJECT, text); r.get(s2.CLOCK_OBJECT)[60] ^= 0x01; },
+      'another order\'s': (r) => r.stage(s2.CLOCK_OBJECT, text.replace(`"order_id":${v.orderId}`, `"order_id":${v.orderId + 1}`)),
+      'with white space': (r) => r.stage(s2.CLOCK_OBJECT, text.replace(',"block":', ', "block":')),
+      'with an upper-case hash': (r) => r.stage(s2.CLOCK_OBJECT, text.replace(v.clock.hash, v.clock.hash.toUpperCase())),
+    };
+    for (const [what, clock] of Object.entries(cases)) {
+      const r = run();
+      stagePlain(r, () => clock(r));
+      assert.equal(await finish(r), false, what);
+      assert.deepEqual([Number(r.app.task_code), r.app.task_result], REFUSED, what);
+      assertEndBeforeProgram(r, 20, what);
+      assert.equal(r.clock.seconds, 0, `${what}: read once`);
+    }
+  });
+
+  test('readClockPlaintext: the three members in their order with no white space, plain decimals of at most 2^53 - 1, the hash 64 lower-case hex digits, order_id the order', () => {
+    const text = v.clock.plaintext;
+    const take = (t) => s2.readClockPlaintext(Buffer.from(t, 'utf8'), v.orderId);
+    assert.deepEqual(take(text), { block: v.clock.block, hash: v.clock.hash });
+    assert.deepEqual(take(text.replace(`"block":${v.clock.block}`, '"block":9007199254740991')), { block: 9007199254740991, hash: v.clock.hash });
+    for (const other of [
+      text.replace(`"block":${v.clock.block}`, '"block":9007199254740992'),
+      text.replace(`"block":${v.clock.block}`, `"block":0${v.clock.block}`),
+      text.replace(`"block":${v.clock.block}`, `"block":"${v.clock.block}"`),
+      text.replace(`"block":${v.clock.block}`, `"block":${v.clock.block}.0`),
+      text.replace('"hash":"', '"hash":"0x'),
+      text.replace(v.clock.hash, v.clock.hash.slice(2)),
+      `{"block":${v.clock.block},"order_id":${v.orderId},"hash":"${v.clock.hash}"}`,
+      text.replace('}', ',"extra":1}'),
+      `${text}\n`,
+      text.replace(`"order_id":${v.orderId}`, `"order_id":0${v.orderId}`),
+    ]) {
+      assert.equal(take(other), null, other);
+    }
+    assert.equal(s2.readClockPlaintext(Buffer.from(text, 'utf8'), v.orderId + 1), null);
+    assert.equal(s2.readClockPlaintext(Buffer.from([...Buffer.from(text, 'utf8')].map((b) => (b === 0x37 ? 0xb7 : b))), v.orderId), null);
+  });
+
+  test('the waits for task.securelock, the payload and the input have no end of their own: they go on past 3,600 seconds, a presence check the store does not answer counting as an absent object', async (t) => {
+    t.mock.method(console, 'log', () => {});
+    const r = run();
+    let checks = 0;
+    r.swift.isObjectInBucket = async (bucket, name) => {
+      checks += 1;
+      if (checks % 10 === 3) throw storeError('connect ECONNREFUSED', 'ECONNREFUSED');
+      const at = { [s2.TASK_OBJECT]: 3700, 'payload.etny.securelock': 7300, 'input.txt.securelock': 7400 }[name];
+      return [null, r.clock.seconds >= at];
+    };
+    await r.app.waitForObjectInBucket(BUCKET, s2.TASK_OBJECT);
+    assert.equal(r.clock.seconds, 3700);
+    await r.app.waitForPayloadAndInput();
+    assert.equal(r.clock.seconds, 7400);
+    assert.equal(checks, 7400);
+  });
+
+  test('a presence check or a read of the clock that the store does not answer is made again every second; the mark and the program follow once it answers', async () => {
+    const r = run();
+    stagePlain(r);
+    let presence = 0;
+    let reads = 0;
+    const isIn = r.swift.isObjectInBucket.bind(r.swift);
+    const getBytes = r.swift.getFileContentBytes.bind(r.swift);
+    r.swift.isObjectInBucket = async (bucket, name) => {
+      if (name === s2.CLOCK_OBJECT && ++presence <= 2) throw storeError('connect ECONNREFUSED', 'ECONNREFUSED');
+      return isIn(bucket, name);
+    };
+    r.swift.getFileContentBytes = async (bucket, name) => {
+      if (name === s2.CLOCK_OBJECT && ++reads === 1) throw storeError('socket hang up', 'ECONNRESET');
+      return getBytes(bucket, name);
+    };
+    assert.equal(await finish(r), true);
+    assert.deepEqual([presence, reads, r.clock.seconds], [4, 2, 3]);
+    assert.equal(Number(r.app.task_code), 0);
+    assert.equal(r.read(s2.STARTED_OBJECT).plaintext.toString('utf8'), v.clock.plaintext);
+    assert.ok(r.programRan());
+  });
+
+  test('every end before the program writes no mark and seals the result at counter 0 and its code at 1: a payload or an input that does not open (20), a checksum (6, 7), the CAS refused (40), session.config that does not open (1), a failure of the securelock\'s own (1)', async () => {
+    const other = { key: crypto.randomBytes(32) };
+    const clockFirst = (r) => r.stage(s2.CLOCK_OBJECT, v.clock.plaintext);
+    const ends = {
+      'the payload not opening': [20, (r) => { clockFirst(r); r.stage('payload.etny.securelock', r.payload, other); r.stage('input.txt.securelock', r.input); }],
+      'the input not opening': [20, (r) => { clockFirst(r); r.stage('payload.etny.securelock', r.payload); r.stage('input.txt.securelock', r.input, other); }],
+      'the payload\'s checksum': [6, (r) => { clockFirst(r); r.stage('payload.etny.securelock', `${r.payload};`); r.stage('input.txt.securelock', r.input); }],
+      'the input\'s checksum': [7, (r) => { clockFirst(r); r.stage('payload.etny.securelock', r.payload); r.stage('input.txt.securelock', `${r.input}.`); }],
+      'the CAS refused': [40, (r) => { stagePlain(r); r.app.cas_attestation_fault = 'the quote names no active validator'; }],
+      'session.config not opening': [1, (r) => { r.stage('session.config.securelock', sessionConfig(), other); stagePlain(r); }],
+    };
+    for (const [what, [code, prepare]] of Object.entries(ends)) {
+      const r = run();
+      prepare(r);
+      await finish(r);
+      assert.equal(Number(r.app.task_code), code, what);
+      assertEndBeforeProgram(r, code, what);
+    }
+    // A failure of its own: an error out of the run, reported by reportFailure.
+    const r = run();
+    stagePlain(r);
+    r.app.configureStateRegistry = () => { throw new Error('the state registry failed'); };
+    const failure = await r.app.execute().then(() => null, (e) => e);
+    assert.ok(failure instanceof Error);
+    await r.L.reportFailure(r.app, failure);
+    assert.equal(Number(r.app.task_code), 1);
+    assertEndBeforeProgram(r, 1, 'a failure of its own');
+  });
+
+  test('a program that fails to load or throws, a plain task\'s or a session\'s, ends after the mark: the result at counter 1 and its code at 2', async () => {
+    for (const [what, payload, config, code] of [
+      ['a plain task that does not parse', 'let marker = 1 x', null, 3],
+      ['a plain task that throws', 'throw new Error("refused")', null, 4],
+      ['a session whose first run throws', 'throw new Error("refused")', sessionConfig(), 4],
+    ]) {
+      const r = run({ payload });
+      if (config) r.stage('session.config.securelock', config);
+      stagePlain(r);
+      await finish(r);
+      assert.equal(Number(r.app.task_code), code, what);
+      assert.equal(r.read(s2.STARTED_OBJECT).counter, 0n, what);
+      assert.deepEqual([r.read('result.txt.securelock').counter, r.read('result_code.txt.securelock').counter], [1n, 2n], what);
+      assert.equal(r.get('session.ready.securelock'), undefined, what);
+    }
+  });
+
+  test('a session whose clock is not read ends as a payload that fails to load: code 20 over INVALID CLOCK SIGNATURE, no session.ready, no mark, nothing run', async () => {
+    const r = run({ payload: SESSION_PAYLOAD });
+    r.stage('session.config.securelock', sessionConfig());
+    stagePlain(r, () => {});
+    assert.equal(await finish(r), true);
+    assert.deepEqual([Number(r.app.task_code), r.app.task_result], REFUSED);
+    assert.equal(r.get('session.ready.securelock'), undefined);
+    assertEndBeforeProgram(r, 20, 'a session without a clock');
+  });
+
+  test('a session the transfer control stops exits as it does without the mark: the mark and session.ready written, no result', async () => {
+    const r = run({ payload: SESSION_PAYLOAD });
+    r.stage('session.config.securelock', sessionConfig());
+    stagePlain(r);
+    r.stage('session.control.securelock', 'transfer');
+    assert.equal(await finish(r), true);
+    assert.equal(r.app.transferred, true);
+    assert.deepEqual(r.putNames(), [s2.STARTED_OBJECT, 'session.ready.securelock']);
   });
 });

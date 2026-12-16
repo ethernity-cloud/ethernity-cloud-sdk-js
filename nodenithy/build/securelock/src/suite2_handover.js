@@ -28,6 +28,17 @@ const CHUNK = 1048576;
 
 const TASK_OBJECT = 'task.securelock';
 const READY_OBJECT = 'securelock.ready.securelock';
+// The clock, the forward object the trustedzone writes directly before the
+// payload's, and the mark, the back object that echoes the clock's bytes at
+// the program's start (handover.json clock.names, started.names).
+const CLOCK_OBJECT = 'task.clock.securelock';
+const STARTED_OBJECT = 'run.started.securelock';
+// The clock's plaintext (handover.json clock.plaintext): its three members
+// in this order with no white space, order_id and block plain decimals with
+// no leading zero, hash 64 lower-case hex digits.
+const CLOCK_FORM = /^\{"order_id":(0|[1-9][0-9]*),"block":(0|[1-9][0-9]*),"hash":"([0-9a-f]{64})"\}$/;
+// The largest order_id and block of a clock: 2^53 - 1.
+const CLOCK_NUMBER_MAX = BigInt(Number.MAX_SAFE_INTEGER);
 
 // "<label>" || 0x00, the labels of suite 2 (proof-tags.json labels).
 const label = (text) => Buffer.concat([Buffer.from(text, 'ascii'), Buffer.from([0])]);
@@ -133,6 +144,19 @@ function readTaskPlaintext(plaintext, orderId) {
     if (value.handover !== 3) return null;
     if (JSON.stringify(value) !== text) return null;
     return { orderId: value.order_id, challenge: value.challenge, caller: value.caller };
+}
+
+// The plaintext of the clock, {"order_id":<n>,"block":<n>,"hash":"<64
+// lower-case hex>"} (CLOCK_FORM), order_id and block at most 2^53 - 1.
+// Answers { block, hash } where the bytes are that form with order_id
+// `orderId`, and null otherwise. Nothing else of it is tested: the
+// securelock reads no chain to hold the block to.
+function readClockPlaintext(plaintext, orderId) {
+    const match = CLOCK_FORM.exec(plaintext.toString('latin1'));
+    if (match === null) return null;
+    const [, order, block, hash] = match;
+    if (BigInt(order) > CLOCK_NUMBER_MAX || BigInt(block) > CLOCK_NUMBER_MAX || BigInt(order) !== BigInt(orderId)) return null;
+    return { block: Number(block), hash };
 }
 
 // The ECH2 object of `plaintext` under `key`: "ECH2", 0x01, the direction,
@@ -248,6 +272,8 @@ module.exports = {
     BACK,
     TASK_OBJECT,
     READY_OBJECT,
+    CLOCK_OBJECT,
+    STARTED_OBJECT,
     envelopeHeader,
     sealInfo,
     sealEnvelope,
@@ -256,6 +282,7 @@ module.exports = {
     pskIdOf,
     directionKeysOf,
     readTaskPlaintext,
+    readClockPlaintext,
     sealObject,
     readObject,
     HandoverChannel,

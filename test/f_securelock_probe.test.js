@@ -7,7 +7,9 @@
 // first beat at start, then one per second, a tick skipped while a put is in
 // flight, the busy edges, the idle tail on stop (ten beats over ten
 // seconds); and the template's wiring: the binding and the probe before the
-// payload wait, the put awaited, the tail on every exit path.
+// payload wait, the mark of the program's start before the busy flag of a
+// plain task and of a session's first run, the waits without an end of
+// their own, the put awaited, the tail on every exit path.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('crypto');
@@ -223,7 +225,7 @@ test('a failed put is logged and the next beat follows with the next seq', async
   assert.deepEqual(beats().map((b) => b.seq), [2]);
 });
 
-test('the template answers the hand-over and starts the probe before the payload wait, awaits its puts and ends with the tail', () => {
+test('the template answers the hand-over and starts the probe before the payload wait, marks the program\'s start before the busy flag, awaits its puts and ends with the tail', () => {
   const tmpl = fs.readFileSync(path.join(SRC, 'securelock.js.tmpl'), 'utf8');
   const rendered = tmpl
     .replace(/__ETNY_CHAIN_ID__/g, '80002')
@@ -248,6 +250,21 @@ test('the template answers the hand-over and starts the probe before the payload
   assert.match(exec, /this\.probe\.busyStart\('T'\)/);
   assert.match(exec, /this\.probe\.busyEnd\(\)/);
   assert.doesNotMatch(exec, /loadOrderMetadata/, 'the metadata is loaded before the payload wait, not in execute()');
+  // A plain task's program: the checksums, the state registry, the mark,
+  // the busy flag, then the program.
+  const run = (re) => { const i = exec.search(re); assert.ok(i >= 0, String(re)); return i; };
+  assert.ok(run(/await this\.validateClientPayload\(/) < run(/this\.configureStateRegistry\(\)/));
+  assert.ok(run(/this\.configureStateRegistry\(\)/) < run(/await this\.markStart\(\)/));
+  assert.ok(run(/await this\.markStart\(\)/) < run(/this\.probe\.busyStart\('T'\)/));
+  assert.ok(run(/this\.probe\.busyStart\('T'\)/) < run(/await executeTask\(/));
+  // A session's first run: the mark, then the busy flag, then the program.
+  const session = fs.readFileSync(path.join(SRC, 'etny_session_exec.js'), 'utf8');
+  const initial = session.slice(session.indexOf('async initialRun('), session.indexOf('async handle('));
+  const first = (re) => { const i = initial.search(re); assert.ok(i >= 0, String(re)); return i; };
+  assert.ok(first(/await this\.app\.markStart\(\)/) < first(/this\.busy\(\)/));
+  assert.ok(first(/this\.busy\(\)/) < first(/etny_exec\.exec\(/));
+  // The waits have no end of their own.
+  assert.match(tmpl, /async waitForObjectInBucket\(bucketName, objectName\) \{/);
   // The hand-over: the order, task.securelock, the trustedzone's key set,
   // the ready object, then the beats.
   const handover = tmpl.slice(tmpl.indexOf('async answerHandover()'), tmpl.indexOf('async stopProbe()'));

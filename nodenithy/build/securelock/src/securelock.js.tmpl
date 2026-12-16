@@ -826,24 +826,26 @@ class EtnySecureLock {
         });
     }
 
-    async waitForObjectInBucket(bucketName, objectName, timeout = 600) {
-        let i = 0;
+    // Waits until `objectName` is in `bucketName`, looking once a second,
+    // with no end of its own: the node agent stops the run of an order that
+    // ended (pox-smart-contract-litvm spec handover.json securelock[0]). A
+    // presence check the store does not answer is an absent object at that
+    // second.
+    async waitForObjectInBucket(bucketName, objectName) {
         console.log(`Checking if object ${objectName} exists in bucket ${bucketName}`);
-        while (true) {
+        for (let i = 1; ; i++) {
             await this.wait(1000);
-            i++;
+            let present = false;
+            try {
+                [, present] = await this.swiftStreamService.isObjectInBucket(bucketName, objectName);
+            } catch (e) {
+                present = false;
+            }
+            if (present) break;
             if (i % 20 === 0)
                 console.log(`Checking if object ${objectName} exists in bucket ${bucketName}`);
-            if (i > timeout) {
-                break;
-            }
-            const [status, result] = await this.swiftStreamService.isObjectInBucket(bucketName, objectName);
-            if (result) {
-                break;
-            }
         }
-
-        console.log('TrustedZone finished the execution');
+        console.log(`${objectName} is in the bucket`);
     }
 
     async waitForPayloadAndInput() {
@@ -863,6 +865,66 @@ class EtnySecureLock {
     // read under Kf; false where it is absent or does not open.
     async readFromTrustedzone(baseName) {
         return this.channel.pull(this.swiftStreamService, this.etny_bucket, baseName);
+    }
+
+    // The mark of the program's start (pox-smart-contract-litvm spec
+    // handover.json clock, started). execute() makes it directly before a
+    // plain task's program runs and the session executor directly before
+    // its program's first run, once the payload and the input opened, their
+    // checksums held and, on a session, session.config opened:
+    //   1. the clock's object task.clock.securelock, which the trustedzone
+    //      writes before the payload's, read once as a forward object under
+    //      Kf and held to its form for this order (readClockPlaintext); a
+    //      presence check or a read the store does not answer is made again
+    //      every second;
+    //   2. its plaintext, the bytes as read, sealed once under Kb as
+    //      run.started.securelock, the first back object of the run, so at
+    //      counter 0;
+    //   3. those bytes put, and put again every second while the store does
+    //      not take them, with no other end.
+    // Answers null once the store took the mark: the program is called only
+    // then. A clock's object that is absent, does not open or is not of the
+    // form answers the run's end, [code, text] with code 20
+    // (SIGNATURE_ERROR), with no mark written and nothing run. Of the mark
+    // only the block's number is logged.
+    async markStart() {
+        let bytes = null;
+        for (;;) {
+            let present;
+            try {
+                [, present] = await this.swiftStreamService.isObjectInBucket(this.etny_bucket, s2.CLOCK_OBJECT);
+            } catch (e) {
+                await this.wait(1000);
+                continue;
+            }
+            if (!present) break;
+            try {
+                bytes = await this.swiftStreamService.getFileContentBytes(this.etny_bucket, s2.CLOCK_OBJECT);
+                break;
+            } catch (e) {
+                await this.wait(1000);
+            }
+        }
+        const read = bytes === null || bytes === undefined
+            ? { plaintext: null, why: 'absent' }
+            : this.channel.readForward(s2.CLOCK_OBJECT, Buffer.from(bytes));
+        const clock = read.why === null ? s2.readClockPlaintext(read.plaintext, this.order_id) : null;
+        if (clock === null) {
+            console.log(`${s2.CLOCK_OBJECT} is not read (${read.why || 'plaintext'}): no mark is written and nothing is run`);
+            return [TaskStatus.SIGNATURE_ERROR, 'INVALID CLOCK SIGNATURE'];
+        }
+        const mark = this.channel.sealBack(s2.STARTED_OBJECT, read.plaintext);
+        for (let attempt = 1; ; attempt++) {
+            try {
+                await this.swiftStreamService.putFileContent(this.etny_bucket, s2.STARTED_OBJECT, '', mark);
+                break;
+            } catch (e) {
+                if (attempt % 60 === 1) console.log(`${s2.STARTED_OBJECT} is not taken by the store (${errorClass(e)}); it is put again every second`);
+            }
+            await this.wait(1000);
+        }
+        console.log(`Program start marked at block ${clock.block}`);
+        return null;
     }
 
     // The trustedzone's name, field 2 of the order's image string (field 1
@@ -1033,7 +1095,10 @@ class EtnySecureLock {
     // result.txt.securelock and result_code.txt.securelock under Kb, in that
     // order (pox-smart-contract-litvm spec handover.json objects): only the
     // trustedzone that wrote this run's task.securelock and opened its ready
-    // object holds Kb. The trustedzone seals the result to the customer.
+    // object holds Kb. After a program ran they follow its mark (markStart);
+    // an end before any program seals them at counters 0 and 1, which tells
+    // the trustedzone that no program ran (handover.json started.before).
+    // The trustedzone seals the result to the customer.
     // Without a hand-over nothing is written: the trustedzone ends the order
     // by its rules for a securelock that does not answer.
     async saveResult() {
@@ -1086,8 +1151,8 @@ class EtnySecureLock {
     // The hand-over of suite 2 from the securelock's side
     // (pox-smart-contract-litvm spec handover.json securelock, key-set.json
     // readers.securelock), before the payload wait:
-    //   1. task.securelock, read as its bytes once it is there (as long as
-    //      the payload is waited for), opened as an envelope of kind 0x05 for
+    //   1. task.securelock, read as its bytes once it is there (waited for
+    //      with no end of its own), opened as an envelope of kind 0x05 for
     //      this order under the securelock's own seed; its plaintext the four
     //      members with order_id this order and handover 3;
     //   2. the trustedzone's key set: the order's request names the
@@ -1223,9 +1288,10 @@ class EtnySecureLock {
         this.configureStateRegistry();
 
         // Interactive session: the trustedzone stages session.config when the
-        // request asked for one; the executor keeps the payload context alive,
-        // streams inputs/outputs, and finalizes with a SUCCESS summary when
-        // the running period completes (see etny_session_exec).
+        // request asked for one; the executor marks the program's start
+        // (markStart) before the payload's first run, keeps the payload
+        // context alive, streams inputs/outputs, and finalizes with a SUCCESS
+        // summary when the running period completes (see etny_session_exec).
         let task_result;
         let sessionMode = false;
         try {
@@ -1243,6 +1309,13 @@ class EtnySecureLock {
                 return true;
             }
         } else {
+            // The program runs only once its start is marked; a clock that
+            // is not read ends the task as a payload that does not open.
+            const refused = await this.markStart();
+            if (refused !== null) {
+                [this.task_code, this.task_result] = refused;
+                return false;
+            }
             if (this.probe) this.probe.busyStart('T');
             try {
                 task_result = await executeTask(payload_data, input_data);

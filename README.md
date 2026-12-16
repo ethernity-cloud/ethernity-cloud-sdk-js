@@ -417,13 +417,26 @@ securelock writes carries the `.securelock` suffix).
   ValidatorRegistry), and writes `securelock.ready.securelock`, an envelope of
   kind 0x06 sealed to the trustedzone's key under the pre-shared key of
   `task.securelock`. Every later object is an `ECH2` object under one of the two
-  keys exported from the ready object: the payload, the input and the session's
-  config, fence, inputs and control from the trustedzone; the session's ready
-  and outputs, the result and its code to the trustedzone. No signature is
-  carried between the enclaves; an object that does not open is refused (code
-  20 for the payload and the input), and without a hand-over the securelock
-  runs nothing and writes nothing. The trustedzone seals the result to the
-  customer.
+  keys exported from the ready object: the clock (`task.clock.securelock`, the
+  order, a block's number and its hash, written directly before the payload),
+  the payload, the input and the session's config, fence, inputs and control
+  from the trustedzone; the mark (`run.started.securelock`), the session's
+  ready and outputs, the result and its code to the trustedzone. The
+  securelock waits for `task.securelock`, the payload and the input once a
+  second with no end of its own (the node agent stops the run of an order that
+  ended). Once the payload and the input opened, their checksums held and, on
+  a session, the config opened, it reads the clock, writes its bytes back as
+  the mark, its first object to the trustedzone, and starts the program (a
+  session's first run, ahead of `session.ready`) only once the store took the
+  mark, putting the same bytes again every second until it does. No signature
+  is carried between the enclaves; an object that does not open is refused
+  (code 20 for the payload, the input and the clock, also for a clock that is
+  absent or not of its form), and without a hand-over the securelock runs
+  nothing and writes nothing. An end before the program writes no mark, so its
+  result and code are the first two objects to the trustedzone. The
+  trustedzone seals the result to the customer. A securelock of your own that
+  runs its program and writes no mark gets no result of code 0 adopted by the
+  trustedzone (pox-smart-contract-litvm `spec/handover.json` `started.without`).
 - **Ready and heartbeat.** The plaintext of `securelock.ready.securelock`
   carries the per-order key the heartbeat is encrypted under; the securelock
   then overwrites `securelock.heartbeat.securelock`

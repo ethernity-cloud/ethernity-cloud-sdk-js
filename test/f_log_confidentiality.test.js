@@ -2,7 +2,8 @@
 // node's container log keeps and the operator reads. The data owner's
 // payload, input and result reach this enclave sealed and leave it sealed
 // for the trustedzone; none of them, nothing of
-// a session's inputs, outputs and summary, and no key is written there. The
+// a session's inputs, outputs and summary, and no key is written there, and
+// of the mark of the program's start only the clock's block number. The
 // template and its modules write only through console (asserted below), so
 // every console method is captured as console formats it (util.format)
 // while the template's securelock runs:
@@ -34,7 +35,7 @@ const path = require('path');
 const util = require('util');
 const crypto = require('crypto');
 const Module = require('module');
-const { SRC, cryptoStub, freshModules, p384KeyPair, settle } = require('./helpers/securelock_app');
+const { SRC, CLOCK_BLOCK, CLOCK_HASH, clockText, cryptoStub, freshModules, p384KeyPair, settle } = require('./helpers/securelock_app');
 
 const TEMPLATE = path.join(SRC, 'securelock.js.tmpl');
 const BUCKET = 'etny-suite-v3';
@@ -128,17 +129,18 @@ function assertNothingOf(lines, secrets, what) {
 }
 
 // An order handed to the template's securelock after its hand-over: the
-// channel of the two directions' keys, the payload and the input staged as
-// the trustedzone's ECH2 forward objects under Kf, the order metadata their
-// checksums, the task binding task.securelock's. stage() puts a session
-// object as the trustedzone stages it; back() opens the securelock's back
-// object under Kb as the trustedzone does.
+// channel of the two directions' keys, the clock, the payload and the input
+// staged as the trustedzone's ECH2 forward objects under Kf, the order
+// metadata their checksums, the task binding task.securelock's. stage()
+// puts a session object as the trustedzone stages it; back() opens the
+// securelock's back object under Kb as the trustedzone does.
 function order({ payload, input = INPUT, store = null } = {}) {
   const L = loadTemplate({ store });
   const swift = new L.mods.esrLocal.MemSwift();
   const sl = p384KeyPair();
   const app = new L.EtnySecureLock(swift);
   app.identity_private_key_pem = sl.privateKeyPem;
+  app.order_id = BigInt(ORDER_ID);
   app.task_binding = { order_id: ORDER_ID, challenge: CHALLENGE };
   const kf = crypto.randomBytes(32);
   const kb = crypto.randomBytes(32);
@@ -156,6 +158,7 @@ function order({ payload, input = INPUT, store = null } = {}) {
     put(name, SUITE2.sealObject({ key: kf, direction: SUITE2.FORWARD, name, counter, plaintext: Buffer.from(text, 'utf8') }));
     counter += 1;
   };
+  stage('task.clock', clockText(ORDER_ID));
   stage('payload.etny', payload);
   stage('input.txt', input);
   // The store puts the object of session object `from` in the place of `to`.
@@ -244,6 +247,10 @@ test('a plain task that succeeds: its payload, input and result are not written;
   assert.equal(envelope.order_id, ORDER_ID);
   assert.equal(o.back('result.txt.securelock'), o.app.task_result);
   assert.ok(lines.includes(resultLine(0, o.app.task_result)), 'the TASK RESULT line');
+  // Of the mark only the block's number is written.
+  assert.equal(o.back('run.started.securelock'), clockText(ORDER_ID));
+  assert.ok(lines.includes(`Program start marked at block ${CLOCK_BLOCK}`));
+  assertNothingOf(lines, [CLOCK_HASH], 'the mark');
 });
 
 test('a result that is not text: the encryption\'s error, which quotes it, is logged by class; a result String() does not convert is logged as not text', async () => {
@@ -340,7 +347,7 @@ test('a session: its input, its output and its summary are not written; the summ
     await ticks(t, 1);
     return executing;
   });
-  assertNothingOf(lines, [...SECRETS, SESSION_INPUT, SESSION_OUTPUT], 'a session');
+  assertNothingOf(lines, [...SECRETS, SESSION_INPUT, SESSION_OUTPUT, CLOCK_HASH], 'a session');
   assert.ok(!lines.join('\n').includes(o.app.task_result), 'the summary is not written');
   assert.equal(value, true);
   const output = JSON.parse(o.back('session.output.0.securelock'));

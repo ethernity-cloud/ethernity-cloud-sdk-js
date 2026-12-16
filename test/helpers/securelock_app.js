@@ -3,20 +3,60 @@
 // with the DER signature in hex, and sha256, on node's own crypto: the
 // securelock's jsrsasign, ec-key and ascii85 are dependencies of the enclave
 // image, not of this package), P-384 key pairs, and a StubApp that holds the
-// securelock's state the executor reads (bucket, binding, caller, probe) and
-// the hand-over's two directions' keys: the executor's objects travel as the
-// securelock's ECH2 objects (suite2_handover.js HandoverChannel, the same
-// push and pull securelock.js uses), and the trustedzone's side stages its
-// forward objects under Kf and opens the back objects under Kb, in
-// esr_local's MemSwift.
+// securelock's state the executor reads (bucket, order, binding, caller,
+// probe) and the hand-over's two directions' keys: the executor's objects
+// travel as the securelock's ECH2 objects (suite2_handover.js
+// HandoverChannel, the same push and pull securelock.js uses), its mark of
+// the program's start is securelock.js's own markStart, and the
+// trustedzone's side stages its forward objects under Kf (the clock first)
+// and opens the back objects under Kb, in esr_local's MemSwift.
 'use strict';
 
 const crypto = require('crypto');
+const fs = require('fs');
 const path = require('path');
+const Module = require('module');
 
 const SRC = path.join(__dirname, '..', '..', 'nodenithy', 'build', 'securelock', 'src');
 const CRYPTO_MODULE = path.join(SRC, 'etny_crypto.js');
 const s2 = require(path.join(SRC, 'suite2_handover.js'));
+
+// The clock's block of the stand-in trustedzone, and its hash: keccak256 of
+// "handover clock", as pox-smart-contract-litvm spec handover.json
+// vectors.labelsRule makes the vectors' clock.
+const CLOCK_BLOCK = 30001185;
+const CLOCK_HASH = require('ethers').ethers.utils.id('handover clock').slice(2);
+
+// The clock's plaintext of order `orderId` (handover.json clock.plaintext).
+const clockText = (orderId, { block = CLOCK_BLOCK, hash = CLOCK_HASH } = {}) => `{"order_id":${orderId},"block":${block},"hash":"${hash}"}`;
+
+let templateClass = null;
+
+// The EtnySecureLock class of securelock.js.tmpl compiled off SGX: its
+// tokens rendered (chain 31337, the others empty), the statement that starts
+// its run left out, its modules required from src/ with cryptoStub in
+// etny_crypto's place and stand-ins of the store client and the
+// self-signing, under a process object of its own. StubApp takes its
+// markStart.
+function securelockTemplate() {
+  if (templateClass !== null) return templateClass;
+  let source = fs.readFileSync(path.join(SRC, 'securelock.js.tmpl'), 'utf8').replace(/\r\n/g, '\n');
+  source = source.split('__ETNY_CHAIN_ID__').join('31337').replace(/__[A-Z][A-Z0-9_]*__/g, '');
+  source = `${source.slice(0, source.lastIndexOf('\n(async () => {\n    let failed = false;'))}\nmodule.exports = { EtnySecureLock };\n`;
+  const standIns = {
+    './etny_crypto': cryptoStub,
+    './swift_stream_service': class SwiftStreamService {},
+    './self_sign': { generateCertFromMrEnclave() { throw new Error('no SGX report off the enclave'); } },
+  };
+  const fromSrc = Module.createRequire(path.join(SRC, 'securelock.js'));
+  const requireOf = (name) => (Object.prototype.hasOwnProperty.call(standIns, name) ? standIns[name] : fromSrc(name));
+  const proc = { env: {}, on() {}, stdout: {}, stderr: {}, exit() {} };
+  const compiled = { exports: {} };
+  new Function('require', 'module', 'exports', '__filename', '__dirname', 'process', source)(
+    requireOf, compiled, compiled.exports, path.join(SRC, 'securelock.js'), SRC, proc);
+  templateClass = compiled.exports.EtnySecureLock;
+  return templateClass;
+}
 
 function pem(value) {
   const v = String(value || '');
@@ -72,6 +112,7 @@ class StubApp {
   constructor({ swift, bucket, orderId, challenge, caller, securelock }) {
     this.swiftStreamService = swift;
     this.etny_bucket = bucket;
+    this.order_id = BigInt(orderId);
     this.task_binding = { order_id: Number(orderId), challenge };
     this.task_caller = caller;
     this.securelock = securelock;
@@ -92,6 +133,16 @@ class StubApp {
     return this.channel.pull(this.swiftStreamService, this.etny_bucket, baseName);
   }
 
+  // The securelock's mark of the program's start: securelock.js's markStart.
+  async markStart() {
+    return securelockTemplate().prototype.markStart.call(this);
+  }
+
+  // The securelock's pause between two tries, as securelock.js waits.
+  wait(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
   // The trustedzone's staging of a forward object <baseName>.securelock
   // under Kf, or under `key` where a test stages it under another.
   async stageFromTrustedzone(data, baseName, { key = this.kf } = {}) {
@@ -99,6 +150,12 @@ class StubApp {
     const bytes = s2.sealObject({ key, direction: s2.FORWARD, name, counter: this.forwardCounter, plaintext: Buffer.from(String(data), 'utf8') });
     this.forwardCounter += 1;
     await this.swiftStreamService.putFileContent(this.etny_bucket, name, '', bytes);
+  }
+
+  // The trustedzone's clock of this order, staged as task.clock.securelock
+  // under Kf; `text` in the place of its plaintext where a test gives one.
+  async stageClock(text = clockText(this.task_binding.order_id)) {
+    await this.stageFromTrustedzone(text, 'task.clock');
   }
 
   // The text of an object the store holds as it stands.
@@ -131,4 +188,4 @@ async function settle(turns = 64) {
   for (let i = 0; i < turns; i += 1) await Promise.resolve();
 }
 
-module.exports = { SRC, cryptoStub, freshModules, p384KeyPair, StubApp, objectNames, settle };
+module.exports = { SRC, CLOCK_BLOCK, CLOCK_HASH, clockText, cryptoStub, freshModules, p384KeyPair, StubApp, objectNames, settle };

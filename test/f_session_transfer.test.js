@@ -15,13 +15,19 @@
 // a fence with a bound is applied; a fence that does not open ends the
 // session; the fence reader takes the plaintexts of pox-smart-contract-litvm
 // spec/session-fence.json at SOURCE_COMMIT (test/helpers/litvmCheckout.js;
-// that test skips where no checkout holds the commit). Every object between the enclaves is an
-// ECH2 object of the hand-over (test/helpers/securelock_app.js). The chain
-// and the bucket are esr_local's stand-ins, the clock node:test's.
+// that test skips where no checkout holds the commit). The session marks
+// the program's start once, before the payload's first run and before
+// session.ready, with the securelock's own markStart; a clock that is not in
+// the store ends it as a payload that fails to load. Every object between
+// the enclaves is an ECH2 object of the hand-over
+// (test/helpers/securelock_app.js). The chain and the bucket are
+// esr_local's stand-ins, the clock node:test's.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('crypto');
-const { freshModules, p384KeyPair, StubApp, settle } = require('./helpers/securelock_app');
+const path = require('path');
+const { SRC, clockText, freshModules, p384KeyPair, StubApp, settle } = require('./helpers/securelock_app');
+const SUITE2 = require(path.join(SRC, 'suite2_handover.js'));
 const { notHeld, specJson } = require('./helpers/litvmCheckout');
 
 const BUCKET = 'ecld-local';
@@ -61,7 +67,10 @@ const COMMITTING_BOOT_PAYLOAD = `
 ecld.onInput = async (data) => 'done ' + data;
 (async () => { await ecld.state.commit('boot', () => ({ ready: true })); })()`;
 
-async function setup(t, { maxMessages = 256, closeAfterSeconds = 3600, inputCutoffSeconds = 3000, reserved = false } = {}) {
+// The session's config staged under Kf, then, unless `clock` is false, the
+// trustedzone's clock, which the securelock's mark echoes before the
+// payload's first run.
+async function setup(t, { maxMessages = 256, closeAfterSeconds = 3600, inputCutoffSeconds = 3000, reserved = false, clock = true } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
   const mods = freshModules();
   const { ecldState, esrLocal } = mods;
@@ -75,6 +84,7 @@ async function setup(t, { maxMessages = 256, closeAfterSeconds = 3600, inputCuto
   const config = { order_id: ORDER_ID, close_after_seconds: closeAfterSeconds, input_cutoff_seconds: inputCutoffSeconds, max_messages: maxMessages };
   if (reserved) config.reserved = true;
   await app.stageFromTrustedzone(JSON.stringify(config), 'session.config');
+  if (clock) await app.stageClock();
   return { ...mods, swift, contract, pending, app };
 }
 
@@ -109,6 +119,42 @@ test('a transfer staged mid-step stops the step: no output, no commit file, no r
   assert.deepEqual(commitFiles(names), []);
   assert.deepEqual(ecldState.ledgerAttestation().commits, []);
   await assertClosed(ecldState);
+  // The securelock's back objects are its mark and session.ready alone.
+  assert.deepEqual(names.filter((n) => n.startsWith('run.') || n.startsWith('session.ready') || n.startsWith('result')), ['run.started.securelock', 'session.ready.securelock']);
+});
+
+test('the session marks its start once, before the payload\'s first run and before session.ready: the clock\'s bytes under Kb at counter 0', async (t) => {
+  const { sessionExec, app } = await setup(t, { maxMessages: 1 });
+  await app.stageFromTrustedzone('fast', 'session.input.0');
+  const puts = [];
+  const put = app.swiftStreamService.putFileContent.bind(app.swiftStreamService);
+  app.swiftStreamService.putFileContent = async (bucket, name, prefix, data) => {
+    puts.push(name);
+    return put(bucket, name, prefix, data);
+  };
+  globalThis.ecldTestEvents = puts;
+  try {
+    const [code] = await sessionExec.runSession(app, `ecldTestEvents.push('program'); ${PAYLOAD}`, '');
+    assert.equal(code, 0);
+  } finally {
+    delete globalThis.ecldTestEvents;
+  }
+  assert.deepEqual(puts.slice(0, 3), ['run.started.securelock', 'program', 'session.ready.securelock']);
+  assert.equal(puts.filter((n) => n === 'run.started.securelock').length, 1);
+  const bytes = await app.swiftStreamService.getFileContentBytes(BUCKET, 'run.started.securelock');
+  const mark = SUITE2.readObject(bytes, { key: app.kb, direction: SUITE2.BACK, name: 'run.started.securelock', last: null });
+  assert.deepEqual([mark.counter, mark.plaintext.toString('utf8')], [0n, clockText(ORDER_ID)]);
+});
+
+test('a session whose clock is not in the store ends as a payload that fails to load: code 20 over INVALID CLOCK SIGNATURE, nothing run, no mark and no session.ready', async (t) => {
+  const { sessionExec, app } = await setup(t, { clock: false });
+  await app.stageFromTrustedzone('fast', 'session.input.0');
+  const [code, message] = await sessionExec.runSession(app, `throw new Error('the program ran')`, '');
+  assert.deepEqual([code, message], [20, 'INVALID CLOCK SIGNATURE']);
+  const names = await app.names();
+  assert.ok(!names.includes('run.started.securelock'));
+  assert.ok(!names.includes('session.ready.securelock'));
+  assert.deepEqual(outputs(names), []);
 });
 
 test('a commit the cut handler issues after the transfer is refused and nothing more is staged', async (t) => {

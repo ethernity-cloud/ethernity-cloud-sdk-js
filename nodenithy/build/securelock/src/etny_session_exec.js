@@ -2,8 +2,10 @@
 /*
  * Interactive session executor for the securelock enclave (JS).
  *
- * Runs when the trustedzone staged 'session.config.securelock'. The payload
- * runs once to create its context; a handler it registered:
+ * Runs when the trustedzone staged 'session.config.securelock'. Once the
+ * securelock marked the program's start (markStart: run.started, ahead of
+ * session.ready), the payload runs once to create its context; a handler it
+ * registered:
  *
  *     ___etny_on_input___ = async (data) => { ...; return "reply"; }
  *
@@ -146,7 +148,16 @@ class SecureLockSession {
         if (this.app.probe) this.app.probe.busyEnd();
     }
 
+    /* The payload's first run, which creates its context, once the start is
+       marked (app.markStart): a clock that is not read ends the session as
+       a payload that fails to load, with the code and the text markStart
+       answers and no session.ready. */
     async initialRun(payloadData, inputData) {
+        const refused = await this.app.markStart();
+        if (refused !== null) {
+            this.reason = 'PAYLOAD_SETUP_FAILED';
+            return refused;
+        }
         this.busy();
         let code;
         let result;
