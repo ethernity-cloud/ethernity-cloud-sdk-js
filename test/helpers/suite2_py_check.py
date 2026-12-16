@@ -72,8 +72,11 @@ out["ownReady"] = {"why": opened_why, "plaintext": opened.decode("utf-8"),
 
 kf = hx(v["ready"]["kf"])
 kb = hx(v["ready"]["kb"])
+# The back objects of one run in their order: the mark (the clock's
+# plaintext) at 0, the result at 1 and its code at 2.
 channel = suite2.HandoverChannel(kf, kb)
-out["back"] = {"result": zx(channel.seal_back("result.txt.securelock", b"Hello, World!")),
+out["back"] = {"started": zx(channel.seal_back("run.started.securelock", v["clock"]["plaintext"].encode("utf-8"))),
+               "result": zx(channel.seal_back("result.txt.securelock", b"Hello, World!")),
                "resultCode": zx(channel.seal_back("result_code.txt.securelock", b"0"))}
 
 
@@ -87,14 +90,16 @@ for name, path in large.items():
     with open(path, "rb") as f:
         by_name[name] = dict(by_name[name], hex=f.read().hex())
 reads = {
+    "clock": (by_name["clock"]["hex"], kf, suite2.FORWARD, "task.clock.securelock", None),
     "payload": (by_name["payload"]["hex"], kf, suite2.FORWARD, "payload.etny.securelock", None),
     "payload-one-full-chunk": (by_name["payload-one-full-chunk"]["hex"], kf, suite2.FORWARD, "payload.etny.securelock", None),
     "payload-last-flag-first": (by_name["payload-last-flag-first"]["hex"], kf, suite2.FORWARD, "payload.etny.securelock", None),
     "input": (by_name["input"]["hex"], kf, suite2.FORWARD, "input.txt.securelock", None),
+    "started": (by_name["started"]["hex"], kb, suite2.BACK, "run.started.securelock", None),
     "result": (by_name["result"]["hex"], kb, suite2.BACK, "result.txt.securelock", None),
     "result-code": (by_name["result-code"]["hex"], kb, suite2.BACK, "result_code.txt.securelock", None),
     "input-under-another-name": (by_name["input-under-another-name"]["hex"], kf, suite2.FORWARD, "payload.etny.securelock", None),
-    "input-counter-not-above": (by_name["input-counter-not-above"]["hex"], kf, suite2.FORWARD, "input.txt.securelock", 1),
+    "input-counter-not-above": (by_name["input-counter-not-above"]["hex"], kf, suite2.FORWARD, "input.txt.securelock", 2),
     "input-chunk-bit": (by_name["input-chunk-bit"]["hex"], kf, suite2.FORWARD, "input.txt.securelock", None),
     "result-as-forward": (by_name["result-as-forward"]["hex"], kb, suite2.FORWARD, "result.txt.securelock", None),
     "input-under-kb": (by_name["input-under-kb"]["hex"], kb, suite2.FORWARD, "input.txt.securelock", None),

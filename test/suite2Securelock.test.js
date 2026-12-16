@@ -99,28 +99,35 @@ test.describe('suite-2 primitives of the nodenithy securelock', { skip }, () => 
     const forward = (name, last = null, key = kf) => ({ key, direction: s2.FORWARD, name, last });
     const back = (name, last = null) => ({ key: kb, direction: s2.BACK, name, last });
     const byName = Object.fromEntries(v.objects.map((o) => [o.name, o]));
+    // The objects of one run: forward the clock at 0, the payload at 1 and
+    // the input at 2; back the mark at 0, the result at 1 and its code at 2.
     const payloadPt = bytesOf('payload', 1048576 + 4096);
-    const payload = s2.sealObject({ key: kf, direction: s2.FORWARD, name: 'payload.etny.securelock', counter: 0, plaintext: payloadPt });
-    const full = s2.sealObject({ key: kf, direction: s2.FORWARD, name: 'payload.etny.securelock', counter: 0, plaintext: bytesOf('one full chunk', 1048576) });
+    const payload = s2.sealObject({ key: kf, direction: s2.FORWARD, name: 'payload.etny.securelock', counter: 1, plaintext: payloadPt });
+    const full = s2.sealObject({ key: kf, direction: s2.FORWARD, name: 'payload.etny.securelock', counter: 1, plaintext: bytesOf('one full chunk', 1048576) });
     // The payload with the last flag on its first chunk, sealed here.
     const head = payload.subarray(0, 19 + 23);
     const flagged = Buffer.concat([head,
-      hpke.seal(kf, Buffer.concat([hpke.uint(0, 8), hpke.uint(0, 4)]), Buffer.concat([head, Buffer.from([1])]), payloadPt.subarray(0, 1048576)),
-      hpke.seal(kf, Buffer.concat([hpke.uint(0, 8), hpke.uint(1, 4)]), Buffer.concat([head, Buffer.from([1])]), payloadPt.subarray(1048576))]);
+      hpke.seal(kf, Buffer.concat([hpke.uint(1, 8), hpke.uint(0, 4)]), Buffer.concat([head, Buffer.from([1])]), payloadPt.subarray(0, 1048576)),
+      hpke.seal(kf, Buffer.concat([hpke.uint(1, 8), hpke.uint(1, 4)]), Buffer.concat([head, Buffer.from([1])]), payloadPt.subarray(1048576))]);
     assert.equal(zeroX(sha256(payload)), byName.payload.sha256);
     assert.equal(zeroX(sha256(full)), byName['payload-one-full-chunk'].sha256);
     assert.equal(zeroX(sha256(flagged)), byName['payload-last-flag-first'].sha256);
+    assert.equal(byName.clock.plaintext.text, v.clock.plaintext);
+    assert.equal(byName.started.plaintext.text, v.clock.plaintext);
     const channel = new s2.HandoverChannel({ kf, kb });
+    assert.equal(zeroX(channel.sealBack('run.started.securelock', Buffer.from(v.clock.plaintext, 'utf8'))), byName.started.hex);
     assert.equal(zeroX(channel.sealBack('result.txt.securelock', Buffer.from('Hello, World!', 'utf8'))), byName.result.hex);
     assert.equal(zeroX(channel.sealBack('result_code.txt.securelock', Buffer.from('0', 'utf8'))), byName['result-code'].hex);
     const reads = {
+      clock: [hex(byName.clock.hex), forward('task.clock.securelock')],
       payload: [payload, forward('payload.etny.securelock')],
       input: [hex(byName.input.hex), forward('input.txt.securelock')],
       'payload-one-full-chunk': [full, forward('payload.etny.securelock')],
+      started: [hex(byName.started.hex), back('run.started.securelock')],
       result: [hex(byName.result.hex), back('result.txt.securelock')],
       'result-code': [hex(byName['result-code'].hex), back('result_code.txt.securelock')],
       'input-under-another-name': [hex(byName['input-under-another-name'].hex), forward('payload.etny.securelock')],
-      'input-counter-not-above': [hex(byName['input-counter-not-above'].hex), forward('input.txt.securelock', 1)],
+      'input-counter-not-above': [hex(byName['input-counter-not-above'].hex), forward('input.txt.securelock', 2)],
       'payload-last-flag-first': [flagged, forward('payload.etny.securelock')],
       'input-chunk-bit': [hex(byName['input-chunk-bit'].hex), forward('input.txt.securelock')],
       'result-as-forward': [hex(byName['result-as-forward'].hex), forward('result.txt.securelock', null, kb)],

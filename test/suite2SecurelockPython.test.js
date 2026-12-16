@@ -64,13 +64,14 @@ test('the Python securelock\'s suite2.py reproduces handover.json and key-set.js
   const byName = Object.fromEntries(v.objects.map((o) => [o.name, o]));
 
   const kf = hex(v.ready.kf);
+  // The payload objects at their counter of the run, 1 (the clock is 0).
   const payloadPt = bytesOf('payload', 1048576 + 4096);
-  const payload = s2.sealObject({ key: kf, direction: s2.FORWARD, name: 'payload.etny.securelock', counter: 0, plaintext: payloadPt });
-  const full = s2.sealObject({ key: kf, direction: s2.FORWARD, name: 'payload.etny.securelock', counter: 0, plaintext: bytesOf('one full chunk', 1048576) });
+  const payload = s2.sealObject({ key: kf, direction: s2.FORWARD, name: 'payload.etny.securelock', counter: 1, plaintext: payloadPt });
+  const full = s2.sealObject({ key: kf, direction: s2.FORWARD, name: 'payload.etny.securelock', counter: 1, plaintext: bytesOf('one full chunk', 1048576) });
   const head = payload.subarray(0, 42);
   const flagged = Buffer.concat([head,
-    hpke.seal(kf, Buffer.concat([hpke.uint(0, 8), hpke.uint(0, 4)]), Buffer.concat([head, Buffer.from([1])]), payloadPt.subarray(0, 1048576)),
-    hpke.seal(kf, Buffer.concat([hpke.uint(0, 8), hpke.uint(1, 4)]), Buffer.concat([head, Buffer.from([1])]), payloadPt.subarray(1048576))]);
+    hpke.seal(kf, Buffer.concat([hpke.uint(1, 8), hpke.uint(0, 4)]), Buffer.concat([head, Buffer.from([1])]), payloadPt.subarray(0, 1048576)),
+    hpke.seal(kf, Buffer.concat([hpke.uint(1, 8), hpke.uint(1, 4)]), Buffer.concat([head, Buffer.from([1])]), payloadPt.subarray(1048576))]);
   const large = { payload, 'payload-one-full-chunk': full, 'payload-last-flag-first': flagged };
   const paths = {};
   for (const [name, bytes] of Object.entries(large)) {
@@ -97,6 +98,7 @@ test('the Python securelock\'s suite2.py reproduces handover.json and key-set.js
   assert.equal(out.readyOfVectorEncapsulation.envelope, v.ready.envelope);
   for (const field of ['key', 'baseNonce', 'kf', 'kb']) assert.equal(out.readyOfVectorEncapsulation[field], v.ready[field], `ready ${field}`);
   assert.deepEqual(out.ownReady, { why: null, plaintext: v.ready.plaintext, sameKeys: true, differsFromVector: true });
+  assert.equal(out.back.started, byName.started.hex);
   assert.equal(out.back.result, byName.result.hex);
   assert.equal(out.back.resultCode, byName['result-code'].hex);
   for (const [name, read] of Object.entries(out.objects)) {
