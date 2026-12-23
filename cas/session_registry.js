@@ -23,6 +23,7 @@ const crypto = require('crypto');
 const axios = require('axios');
 const { ethers } = require('ethers');
 const { isRevert, revertReason } = require('../revert.js');
+const fees = require('../fees.js');
 
 // The forms of a SessionRegistry's `rules`, numbered as its RULES_FORM()
 // numbers them.
@@ -46,6 +47,7 @@ const abiOf = (form) => [
   'function latest(string name) view returns (bytes32)',
   'function record(bytes32 id) view returns (bytes32 sessionHash, address creator, string enclaveName, uint32 version, string bodyCid, string imageCid, uint8 hashAlgo, uint64 registeredAt, bool exists)',
   'function linkImage(bytes32 id, string imageCid)',
+  `function rules(bytes32 id) view returns (${RULES[form]})`,
   'function RULES_FORM() view returns (uint8)',
   'error NotCreator(address creator, address caller)',
   'error DuplicateSession(bytes32 recordId)',
@@ -212,27 +214,17 @@ async function latestRecord(reg, name) {
   return { id, hash: rec.sessionHash.toLowerCase(), creator: rec.creator };
 }
 
-// The legacy gas price a registry write is sent with: the chain's eth_gasPrice
-// plus 10 %, and 1 mwei at the least. The bloxberg testnet reports 1 mwei;
-// Amoy's Bor reports about 30 gwei and refuses a price under its 25 gwei
-// minimum tip; LitVM refuses a price under its base fee.
-const MIN_GAS_PRICE = ethers.utils.parseUnits('1', 'mwei');
-async function gasPrice(provider) {
-  const price = (await provider.getGasPrice()).mul(110).div(100);
-  return price.gt(MIN_GAS_PRICE) ? price : MIN_GAS_PRICE;
-}
-
-// Send `method(...args)` to the registry. It is simulated first, so a call
-// the registry refuses stops with the registry's reason (`refused` names the
-// call), then sent with its gas estimate plus 30% (a registration's cost
-// grows with the length of the name) at the chain's gas price. The wallet
-// signs for the chain its RPC serves (ethers takes no chainId override on a
-// contract call), so an RPC serving another chain than `chainId` is refused
-// before anything is sent.
-async function send(reg, chainId, refused, method, ...args) {
+// Send `method(...args)` to the registry of `row`. It is simulated first, so
+// a call the registry refuses stops with the registry's reason (`refused`
+// names the call), then sent with its gas estimate plus 30% (a
+// registration's cost grows with the length of the name) at the row's fee
+// (fees.js sendFee). The wallet signs for the chain its RPC serves (ethers
+// takes no chainId override on a contract call), so an RPC serving another
+// chain than the row's is refused before anything is sent.
+async function send(reg, row, refused, method, ...args) {
   const { chainId: served } = await reg.provider.getNetwork();
-  if (served !== chainId) {
-    throw new Error(`SessionRegistry: the RPC serves chain ${served}, not ${chainId}`);
+  if (served !== row.chainId) {
+    throw new Error(`SessionRegistry: the RPC serves chain ${served}, not ${row.chainId}`);
   }
   try {
     await reg.callStatic[method](...args);
@@ -240,40 +232,64 @@ async function send(reg, chainId, refused, method, ...args) {
     throw new Error(`SessionRegistry refuses ${refused}: ${revertReason(e, reg.interface)}`);
   }
   const gas = await reg.estimateGas[method](...args);
-  const tx = await reg[method](...args, {
-    gasLimit: gas.mul(13).div(10), gasPrice: await gasPrice(reg.provider),
-  });
+  const tx = await reg[method](...args, { gasLimit: gas.mul(13).div(10), ...(await fees.sendFee(reg.provider, row)) });
   const rcpt = await tx.wait();
   if (rcpt.status !== 1) throw new Error(`SessionRegistry.${method} reverted for ${refused} (tx ${tx.hash})`);
 }
 
 // Pin `body` through `ipfsApiUrl` (with `ipfsToken` as its Authorization
-// header when set) and register it under its own `name:`, its rules in the
-// registry's rules form `rulesForm` (1 or 2). Returns {name, hash, cid,
-// registered}: `registered` is false when the chain already held these exact
-// bytes as the name's latest version, registered by this wallet.
-async function register(rpcUrl, chainId, registryAddress, rulesForm, key, body, ipfsApiUrl, imageCid = '', ipfsToken = '') {
-  const form = formOf(rulesForm);
+// header when set) and register it under its own `name:` in the
+// SessionRegistry of `row`, its rules in the row's rules form (1 or 2).
+// Returns {name, hash, cid, registered}: `registered` is false when the
+// chain already held these exact bytes as the name's latest version,
+// registered by this wallet.
+async function register(row, key, body, ipfsApiUrl, imageCid = '', ipfsToken = '') {
+  const form = formOf(row.rulesForm);
   const { name, rules } = rulesOf(body.toString('utf8'), form);
   if (!name) throw new Error('the session body has no `name:`');
   const hash = sessionHash(body);
-  const reg = contract(rpcUrl, registryAddress, key, form);
+  const reg = contract(row.rpcUrl, row.sessionRegistry, key, form);
   await requireForm(reg, form);
   const cid = await pinBody(ipfsApiUrl, body, ipfsToken);
   const latest = await latestRecord(reg, name);
   if (latest && latest.hash === hash && latest.creator.toLowerCase() === (await reg.signer.getAddress()).toLowerCase()) {
     return { name, hash, cid, registered: false };
   }
-  await send(reg, chainId, name, 'register', hash, name, cid, imageCid, HASH_ALGO_SHA256, rules);
+  await send(reg, row, name, 'register', hash, name, cid, imageCid, HASH_ALGO_SHA256, rules);
   return { name, hash, cid, registered: true };
+}
+
+// Whether the latest version of `name` in the SessionRegistry of `row`
+// holds another body than `body`: registered, this body would become the
+// name's next version, which the members install in the place of the one
+// before. A name with no version, and one whose latest version is this body,
+// are not in use.
+async function bodyInUse(row, name, body) {
+  const latest = await latestRecord(contract(row.rpcUrl, row.sessionRegistry, null), name);
+  return latest !== null && latest.hash !== sessionHash(body);
+}
+
+// The measurements the rules of the latest version of `name` in the
+// SessionRegistry of `row` list for its service `service`, as the registry
+// answers them in the row's rules form (the flat form's one list); null
+// where the name has no version.
+async function admittedMeasurements(row, name, service) {
+  const form = formOf(row.rulesForm);
+  const reg = contract(row.rpcUrl, row.sessionRegistry, null, form);
+  const latest = await latestRecord(reg, name);
+  if (latest === null) return null;
+  const rules = await reg.rules(latest.id);
+  if (form === FLAT_FORM) return [...rules.mrenclaves];
+  const entry = rules.services.find((s) => s.name === service);
+  return entry ? [...entry.mrenclaves] : [];
 }
 
 // Point the name's latest version at the published image CID. A node behind
 // the chain can answer that a name registered minutes earlier has no record,
 // so the name is read again every 15 seconds for `waitMs` before it is called
 // unregistered.
-async function linkImage(rpcUrl, chainId, registryAddress, key, name, imageCid, waitMs = 600000) {
-  const reg = contract(rpcUrl, registryAddress, key);
+async function linkImage(row, key, name, imageCid, waitMs = 600000) {
+  const reg = contract(row.rpcUrl, row.sessionRegistry, key);
   const deadline = Date.now() + waitMs;
   let latest = await latestRecord(reg, name);
   while (!latest) {
@@ -281,7 +297,7 @@ async function linkImage(rpcUrl, chainId, registryAddress, key, name, imageCid, 
     await sleep(15000);
     latest = await latestRecord(reg, name);
   }
-  await send(reg, chainId, `the link of ${name}`, 'linkImage', latest.id, imageCid);
+  await send(reg, row, `the link of ${name}`, 'linkImage', latest.id, imageCid);
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -293,8 +309,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // poll adopts the recorded blob. The enclave cannot retry and the validator
 // it dials is the node's choice, so the wait covers the LAST validator to
 // adopt.
-async function waitVisible(rpcUrl, registryAddress, name, hash, timeoutMs = 180000) {
-  const reg = contract(rpcUrl, registryAddress, null);
+async function waitVisible(row, name, hash, timeoutMs = 180000) {
+  const reg = contract(row.rpcUrl, row.sessionRegistry, null);
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     let got;
@@ -317,4 +333,6 @@ async function waitVisible(rpcUrl, registryAddress, name, hash, timeoutMs = 1800
   await sleep(hold * 1000);
 }
 
-module.exports = { parseNameAndRules, sessionHash, pinBody, register, linkImage, waitVisible, HASH_ALGO_SHA256 };
+module.exports = {
+  parseNameAndRules, sessionHash, pinBody, register, bodyInUse, admittedMeasurements, linkImage, waitVisible, HASH_ALGO_SHA256,
+};

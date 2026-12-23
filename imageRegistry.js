@@ -17,7 +17,9 @@ const path = require('path');
 const { ethers } = require('ethers');
 const networks = require('./networks.js');
 const poxCheck = require('./poxCheck.js');
-const { revertReason } = require('./revert.js');
+const fees = require('./fees.js');
+const { noKeySets } = require('./publishChecks.js');
+const { isRevert, revertReason } = require('./revert.js');
 const { seedingOpen, seedingRefusal } = require('./registrySeeding.js');
 const { EPC_SETTING, epcUnitsOfSetting, recordEpcNeed } = require('./registryEpc.js');
 const registryKeySet = require('./registryKeySet.js');
@@ -63,9 +65,9 @@ class ImageRegistry {
 
   // Send `method(...args)` from the publishing wallet. It is simulated
   // first, so a call the registry refuses stops here with the registry's
-  // reason, then sent with its gas estimate plus 30%: what a registry write
+  // reason, then sent with its gas estimate plus 30% (what a registry write
   // costs depends on the pending list, which other publishers change between
-  // the estimate and the block.
+  // the estimate and the block) at the row's fee (fees.js sendFee).
   async write(method, ...args) {
     try {
       await this.contract.callStatic[method](...args);
@@ -73,10 +75,24 @@ class ImageRegistry {
       throw new Error(`the image registry refuses ${method}: ${revertReason(e, this.contract.interface)}`);
     }
     const gas = await this.contract.estimateGas[method](...args);
-    const tx = await this.contract[method](...args, { gasLimit: gas.mul(13).div(10) });
+    const fee = await fees.sendFee(this.provider, this.row);
+    const tx = await this.contract[method](...args, { gasLimit: gas.mul(13).div(10), ...fee });
     const receipt = await this.provider.waitForTransaction(tx.hash);
     console.log('transaction receipt: ', tx.hash);
     if (receipt.status !== 1) throw new Error(`${method} reverted (${tx.hash})`);
+  }
+
+  // Whether the registry holds suite-2 key sets: imageKeySet("", 2) answers
+  // bytes, empty on ECImageRegistryV4; a registry before it reverts or
+  // answers no data. A read the node does not answer throws.
+  async holdsKeySets() {
+    try {
+      await this.contract.imageKeySet('', 2);
+      return true;
+    } catch (e) {
+      if (isRevert(e)) return false;
+      throw e;
+    }
   }
 
   // The wallet that owns the securelock name `imageName` (the zero address
@@ -206,11 +222,6 @@ async function main(argv, env) {
   // stderr: callers read an action's result from stdout.
   console.error('imageRegistryAddress: ', registryAddress);
   try {
-    if (action === 'checkBalance') {
-      const balance = await imageRegistry.provider.getBalance(imageRegistry.acct.address);
-      console.log(`${ethers.utils.formatEther(balance)} gas`);
-      process.exit(0);
-    }
     // The certificate of the newest certified image of the trustedzone name.
     if (action === 'getTrustedZoneCert') {
       try {
@@ -241,6 +252,22 @@ async function main(argv, env) {
       }
       if (seeding) {
         console.error(`Error: ${seedingRefusal(registryAddress)}`);
+        process.exit(1);
+      }
+      process.exit(0);
+    }
+    // Exits 1 with the refusal where the registry holds no suite-2 key sets,
+    // and where its answer cannot be read.
+    if (action === 'checkKeySets') {
+      let holds;
+      try {
+        holds = await imageRegistry.holdsKeySets();
+      } catch (e) {
+        console.error(`Could not read the image registry ${registryAddress}: ${e.reason || e.message}`);
+        process.exit(1);
+      }
+      if (!holds) {
+        console.error(`Error: ${noKeySets(registryAddress)}`);
         process.exit(1);
       }
       process.exit(0);

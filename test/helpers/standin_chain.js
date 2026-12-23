@@ -313,7 +313,7 @@ class Chain {
     this.state.nonces[from] = (this.state.nonces[from] || 0) + 1;
     this.state.block += 1;
     this.state.sent.push({
-      method: parsed.name, to: tx.to, status, type: tx.type,
+      method: parsed.name, to: tx.to, status, type: tx.type || 0,
       gasPrice: tx.gasPrice ? tx.gasPrice.toString() : null,
       maxFeePerGas: tx.maxFeePerGas ? tx.maxFeePerGas.toString() : null,
       args: parsed.args.map((a) => (this.ethers.BigNumber.isBigNumber(a) ? a.toString() : a)),

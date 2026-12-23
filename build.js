@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 require('dotenv').config();
 const { requireNetwork } = require('./poxCheck.js');
+const { BUILD_RECORD } = require('./publishChecks.js');
 
 // Increment VERSION on every build, mirroring the Python SDK's build.py
 // (config VERSION += 1). VERSION is the immutable per-build registry channel and
@@ -35,6 +36,9 @@ const bumpVersion = () => {
     // network ends the build with the project as it stands.
     await requireNetwork(process.env);
     bumpVersion();
+    // A build that ends part-way leaves no record a publish could take for
+    // its own (publishChecks.js BUILD_RECORD).
+    for (const key of BUILD_RECORD) writeEnv(key, '');
 
     const serviceType = process.env.SERVICE_TYPE;
 

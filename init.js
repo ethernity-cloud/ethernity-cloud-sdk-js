@@ -254,6 +254,48 @@ const configureExecution = async (withEsr) => {
   console.log(`Execution: ${JSON.stringify(exec)}`);
 };
 
+// Copies each file under `templateDir` to the same path under `destDir`
+// where no file stands there; a file that stands is kept as it is. Answers
+// { written, kept }: the paths below `destDir`, with /, in order.
+const copyTemplateFiles = (templateDir, destDir) => {
+  const written = [];
+  const kept = [];
+  const walk = (relative) => {
+    const entries = fs.readdirSync(path.join(templateDir, relative), { withFileTypes: true })
+      .filter((entry) => entry.name !== "__pycache__")
+      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const entry of entries) {
+      const rel = relative ? `${relative}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        walk(rel);
+        continue;
+      }
+      const target = path.join(destDir, rel);
+      if (fs.existsSync(target)) {
+        kept.push(rel);
+        continue;
+      }
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.copyFileSync(path.join(templateDir, rel), target);
+      written.push(rel);
+    }
+  };
+  walk("");
+  return { written, kept };
+};
+
+// VERSION is written where none stands and kept where one does: it names the
+// securelock's session, and a version made again would register another body
+// under a name the running image holds.
+const keepVersion = () => {
+  const stands = fs.existsSync(".env") && /^VERSION=.*$/m.exec(fs.readFileSync(".env", "utf8"));
+  if (stands) {
+    console.log(`VERSION ${stands[0].slice("VERSION=".length)} kept: ecld-build counts on from it`);
+    return;
+  }
+  writeEnv("VERSION", "v1");
+};
+
 const printIntro = () => {
   const intro = `
     ╔───────────────────────────────────────────────────────────────────────────────────────────────────────────────╗
@@ -385,34 +427,15 @@ const main = async () => {
 
   if (useAppTemplate === "yes") {
     console.log("Bringing Frontend/Backend templates...");
-    if (serviceType === "Nodenithy") {
-      console.log("  src/serverless/backend.js (Hello World function)");
-      console.log(
-        "  src/ec_helloworld_example.js (Hello World function call - Frontend)",
-      );
-      // Simulate copying files
-      fs.cpSync("node_modules/@ethernity-cloud/sdk-js/nodenithy/src/", "src/", {
-        recursive: true,
-      });
-      fs.cpSync(
-        "node_modules/@ethernity-cloud/sdk-js/nodenithy/public/",
-        "public/",
-        { recursive: true },
-      );
-    } else if (serviceType === "Pynithy") {
-      console.log("  src/serverless/backend.py (Hello World function)");
-      console.log(
-        "  src/ec_helloworld_example.js (Hello World function call - Frontend)",
-      );
-      // Simulate copying files
-      fs.cpSync("node_modules/@ethernity-cloud/sdk-js/pynithy/src/", "src/", {
-        recursive: true,
-      });
-      fs.cpSync(
-        "node_modules/@ethernity-cloud/sdk-js/pynithy/public/",
-        "public/",
-        { recursive: true },
-      );
+    if (serviceType === "Nodenithy" || serviceType === "Pynithy") {
+      // Each file of the template is written where no file stands; a file
+      // that stands is kept as it is.
+      const road = serviceType.toLowerCase();
+      for (const dir of ["src", "public"]) {
+        const { written, kept } = copyTemplateFiles(path.join(__dirname, road, dir), dir);
+        for (const file of written) console.log(`  ${dir}/${file} written`);
+        for (const file of kept) console.log(`  ${dir}/${file} kept: the file stands, init leaves it as it is`);
+      }
     }
     console.log("Installing required packages...");
     // The app runs on the runner at the range this SDK depends on; the spec is
@@ -456,7 +479,7 @@ const main = async () => {
   const withEsr = await configureEsr(row);
   console.log();
   await configureExecution(withEsr);
-  writeEnv("VERSION", "v1");
+  keepVersion();
   console.log();
   console.log(
     "You can proceed to run ecld-build, once you set up the serverless functions or directly if you want to test with the provided template.",
@@ -466,4 +489,4 @@ const main = async () => {
 
 if (require.main === module) main();
 
-module.exports = { IPFS_OPTIONS, ipfsSettings, writeEnv, writeExecution, promptExecution };
+module.exports = { IPFS_OPTIONS, ipfsSettings, writeEnv, writeExecution, promptExecution, copyTemplateFiles, keepVersion };

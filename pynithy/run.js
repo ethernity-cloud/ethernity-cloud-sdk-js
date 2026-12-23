@@ -390,13 +390,12 @@ const main = async () => {
     // enclave derives.
     const registerSessionOnChain = async () => {
         const registered = await sessionRegistry.register(
-            row.rpcUrl, row.chainId, row.sessionRegistry, row.rulesForm,
-            process.env.PRIVATE_KEY, fs.readFileSync('etny-securelock-test.yaml'),
+            row, process.env.PRIVATE_KEY, fs.readFileSync('etny-securelock-test.yaml'),
             ipfsApi, '', ipfsToken);
         if (localKubo) await localKubo.provide(registered.cid);
         if (registered.registered) {
             console.log(`\t✔  Session ${registered.name} registered on-chain (body ${registered.cid})`);
-            await sessionRegistry.waitVisible(row.rpcUrl, row.sessionRegistry, registered.name, registered.hash);
+            await sessionRegistry.waitVisible(row, registered.name, registered.hash);
         } else {
             console.log(`\t✔  Session ${registered.name} already registered on-chain with this body (${registered.hash})`);
         }
@@ -651,9 +650,7 @@ const main = async () => {
     // The on-chain session points at the image it admits, so a validator can
     // pin the image beside the body it serves.
     if (casTestnet) {
-        await sessionRegistry.linkImage(
-            row.rpcUrl, row.chainId, row.sessionRegistry,
-            process.env.PRIVATE_KEY, ENCLAVE_NAME_SECURELOCK, process.env.IPFS_HASH);
+        await sessionRegistry.linkImage(row, process.env.PRIVATE_KEY, ENCLAVE_NAME_SECURELOCK, process.env.IPFS_HASH);
         console.log(`\t✔  Session ${ENCLAVE_NAME_SECURELOCK} linked to image ${process.env.IPFS_HASH}`);
     }
     console.log("Script completed successfully. You can start testing the application now. (eg. npm run start)");

@@ -143,11 +143,18 @@ test.before(async () => {
 });
 test.after(() => new Promise((resolve) => server.close(resolve)));
 
+// The row of the stand-in: chain 31337, its SessionRegistry in rules form
+// `rulesForm`, legacy sends at 1 gwei.
+const rowOf = (rulesForm) => ({
+  rpcUrl: url, chainId: 31337, sessionRegistry: REGISTRY, rulesForm,
+  fees: { eip1559: false, gasPriceGwei: '1', maxFeePerGasGwei: '1', maxPriorityFeePerGasGwei: '0' },
+});
+
 // register of `body` in rules form `rulesForm` against a registry in form
 // `registryForm`, the stand-in's record reset first.
 function register(body, rulesForm, registryForm) {
   Object.assign(state, { form: registryForm, sent: [], adds: 0 });
-  return sessionRegistry.register(url, 31337, REGISTRY, rulesForm, KEY, body, url);
+  return sessionRegistry.register(rowOf(rulesForm), KEY, body, url);
 }
 
 test('register posts each service of the body with its own measurements to a registry of the per-service form under form 2', async () => {
@@ -201,9 +208,11 @@ test('the rules form of every SessionRegistry the table lists is 2, and a row wi
   assert.ok(networks.ROWS.some((row) => row.sessionRegistry));
 });
 
-test('both runners pass the row\'s SessionRegistry and rules form to register', () => {
+test('both runners pass the row to register, waitVisible and linkImage', () => {
   for (const runner of ['nodenithy', 'pynithy']) {
     const src = fs.readFileSync(path.join(__dirname, '..', runner, 'run.js'), 'utf8');
-    assert.ok(src.includes('row.rpcUrl, row.chainId, row.sessionRegistry, row.rulesForm,\n            process.env.PRIVATE_KEY'), runner);
+    assert.ok(src.includes('sessionRegistry.register(\n            row, process.env.PRIVATE_KEY'), runner);
+    assert.ok(src.includes('sessionRegistry.waitVisible(row, registered.name, registered.hash)'), runner);
+    assert.ok(src.includes('sessionRegistry.linkImage(row, process.env.PRIVATE_KEY, ENCLAVE_NAME_SECURELOCK, process.env.IPFS_HASH)'), runner);
   }
 });

@@ -127,6 +127,11 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   npm run ecld-init
   ```
   at this step, all the initial configurations will be set up and the project will be ready to be built, published and run.
+  Run again in a project, it keeps what stands: each file of the Hello World
+  template (`src/`, `public/`) is written only where no file stands, and
+  each is listed as `written` or `kept`; `VERSION` is written where none
+  stands and kept where one does (`VERSION <n> kept: ecld-build counts on
+  from it`), since it names the securelock's session.
   Its last step is the order's execution object (see "The order's execution
   object" below): a yes/no question, "no" writing the defaults, "yes" asking
   each key; every key is written to `.env` as `EXEC_*`, and every other `.env`
@@ -146,10 +151,21 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   anything, when the directory holds a file named `.env` or `.env.<anything>`
   at any depth, and names each such file; a secret belongs in the task's
   payload or input, which are encrypted for the enclave.
+  The build first checks the network against its PoX (see "Blockchain
+  compatibility") and takes everything of the network from its row: the
+  trustedzone it bundles, written into `.env` as `TRUSTED_ZONE_IMAGE` at
+  every build, and with saved state on the row's state registry alone.
   The build also records in `.env` the securelock it pushed:
   `SECURELOCK_IMAGE_DIGEST`, the digest of the pushed image manifest, and
-  `MRENCLAVE_SECURELOCK_SIGNED`, the enclave measurement it was signed with.
-  `ecld-publish` checks the `registry/` tree against both.
+  `MRENCLAVE_SECURELOCK_SIGNED`, the enclave measurement it was signed with;
+  the trustedzone it bundled: `TRUSTEDZONE_IMAGE_REF` (the tag it was pulled
+  by), `TRUSTEDZONE_IMAGE_DIGEST` and `MRENCLAVE_TRUSTEDZONE_SIGNED`; and,
+  last, its target: `BUILD_NETWORK`, `BUILD_TEMPLATE` (the `SERVICE_TYPE`) and
+  `BUILD_STATE_REGISTRY`. `ecld-build` clears the six records of the
+  trustedzone and the target at its start, so a build that stopped records
+  no target. `ecld-publish` checks the `registry/` tree against the
+  records, and refuses a build of another network or template than the
+  project is set to.
 
 - **Publish**: To publish the project, run:
   ```sh

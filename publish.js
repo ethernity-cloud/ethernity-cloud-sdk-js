@@ -6,8 +6,12 @@ const path = require('path');
 // variables of .env to process.env.
 const startEnv = { ...process.env };
 require('dotenv').config();
+const { ethers } = require('ethers');
 const casConfig = require('./cas/config.js');
+const fees = require('./fees.js');
 const { requireNetwork } = require('./poxCheck.js');
+
+const NAME_OWNER_ABI = ['function imageNameOwner(string imageName) view returns (address)'];
 const { resolvePrivateKey, promptHidden, readEnvFile, KeyError } = require('./privateKey.js');
 
 // Function to write to .env file
@@ -50,7 +54,7 @@ async function prompt(question) {
 (async () => {
     // The network is checked before anything else (poxCheck.js): a refused
     // network ends the publish before a key is asked for or read.
-    await requireNetwork(process.env);
+    const row = await requireNetwork(process.env);
     const { PROJECT_NAME, BLOCKCHAIN_NETWORK, DEVELOPER_FEE, SERVICE_TYPE } = process.env;
     const scriptPath = path.resolve(__dirname, 'nodenithy/run/image_registry.js');
     process.env.NODE_NO_WARNINGS = 1
@@ -88,40 +92,55 @@ async function prompt(question) {
         }
         return key;
     };
+    privateKey = await validated(privateKey);
+    const wallet = new ethers.Wallet(privateKey.startsWith('0x') ? privateKey : `0x${privateKey}`);
+    const provider = new ethers.providers.JsonRpcProvider({ url: row.rpcUrl, timeout: 30000 });
     if (!PROJECT_NAME || !BLOCKCHAIN_NETWORK || !DEVELOPER_FEE) {
-        privateKey = await validated(privateKey);
-        console.log()
-        console.log('Checking blockchain for required funds...');
-
-        result = registry('"" "" "" "checkBalance"', privateKey);
-
-        console.log(`Available funds: ${result}`);
-        console.log()
-        const imageName = casConfig.nameOnNetwork(PROJECT_NAME, BLOCKCHAIN_NETWORK);
-        console.log(`Checking if project name ${imageName} is available on ${BLOCKCHAIN_NETWORK} network and ownership...`);
-        // Exits 1, with the owner, when another wallet owns the name.
-        try {
-            result = registry(`${BLOCKCHAIN_NETWORK} ${imageName} ${process.env.VERSION}`, privateKey);
-        } catch (e) {
-            console.log((e.stdout || '').toString().trim());
-            process.exit(1);
-        }
-        console.log(result);
-        console.log()
-
         // The publisher's fee, in percent of each task's base price: PoX adds it
         // to what the dApp user pays and pays it to the image's reward address.
         const taskPercentage = await prompt('Your fee as the publisher of this image, in % of each task\'s base price, 0 to 15 (default 0): ') || '0';
         writeEnv('DEVELOPER_FEE', taskPercentage);
     } else {
         console.log('Using PROJECT_NAME, BLOCKCHAIN_NETWORK, DEVELOPER_FEE from .env');
-        console.log('Checking blockchain for required funds...');
-        result = registry('"" "" "" "checkBalance"', privateKey);
-
-        console.log(`Available funds: ${result}`);
-        console.log()
-        privateKey = await validated(privateKey);
     }
+
+    // The balance covers the publish's gas (fees.PUBLISH_GAS) at the fee
+    // ceiling, before anything is sent; on an EIP-1559 row the fee per gas
+    // of the latest block is held to the ceiling first (fees.js).
+    console.log('Checking blockchain for required funds...');
+    let balance;
+    try {
+        if (row.fees.eip1559) await fees.sendFee(provider, row);
+        balance = await provider.getBalance(wallet.address);
+    } catch (e) {
+        console.error(`Error: ${e instanceof fees.FeeCeilingError ? e.message : `the balance of ${wallet.address} could not be read: ${e.reason || e.message}`}`);
+        process.exit(1);
+    }
+    const poor = fees.balanceRefusal(row, wallet.address, balance);
+    if (poor !== null) {
+        console.error(`Error: ${poor}`);
+        process.exit(1);
+    }
+
+    // The name's owner, read at every publish: another wallet's name ends
+    // the publish, as one whose owner cannot be read does.
+    const imageName = casConfig.nameOnNetwork(PROJECT_NAME, BLOCKCHAIN_NETWORK);
+    console.log(`Checking if project name ${imageName} is available on ${BLOCKCHAIN_NETWORK} network and ownership...`);
+    let nameOwner;
+    try {
+        nameOwner = await new ethers.Contract(row.imageRegistry, NAME_OWNER_ABI, provider).imageNameOwner(imageName);
+    } catch (e) {
+        console.error(`Error: the owner of ${imageName} could not be read: ${e.reason || e.message}`);
+        process.exit(1);
+    }
+    if (nameOwner !== ethers.constants.AddressZero && nameOwner.toLowerCase() !== wallet.address.toLowerCase()) {
+        console.log(`!!! Image: '${imageName}' is owned by '${nameOwner}'.\nYou are not the account holder of the image.\nPlease change the project name and try again.\n`);
+        process.exit(1);
+    }
+    console.log(nameOwner === ethers.constants.AddressZero
+        ? `Image: '${imageName}' is available on the ${BLOCKCHAIN_NETWORK} blockchain.`
+        : `Image: '${imageName}' is owned by this wallet.`);
+    console.log();
 
     // run.js, and the image_registry.js it runs, read the key from PRIVATE_KEY
     // in their environment: dotenv sets no variable the environment holds.

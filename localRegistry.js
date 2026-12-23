@@ -23,8 +23,10 @@ const REGISTRY_IMAGE = 'registry:2';
 const READY_MS = 30000;
 // The repositories ecld-build pushes, as the tree and the composes name them.
 const REPOSITORIES = ['etny-las', 'etny-securelock', 'etny-trustedzone'];
-// The securelock as a build pushes it to the machine's registry.
+// The securelock and the trustedzone as a build pushes them to the machine's
+// registry.
 const SECURELOCK_IMAGE = 'localhost:5000/etny-securelock';
+const TRUSTEDZONE_IMAGE = 'localhost:5000/etny-trustedzone';
 // `docker inspect <image> --format`: one RepoDigest (`<repository>@sha256:...`) per line.
 const REPO_DIGESTS_FORMAT = '{{range .RepoDigests}}{{println .}}{{end}}';
 
@@ -47,24 +49,32 @@ function mrenclaveIn(text) {
     return match ? match[0] : '';
 }
 
-// The securelock a build pushed, for .env: the digest of the pushed manifest
-// (docker's RepoDigest of the local registry's tag) and the MRENCLAVE the
-// Dockerfile wrote from the signature into the image's /signed_mrenclave.txt.
-// `run(command)` runs a shell command and returns its stdout. Throws, with the
-// message the build prints, when either cannot be read.
-function pushedSecurelock(run) {
-    const digests = run(`docker inspect ${SECURELOCK_IMAGE} --format "${REPO_DIGESTS_FORMAT}"`) || '';
-    const digest = repoDigestIn(digests, SECURELOCK_IMAGE);
+// The image `built` a build pushed as `pushed` (`localhost:5000/<repository>`),
+// for .env: the digest of the pushed manifest (docker's RepoDigest of the
+// local registry's tag) and the MRENCLAVE the image's /signed_mrenclave.txt
+// holds, the one it is signed with. `run(command)` runs a shell command and
+// returns its stdout. Throws, with the message the build prints, when either
+// cannot be read.
+function pushedImage(run, pushed, built, what) {
+    const digests = run(`docker inspect ${pushed} --format "${REPO_DIGESTS_FORMAT}"`) || '';
+    const digest = repoDigestIn(digests, pushed);
     if (!/^sha256:[0-9a-f]{64}$/.test(digest)) {
-        throw new Error(`docker records no digest of ${SECURELOCK_IMAGE} after the push (got '${digests.trim()}').`);
+        throw new Error(`docker records no digest of ${pushed} after the push (got '${digests.trim()}').`);
     }
-    const signed = run('docker run --rm --entrypoint cat etny-securelock:latest /signed_mrenclave.txt') || '';
+    const signed = run(`docker run --rm --entrypoint cat ${built} /signed_mrenclave.txt`) || '';
     const mrenclave = mrenclaveIn(signed);
     if (!mrenclave) {
-        throw new Error(`the securelock image holds no signed MRENCLAVE in /signed_mrenclave.txt (got '${signed.trim()}').`);
+        throw new Error(`the ${what} image holds no signed MRENCLAVE in /signed_mrenclave.txt (got '${signed.trim()}').`);
     }
     return { digest, signed: mrenclave };
 }
+
+// The securelock a build pushed (pushedImage).
+const pushedSecurelock = (run) => pushedImage(run, SECURELOCK_IMAGE, 'etny-securelock:latest', 'securelock');
+
+// The trustedzone a build pulled by `reference` and pushed into its tree
+// (pushedImage).
+const pushedTrustedzone = (run, reference) => pushedImage(run, TRUSTEDZONE_IMAGE, reference, 'trustedzone');
 
 // The securelock ecld-build recorded in `env` (.env): the digest of the
 // manifest it pushed and the MRENCLAVE it signed. Throws, with the message
@@ -192,6 +202,6 @@ class LocalRegistry {
 }
 
 module.exports = {
-    LocalRegistry, REPOSITORIES, SECURELOCK_IMAGE, REPO_DIGESTS_FORMAT,
-    repoDigestIn, mrenclaveIn, pushedSecurelock, recordedSecurelockBuild, servedDigest, composeAgainst, buildGateRefusal,
+    LocalRegistry, REPOSITORIES, SECURELOCK_IMAGE, TRUSTEDZONE_IMAGE, REPO_DIGESTS_FORMAT,
+    repoDigestIn, mrenclaveIn, pushedSecurelock, pushedTrustedzone, recordedSecurelockBuild, servedDigest, composeAgainst, buildGateRefusal,
 };

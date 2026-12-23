@@ -6,6 +6,7 @@ const casConfig = require('../cas/config.js');
 const casResolver = require('../cas/resolver.js');
 const sessionRegistry = require('../cas/session_registry.js');
 const networks = require('../networks.js');
+const publishChecks = require('../publishChecks.js');
 const { LocalKubo, ownEndpoint, exitOnInterrupt } = require('../localKubo.js');
 const { LocalRegistry, recordedSecurelockBuild, servedDigest, composeAgainst, buildGateRefusal } = require('../localRegistry.js');
 const { EPC_SETTING, epcUnitsOfSetting } = require('../registryEpc.js');
@@ -151,10 +152,21 @@ const main = async () => {
     // build by an SDK older than these records ends the publish here, before
     // anything is started.
     let recordedBuild;
+    let recordedTrustedzone;
     try {
         recordedBuild = recordedSecurelockBuild(process.env);
+        recordedTrustedzone = publishChecks.recordedTrustedzoneBuild(process.env);
     } catch (e) {
         console.error(`Error: ${e.message}`);
+        process.exit(1);
+    }
+    // The build's target (publishChecks.js): a build that records none, one
+    // made for another network or template than the project is set to, and
+    // with saved state on one that bakes another state registry than the
+    // row's end the publish here, before anything is started.
+    const targetRefusal = publishChecks.targetRefusal(process.env, row);
+    if (targetRefusal) {
+        targetRefusal.forEach((line) => console.error(line));
         process.exit(1);
     }
     // A registry seeding its securelock name owners (ECImageRegistryV4 while
@@ -406,6 +418,21 @@ const main = async () => {
     };
     if (cas) {
         processYamlTemplate('etny-securelock-test.yaml.tpl', 'etny-securelock-test.yaml', replacementsSecurelock);
+        // A session name whose latest version holds another body than this
+        // publish's is another build's: registered again, this body would
+        // become the name's next version, which the members install in the
+        // place of the running image's.
+        let inUse;
+        try {
+            inUse = await sessionRegistry.bodyInUse(row, ENCLAVE_NAME_SECURELOCK, fs.readFileSync('etny-securelock-test.yaml'));
+        } catch (e) {
+            console.error(`Error: could not read the session's latest version: ${e.reason || e.message}`);
+            process.exit(1);
+        }
+        if (inUse) {
+            console.error(`Error: ${publishChecks.sessionInUse(ENCLAVE_NAME_SECURELOCK)}`);
+            process.exit(1);
+        }
     }
 
     // On a CAS-attested row the session is registered ON-CHAIN in the
@@ -418,13 +445,12 @@ const main = async () => {
     // enclave derives.
     const registerSessionOnChain = async () => {
         const registered = await sessionRegistry.register(
-            row.rpcUrl, row.chainId, row.sessionRegistry, row.rulesForm,
-            process.env.PRIVATE_KEY, fs.readFileSync('etny-securelock-test.yaml'),
+            row, process.env.PRIVATE_KEY, fs.readFileSync('etny-securelock-test.yaml'),
             ipfsApi, '', ipfsToken);
         if (localKubo) await localKubo.provide(registered.cid);
         if (registered.registered) {
             console.log(`\t✔  Session ${registered.name} registered on-chain (body ${registered.cid})`);
-            await sessionRegistry.waitVisible(row.rpcUrl, row.sessionRegistry, registered.name, registered.hash);
+            await sessionRegistry.waitVisible(row, registered.name, registered.hash);
         } else {
             console.log(`\t✔  Session ${registered.name} already registered on-chain with this body (${registered.hash})`);
         }
@@ -510,6 +536,50 @@ const main = async () => {
 
         console.log();
     });
+
+    // ----- The bundled trustedzone is this build's and is admitted -----
+    // Measured as the securelock is, under the local compose (the heap of
+    // the image), it is the image ecld-build pushed into the tree, the
+    // measurement it is signed with, and one its network admits: listed by
+    // the rules of its session for the service application, on a twin
+    // recorded by the newest certificate of its name (publishChecks.js).
+    const servedTrustedzone = servedDigest(localRegistry.image('etny-trustedzone'), dockerOutput);
+    const measuredTrustedzone = extractSconeHash('etny-trustedzone');
+    const tzRefusal = publishChecks.trustedzoneBuildRefusal(recordedTrustedzone, servedTrustedzone,
+        measuredTrustedzone, extractSignedMrenclave('etny-trustedzone'));
+    if (tzRefusal) {
+        tzRefusal.forEach((line) => console.error(line));
+        process.exit(1);
+    }
+    let admission;
+    try {
+        admission = publishChecks.admissionRefusal({
+            row,
+            name: templateName,
+            measured: measuredTrustedzone,
+            session: trustedZoneSession,
+            admitted: unsafe ? null : await sessionRegistry.admittedMeasurements(row, trustedZoneSession, 'application'),
+            certificate: unsafe ? execSync(`node ./image_registry.js "${process.env.BLOCKCHAIN_NETWORK}" ${templateName} "v3" "getTrustedZoneCert"`).toString().trim() : '',
+        });
+    } catch (e) {
+        console.error(`Error: could not read what the network admits of the trustedzone: ${e.reason || e.message}`);
+        process.exit(1);
+    }
+    if (admission) {
+        console.error(`Error: ${admission}.`);
+        console.error('       Refusing to publish; run ecld-build again.');
+        process.exit(1);
+    }
+    console.log(`\t✔  The bundled trustedzone is this build's and is admitted (${measuredTrustedzone})`);
+
+    // A registry that holds no suite-2 key sets (imageKeySet("", 2) reverts
+    // or answers no data) ends the publish before the CIDs are hashed:
+    // image_registry.js checkKeySets prints why.
+    try {
+        execSync(`node ${runDir}/image_registry.js "${process.env.BLOCKCHAIN_NETWORK}" "${securelock}" "v3" "checkKeySets"`, { stdio: 'inherit', env: { ...process.env, PROJECT_NAME: securelock } });
+    } catch (e) {
+        process.exit(1);
+    }
 
     // The image and its compose go out before the certificate is extracted,
     // whichever way it is: the extraction service fetches them by these CIDs.
@@ -701,9 +771,7 @@ const main = async () => {
     // The on-chain session points at the image it admits, so a validator can
     // pin the image beside the body it serves.
     if (casTestnet) {
-        await sessionRegistry.linkImage(
-            row.rpcUrl, row.chainId, row.sessionRegistry,
-            process.env.PRIVATE_KEY, ENCLAVE_NAME_SECURELOCK, process.env.IPFS_HASH);
+        await sessionRegistry.linkImage(row, process.env.PRIVATE_KEY, ENCLAVE_NAME_SECURELOCK, process.env.IPFS_HASH);
         console.log(`\t✔  Session ${ENCLAVE_NAME_SECURELOCK} linked to image ${process.env.IPFS_HASH}`);
     }
     console.log("Script completed successfully. You can start testing the application now. (eg. npm run start)");

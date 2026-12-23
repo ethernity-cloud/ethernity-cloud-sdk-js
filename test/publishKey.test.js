@@ -122,7 +122,6 @@ test('publish.js: PRIVATE_KEY of the environment reaches the runner and .env is 
   assert.equal(r.envFile, PROJECT);
   assert.ok(!r.stdout.includes(PLAINTEXT_NOTICE));
   assert.match(r.stdout, /Using PROJECT_NAME, BLOCKCHAIN_NETWORK, DEVELOPER_FEE from \.env/);
-  assert.match(r.stderr, new RegExp(`^execSync checkBalance PRIVATE_KEY ${KEY_DIGEST}$`, 'm'));
   assert.match(r.stderr, new RegExp(`^execSync validateAddress PRIVATE_KEY ${KEY_DIGEST}$`, 'm'));
   assert.match(r.stdout, new RegExp(`^spawn node \\./node_modules/@ethernity-cloud/sdk-js/nodenithy/run\\.js PRIVATE_KEY ${KEY_DIGEST}$`, 'm'));
 });

@@ -47,6 +47,8 @@
     "poxCheck.js",
     "buildTarget.js",
     "imageRegistry.js",
+    "fees.js",
+    "publishChecks.js",
     "payloadLint.mjs",
     "!**/__pycache__/**",
     "!**/*.pyc"

@@ -35,6 +35,7 @@ const securelockDockerfile = require('./securelockDockerfile.js');
 const localRegistry = require('../localRegistry.js');
 const serverlessEnvFiles = require('../serverlessEnvFiles.js');
 const { buildTarget, dockerfileValues } = require('../buildTarget.js');
+const { targetRecord } = require('../publishChecks.js');
 
 // src/serverless goes whole into the securelock's image, which is published:
 // a .env file in it ends the build before anything is removed, copied or built.
@@ -261,6 +262,21 @@ writeEnv('ENCLAVE_NAME_TRUSTEDZONE', ENCLAVE_NAME_TRUSTEDZONE);
 runCommand(`docker tag ${trustedZoneImage} localhost:5000/etny-trustedzone`);
 runCommand('docker push localhost:5000/etny-trustedzone');
 
+// The trustedzone this build bundles, recorded for ecld-publish
+// (publishChecks.js): the tag it was pulled by, the digest of the manifest
+// pushed into the tree and the measurement it is signed with.
+let bundled;
+try {
+  bundled = localRegistry.pushedTrustedzone((command) => shell.exec(command, { silent: true }).stdout, trustedZoneImage);
+} catch (e) {
+  console.error(`ERROR: ${e.message}`);
+  process.exit(1);
+}
+writeEnv('TRUSTEDZONE_IMAGE_REF', trustedZoneImage);
+writeEnv('TRUSTEDZONE_IMAGE_DIGEST', bundled.digest);
+writeEnv('MRENCLAVE_TRUSTEDZONE_SIGNED', bundled.signed);
+console.log(`\t✔  Trustedzone image ${bundled.digest}, signed MRENCLAVE ${bundled.signed}`);
+
 
 // Every network but an -unsafe one runs a LAS beside the enclaves: the SCONE
 // 6.0.7 LAS the trustedzones are built and attested with (etny-nodenithy
@@ -280,3 +296,7 @@ runCommand('docker cp registry:/var/lib/registry registry');
 
 console.log('Cleaning up');
 fs.rmSync(destDir, { recursive: true, force: true });
+
+// The build's target, written last: a build that stopped before records
+// none, and ecld-publish refuses it (publishChecks.js targetRefusal).
+for (const [key, value] of Object.entries(targetRecord(target, 'Nodenithy'))) writeEnv(key, value);
