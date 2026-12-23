@@ -492,7 +492,14 @@ securelock writes carries the `.securelock` suffix).
   and the working directory of the compose or of a CAS session reach neither
   node nor the securelock. With `--disable-sigusr1` node installs no SIGUSR1
   handler, so a signal of the host starts no inspector; `--openssl-config`
-  names an empty file of the image. A start that did not come through the
+  names an empty file of the image. The enclave's root holds no certificate
+  store of the system, so the securelock dials the chain's RPC, an https URL,
+  with node's https, which verifies the server against the root certificates
+  compiled into node (`initWeb3`): the fixed start passes no
+  `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` or `SSL_CERT_DIR`, its vector holds no
+  `--use-openssl-ca` or `--use-system-ca`, and `test/securelockStart.test.js`
+  fails on a source of the entry that names a store or turns the server check
+  off. A start that did not come through the
   launcher ends with status 78. `securelock.js`'s first statements end the
   process with status 78 unless `process.execPath` is `/usr/local/bin/node`
   and `require('module').globalPaths` is `/usr/local/lib/node` alone, and

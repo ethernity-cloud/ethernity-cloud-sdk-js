@@ -535,7 +535,15 @@ class EtnySecureLock {
     }
 
     initWeb3() {
-        // Create an ethers.js provider connected to the Bloxberg network
+        // The provider dials web3_provider, the chain's RPC URL baked at build
+        // (an https URL), with node's https, which verifies the server against
+        // the root certificates compiled into node. The enclave's root holds no
+        // certificate store of the system (its /etc admits hosts and
+        // resolv.conf alone, and --openssl-config names an empty file), and no
+        // code of the entry points node at one: no NODE_EXTRA_CA_CERTS,
+        // SSL_CERT_FILE or SSL_CERT_DIR is passed by the fixed start, no
+        // --use-openssl-ca or --use-system-ca is in its vector, and the
+        // provider is given the URL alone, no ca read from a file.
         this.w3 = new ethers.providers.JsonRpcProvider(this.web3_provider);
         // Create an instance of the contract using the ABI and address
         this.etny = new ethers.Contract(this.smart_contract_address, contract_abi, this.w3);

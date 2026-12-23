@@ -13,6 +13,7 @@ const fs = require('fs');
 const path = require('path');
 const Module = require('module');
 const { SRC, cryptoStub, freshModules } = require('./helpers/securelock_app');
+const { securelockNodeFlags } = require('../nodenithy/nodeFlags.js');
 
 const TEMPLATE = path.join(SRC, 'securelock.js.tmpl');
 const HEADER = path.join(SRC, '..', 'fixed-start', 'securelock.h');
@@ -42,14 +43,15 @@ class ProcessExit extends Error {
   }
 }
 
-// The template compiled off SGX, without the statement that starts the run,
-// for a process whose execPath and whose require('module').globalPaths are
-// `fixedStart`'s; what it wrote to file descriptor 2 with fs.writeSync is
-// returned with its EtnySecureLock.
-function loadTemplate(fixedStart) {
+// The template compiled off SGX, its tokens rendered to `rendered`, without
+// the statement that starts the run, for a process whose execPath and whose
+// require('module').globalPaths are `fixedStart`'s, with `more` among the
+// modules its require answers; what it wrote to file descriptor 2 with
+// fs.writeSync is returned with its EtnySecureLock.
+function loadTemplate(fixedStart, { rendered = RENDERED, more = {} } = {}) {
   freshModules();
   let source = read(TEMPLATE);
-  for (const [token, value] of Object.entries(RENDERED)) source = source.split(token).join(value);
+  for (const [token, value] of Object.entries(rendered)) source = source.split(token).join(value);
   assert.ok(!/__[A-Z][A-Z0-9_]*__/.test(source), 'every token of the template is rendered');
   const start = source.lastIndexOf(START);
   assert.notEqual(start, -1, 'the template ends with the statement that starts the run');
@@ -62,6 +64,7 @@ function loadTemplate(fixedStart) {
     './self_sign': { generateCertFromMrEnclave() { throw new Error('no SGX report off the enclave'); } },
     module: Object.freeze({ globalPaths: fixedStart.globalPaths }),
     fs: { ...fs, writeSync: (fd, text) => { assert.equal(fd, 2); stderr.push(text); } },
+    ...more,
   };
   const fromSrc = Module.createRequire(path.join(SRC, 'securelock.js'));
   const requireOf = (name) => (Object.prototype.hasOwnProperty.call(standIns, name) ? standIns[name] : fromSrc(name));
@@ -139,4 +142,90 @@ test('the addon loader names the addon beside it and by its absolute path, never
 
 test('the ML-KEM addon loader names its addon beside it and by its absolute path, never by a path relative to the working directory', () => {
   assert.deepEqual(candidatesOf('mlkem.js'), ['path.join(__dirname, \'mlkem.node\')', '\'/etny-securelock/mlkem.node\'']);
+});
+
+// The names by which node is pointed at a certificate store other than the
+// roots compiled into it, or told not to verify a server: the variables node
+// and OpenSSL read, node's flags, the call that replaces the default roots
+// and the request options that carry roots or turn the check off.
+const STORE_VARIABLES = ['NODE_EXTRA_CA_CERTS', 'NODE_USE_SYSTEM_CA', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_OPTIONS', 'OPENSSL_CONF'];
+const STORE_FLAGS = ['--use-openssl-ca', '--use-system-ca'];
+const STORE_CODE = /NODE_EXTRA_CA_CERTS|NODE_USE_SYSTEM_CA|SSL_CERT_FILE|SSL_CERT_DIR|use-openssl-ca|use-system-ca|setDefaultCACertificates|\bca\s*:|rejectUnauthorized|checkServerIdentity/;
+const SECURELOCK = path.join(SRC, '..');
+const SESSION_TEMPLATE = path.join(SECURELOCK, '..', '..', 'run', 'etny-securelock-test.yaml.tpl');
+
+// The lines of `text` that are not comment lines and name a store, as
+// "<line>: <text>".
+function storeLines(text) {
+  const found = [];
+  text.split('\n').forEach((line, i) => {
+    const code = line.trim();
+    if (/^(\/\/|\/\*|\*|#)/.test(code)) return;
+    if (STORE_CODE.test(code)) found.push(`${i + 1}: ${code}`);
+  });
+  return found;
+}
+
+test('no code of the entry points node at a certificate store of the system or turns the server check off', () => {
+  const sources = fs.readdirSync(SRC).filter((f) => /\.(js|mjs|cjs)(\.tmpl)?$/.test(f));
+  assert.ok(sources.includes('securelock.js.tmpl') && sources.includes('swift_stream_service.js'));
+  const found = {};
+  for (const file of [...sources.map((f) => path.join(SRC, f)), path.join(SECURELOCK, 'Dockerfile.tmpl'), SESSION_TEMPLATE]) {
+    const lines = storeLines(read(file));
+    if (lines.length) found[path.relative(SECURELOCK, file)] = lines;
+  }
+  assert.deepEqual(found, {});
+  // The fixed start passes none of the variables and sets none, and its vectors hold none of the flags.
+  const header = read(HEADER).replace(/\\\n/g, ' ');
+  for (const name of STORE_VARIABLES) {
+    assert.ok(!new RegExp(`^#define FIXED_START_(ENV|ALLOWED)\\b.*"${name}[="]`, 'm').test(header), name);
+  }
+  const vectors = [...header.matchAll(/^#define FIXED_START_ARGS (.*)$/gm)].map((m) => m[1]);
+  assert.equal(vectors.length, 2);
+  for (const vector of vectors) for (const flag of STORE_FLAGS) assert.ok(!vector.includes(flag), flag);
+  for (const heap of ['256M', '1024M', '4G']) {
+    for (const override of ['', '0', '1']) {
+      const flags = securelockNodeFlags(heap, override);
+      for (const flag of STORE_FLAGS) assert.ok(!flags.includes(flag), `${heap} ${override}: ${flag}`);
+    }
+  }
+});
+
+test('the store checks find each name of a store and pass a comment', () => {
+  for (const line of [
+    "process.env.NODE_EXTRA_CA_CERTS = '/etc/ssl/certs/ca-certificates.crt';",
+    'ENV SSL_CERT_FILE=/etc/ssl/cert.pem',
+    'ENV SSL_CERT_DIR=/etc/ssl/certs',
+    'NODE_USE_SYSTEM_CA: "1"',
+    'command: /usr/local/bin/node --use-openssl-ca /etny-securelock/securelock.js',
+    'ENTRYPOINT ["/usr/local/bin/node", "--use-system-ca", "/etny-securelock/securelock.js"]',
+    "tls.setDefaultCACertificates([fs.readFileSync('/etc/ssl/cert.pem', 'utf8')]);",
+    "https.request({ host, ca: fs.readFileSync('/etc/ssl/cert.pem') });",
+    'const agent = new https.Agent({ rejectUnauthorized: false });',
+    'const options = { checkServerIdentity: () => undefined };',
+  ]) assert.equal(storeLines(line).length, 1, line);
+  for (const line of [
+    '// node verifies the server against its own roots, no NODE_EXTRA_CA_CERTS',
+    '# --use-openssl-ca is not given',
+    ' * SSL_CERT_FILE is not passed',
+    'const cast = { cat: 1, scale: 2 };',
+  ]) assert.deepEqual(storeLines(line), [], line);
+});
+
+test('initWeb3 gives the provider the chain\'s RPC URL alone, so node\'s https verifies the server against node\'s roots', () => {
+  const url = 'https://rpc.example.invalid';
+  const made = [];
+  const ethers = {
+    providers: { JsonRpcProvider: class JsonRpcProvider { constructor(...args) { made.push(args); } } },
+    Contract: class Contract {},
+  };
+  const loaded = loadTemplate(FIXED_START, { rendered: { ...RENDERED, __ETNY_WEB3_PROVIDER__: url }, more: { ethers } });
+  const log = console.log;
+  console.log = () => {};
+  try {
+    new loaded.EtnySecureLock(null).initWeb3();
+  } finally {
+    console.log = log;
+  }
+  assert.deepEqual(made, [[url]]);
 });
