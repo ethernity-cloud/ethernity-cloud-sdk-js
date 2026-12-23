@@ -9,7 +9,9 @@
 // (faults.bound, both cases), and the queue: two saves of one key in flight,
 // a save made while a step is in hand leaving in its envelope and one made
 // while none is in a save envelope of its own, a step that ends under 61
-// counting none of its saves, the module closed before a result. The records
+// counting none of its saves, the module closed before a result, a save asked
+// inside the mutate of another refused, a closed module refusing at once a
+// save that waits for its turn or its mutate. The records
 // are signed with the fixture's ESR wallet for its chain, registry and order;
 // the registry is esr_local's MemContract, the store its MemSwift, and the
 // outputs the securelock's ECH2 objects under Kb (test/helpers/securelock_app.js).
@@ -184,6 +186,52 @@ test('two saves of one key in flight: the second is made on the first, its mutat
   assert.equal(Number(await contract.getVersion(WALLET.address, ethers.utils.id('lock'))), 2);
   assert.equal(await registry.getNonce('lock'), 2);
   assert.equal(await ecldState.esrNonce('lock'), 2);
+});
+
+test('a save asked inside a mutate, of the same key or of another, at the mutate\'s first call and at its second: refused to the program before anything is signed', async () => {
+  for (const inner of ['lock', 'other']) {
+    const { ecldState, app, run } = setup({ session: false });
+    const registry = run({ land: false });
+    const nested = (e) => e instanceof ecldState.StateNestedError && e.message === ecldState.NESTED_TEXT;
+    // At its first call.
+    await assert.rejects(registry.commit('lock', async (s) => { await registry.commit(inner, increment); return increment(s); }), nested, `${inner}: first call`);
+    assert.equal(app.outputs, 0, `${inner}: nothing signed`);
+    // At its second, in its save's turn after a save of the key in flight.
+    let calls = 0;
+    const second = async (s) => {
+      calls += 1;
+      if (calls === 2) await registry.commit(inner, increment);
+      return increment(s);
+    };
+    const [first, refused] = await Promise.allSettled([registry.commit('lock', increment), registry.commit('lock', second)]);
+    assert.deepEqual([first.status, first.value], ['fulfilled', { n: 1 }]);
+    assert.equal(refused.status, 'rejected');
+    assert.ok(nested(refused.reason), `${inner}: second call`);
+    assert.equal(calls, 2);
+    assert.equal(app.outputs, 1, `${inner}: the save beside it alone signed`);
+    assert.equal(await registry.getNonce('lock'), 1);
+  }
+});
+
+test('a mutate that catches the refusal of a save asked inside it: the save whose mutate asked is made with what that mutate gives', async () => {
+  const { ecldState, app, run } = setup({ session: false });
+  const registry = run({ land: false });
+  let caught = null;
+  const made = await registry.commit('lock', async () => {
+    try {
+      await registry.commit('lock', increment);
+    } catch (e) {
+      caught = e;
+    }
+    return { n: 7 };
+  });
+  assert.deepEqual(made, { n: 7 });
+  assert.ok(caught instanceof ecldState.StateNestedError);
+  assert.equal(app.outputs, 1);
+  const [record] = JSON.parse((await outputs(app))[0]).esr.commits;
+  assert.deepEqual([record.keyHash, record.expectedVersion], [ethers.utils.id('lock'), 0]);
+  // A save asked after the mutate returned is made.
+  assert.deepEqual(await registry.commit('lock', increment), { n: 8 });
 });
 
 test('objects.cid: the pointer each case\'s bytes give, the CID a save of them signs', () => {
@@ -416,6 +464,32 @@ test('before a result the queue is empty, every save envelope taken, the module 
   assert.equal(app.outputs, 1, 'the save in the queue left before finish answered');
   await pending;
   await assert.rejects(registry.commit('k', increment), ecldState.StatePermissionError);
+});
+
+test('a closed module refuses at once a save whose mutate never returns and the save queued behind it; finish then waits for the save envelopes\' puts alone', async () => {
+  const { ecldState, app, run } = setup();
+  const registry = run({ land: false });
+  const closed = (e) => e instanceof ecldState.StatePermissionError && e.message === 'the run ended; the state registry signs no further save';
+  await registry.commit('before', increment);
+  let release = null;
+  const put = app.putOutput.bind(app);
+  app.putOutput = (text) => new Promise((resolve) => { release = () => resolve(put(text)); });
+  const leaving = registry.commit('leaving', increment);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(typeof release, 'function', 'a save envelope on its way to the store');
+  const stuck = registry.commit('stuck', () => new Promise(() => {}));
+  const queued = registry.commit('queued', increment);
+  ecldState.closeCommits();
+  await assert.rejects(stuck, closed);
+  await assert.rejects(queued, closed);
+  let finished = false;
+  const finishing = ecldState.finish().then((r) => { finished = true; return r; });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(finished, false, 'finish waits for the put in flight');
+  release();
+  assert.deepEqual(await finishing, { tampered: false });
+  await leaving;
+  assert.deepEqual((await outputs(app)).map((text) => JSON.parse(text).esr.commits.map((r) => r.keyHash)), [[ethers.utils.id('before')], [ethers.utils.id('leaving')]]);
 });
 
 test('a record whose caller the payload changed is restamped with the attested one: its step ends under 35, a save envelope marks the run', async () => {

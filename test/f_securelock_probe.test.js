@@ -1,22 +1,24 @@
-// The nodenithy securelock's heartbeat and ready object (PHASE-D-PLAN.md
-// WS-F.1) against pox-smart-contract-litvm spec/heartbeat.json at
-// SOURCE_COMMIT (test/helpers/litvmCheckout.js; the file skips where no
-// checkout holds the commit): the beats reproduced from
-// key, seq, record and AAD, the 60-byte body, the nonce equal to the seq, the
-// ready plaintext; a MemSwift-backed probe under node:test's mock timers: the
-// first beat at start, then one per second, a tick skipped while a put is in
-// flight, the busy edges, the idle tail on stop (ten beats over ten
-// seconds); and the template's wiring: the binding and the probe before the
-// payload wait, the mark of the program's start before the busy flag of a
-// plain task and of a session's first run, the waits without an end of
-// their own, the put awaited, the tail on every exit path.
+// The nodenithy securelock's heartbeat and ready object against
+// pox-smart-contract-litvm spec/heartbeat.json at SOURCE_COMMIT
+// (test/helpers/litvmCheckout.js; the file skips where no checkout holds the
+// commit): the beats reproduced from key, seq, record and AAD, the 60-byte
+// body, the nonce equal to the seq, the ready plaintext; a MemSwift-backed
+// probe under node:test's mock timers: the first beat at start, then one per
+// second, a tick skipped while a put is in flight, the beat of a run's start
+// put and waited for (after a put in flight, at most BUSY_BEAT_WAIT_MS), the
+// busy edges, the idle tail on stop (ten beats over ten seconds); a
+// session's first run and each step started once their beat of busy 1 is in
+// the store; and the template's wiring: the binding and the probe before the
+// payload wait, the mark of the program's start before the beat of a plain
+// task and of a session's first run, the waits without an end of their own,
+// the put awaited, the tail on every exit path.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
-const { SRC, freshModules, settle } = require('./helpers/securelock_app');
+const { SRC, freshModules, p384KeyPair, StubApp, settle } = require('./helpers/securelock_app');
 const { notHeld, specJson } = require('./helpers/litvmCheckout');
 
 const FIXTURE = specJson('heartbeat.json');
@@ -154,52 +156,115 @@ test('a tick while the previous put is in flight is skipped, never queued', asyn
   assert.deepEqual(beats().map((b) => b.seq), [1, 2]);
 });
 
-test('busy turns 1 with runs + 1 at a payload start and 0 at its end, the phase that of the run', async (t) => {
+test('a run\'s start puts its beat at once and waits for it: busy 1, runs + 1 and the run\'s phase under the next seq; busy 0 at its end', async (t) => {
   const { p, beats } = probeSetup(t);
   p.start();
   await settle();
-  p.busyStart('T');
+  await p.busyStart('T');
+  assert.deepEqual(beats().map((b) => [b.seq, b.busy, b.runs, b.phase]).at(-1), [2, 1, 1, 'T'], 'the beat is in the store when busyStart ends');
   t.mock.timers.tick(1000);
   await settle();
   p.busyEnd();
   t.mock.timers.tick(1000);
   await settle();
-  p.busyStart('S');
+  await p.busyStart('S');
   t.mock.timers.tick(1000);
   await settle();
   p.busyEnd();
   t.mock.timers.tick(1000);
   await settle();
   assert.deepEqual(beats().map((b) => [b.seq, b.busy, b.runs, b.phase]),
-    [[1, 0, 0, 'B'], [2, 1, 1, 'T'], [3, 0, 1, 'T'], [4, 1, 2, 'S'], [5, 0, 2, 'S']]);
+    [[1, 0, 0, 'B'], [2, 1, 1, 'T'], [3, 1, 1, 'T'], [4, 0, 1, 'T'], [5, 1, 2, 'S'], [6, 1, 2, 'S'], [7, 0, 2, 'S']]);
+});
+
+test('heartbeat.json: busy turns 1 at a payload run\'s start (record.rules), and the beat a run\'s start puts is beats.busy byte for byte', async (t) => {
+  assert.ok(FIXTURE.record.rules.some((rule) => rule.startsWith('busy turns 1 at the start of a payload run')));
+  const { probe, p, puts } = probeSetup(t);
+  const busy = FIXTURE.beats.busy;
+  p.seq = busy.seq;
+  p.runs = busy.runs - 1;
+  await p.busyStart(busy.phase);
+  const put = puts.filter((x) => x.name === probe.HEARTBEAT_OBJECT);
+  assert.equal(put.length, 1);
+  assert.equal(put[0].data, busy.bodyBase64);
+  assert.deepEqual(decodeBeat(put[0].data, KEY, AAD), { seq: busy.seq, busy: busy.busy, runs: busy.runs, phase: busy.phase, text: busy.plaintext });
+});
+
+test('a put in flight when a run starts: the run\'s beat is put once it ended, and is the store\'s last object', async (t) => {
+  const { probe, swift, p, beats } = probeSetup(t);
+  const put = swift.putFileContent;
+  let release = null;
+  swift.putFileContent = (bucket, name, prefix, data) => new Promise((resolve) => {
+    release = () => resolve(put(bucket, name, prefix, data));
+  });
+  p.start();
+  await settle();
+  const first = release;
+  release = null;
+  let started = false;
+  const run = p.busyStart('T').then(() => { started = true; });
+  await settle();
+  assert.equal(release, null, 'no put beside the one in flight');
+  assert.equal(started, false);
+  first();
+  await settle();
+  assert.equal(typeof release, 'function', 'the run\'s beat is put once the one in flight ended');
+  release();
+  await run;
+  assert.deepEqual(beats().map((b) => [b.seq, b.busy, b.runs, b.phase]), [[1, 0, 0, 'B'], [2, 1, 1, 'T']]);
+  const stored = decodeBeat(swift._store.get(`${BUCKET}/${probe.HEARTBEAT_OBJECT}`).toString('utf8'), KEY, AAD);
+  assert.deepEqual([stored.seq, stored.busy, stored.runs, stored.phase], [2, 1, 1, 'T']);
+});
+
+test('a store that takes no put: a run starts once BUSY_BEAT_WAIT_MS passed, the failure logged; a put that fails is logged and the run starts at once', async (t) => {
+  const { probe, swift, p } = probeSetup(t);
+  const logs = [];
+  t.mock.method(console, 'log', (...a) => { logs.push(a.join(' ')); });
+  swift.putFileContent = () => new Promise(() => {});
+  let started = false;
+  const run = p.busyStart('T').then(() => { started = true; });
+  await settle();
+  t.mock.timers.tick(probe.BUSY_BEAT_WAIT_MS - 1);
+  await settle();
+  assert.equal(started, false, 'the run waits for its beat up to the bound');
+  t.mock.timers.tick(1);
+  await run;
+  assert.ok(logs.includes(`heartbeat: the beat of the run's start was not answered within ${probe.BUSY_BEAT_WAIT_MS / 1000} s; the program starts`));
+  const failing = new probe.SecurelockProbe({
+    swiftStreamService: { putFileContent: async () => { throw new Error('store down'); } },
+    bucket: BUCKET, challenge: FIXTURE.order.challenge, orderId: FIXTURE.order.orderId, key: KEY,
+  });
+  await failing.busyStart('S');
+  assert.ok(logs.includes('heartbeat: the beat of the run\'s start was not put: store down'));
 });
 
 test('stop ends the beats with the idle tail: ten beats of busy 0 and phase E, each followed by a second', async (t) => {
   const { probe, p, beats } = probeSetup(t);
   p.start();
   await settle();
-  p.busyStart('T');
+  await p.busyStart('T');
   t.mock.timers.tick(1000);
   await settle();
+  const before = beats().length;
   const stopped = p.stop();
   let done = false;
   stopped.then(() => { done = true; });
   await settle();
-  assert.equal(beats().length, 3, 'the first tail beat is written at once');
+  assert.equal(beats().length, before + 1, 'the first tail beat is written at once');
   for (let i = 0; i < probe.IDLE_TAIL_SECONDS - 1; i += 1) {
     t.mock.timers.tick(1000);
     await settle();
   }
-  assert.equal(beats().length, 2 + probe.IDLE_TAIL_SECONDS, 'the tenth beat written after nine seconds');
+  assert.equal(beats().length, before + probe.IDLE_TAIL_SECONDS, 'the tenth beat written after nine seconds');
   assert.equal(done, false, 'the tail ends a second after its last beat');
   t.mock.timers.tick(1000);
   await stopped;
   const seen = beats();
-  assert.equal(seen.length, 2 + probe.IDLE_TAIL_SECONDS);
-  assert.deepEqual(seen.slice(0, 2).map((b) => [b.busy, b.phase]), [[0, 'B'], [1, 'T']]);
-  const tail = seen.slice(2);
+  assert.equal(seen.length, before + probe.IDLE_TAIL_SECONDS);
+  assert.deepEqual(seen.slice(0, before).map((b) => [b.busy, b.phase]), [[0, 'B'], [1, 'T'], [1, 'T']]);
+  const tail = seen.slice(before);
   assert.deepEqual(tail.map((b) => [b.busy, b.runs, b.phase]), Array(probe.IDLE_TAIL_SECONDS).fill([0, 1, 'E']));
-  assert.deepEqual(tail.map((b) => b.seq), Array.from({ length: probe.IDLE_TAIL_SECONDS }, (_, i) => 3 + i));
+  assert.deepEqual(tail.map((b) => b.seq), Array.from({ length: probe.IDLE_TAIL_SECONDS }, (_, i) => before + 1 + i));
   t.mock.timers.tick(5000);
   await settle();
   assert.equal(beats().length, seen.length, 'no beat after the tail');
@@ -248,7 +313,7 @@ test('the template answers the hand-over and starts the probe before the payload
   assert.doesNotMatch(push, /try \{/);
   const exec = tmpl.slice(tmpl.indexOf('async execute() {'), tmpl.indexOf('async function execute()'));
   assert.match(exec, /task_result === TRANSFERRED/);
-  assert.match(exec, /this\.probe\.busyStart\('T'\)/);
+  assert.match(exec, /await this\.probe\.busyStart\('T'\)/);
   assert.match(exec, /this\.probe\.busyEnd\(\)/);
   assert.doesNotMatch(exec, /loadOrderMetadata/, 'the metadata is loaded before the payload wait, not in execute()');
   // A plain task's program: the checksums, the state registry, the mark,
@@ -258,12 +323,18 @@ test('the template answers the hand-over and starts the probe before the payload
   assert.ok(run(/this\.configureStateRegistry\(\)/) < run(/await this\.markStart\(\)/));
   assert.ok(run(/await this\.markStart\(\)/) < run(/this\.probe\.busyStart\('T'\)/));
   assert.ok(run(/this\.probe\.busyStart\('T'\)/) < run(/await executeTask\(/));
-  // A session's first run: the mark, then the busy flag, then the program.
+  // A session's first run: the mark, then the beat, then the program; a
+  // step: the beat, then the step, then the handler.
   const session = fs.readFileSync(path.join(SRC, 'etny_session_exec.js'), 'utf8');
   const initial = session.slice(session.indexOf('async initialRun('), session.indexOf('async handle('));
   const first = (re) => { const i = initial.search(re); assert.ok(i >= 0, String(re)); return i; };
-  assert.ok(first(/await this\.app\.markStart\(\)/) < first(/this\.busy\(\)/));
-  assert.ok(first(/this\.busy\(\)/) < first(/etny_exec\.executeTask\(/));
+  assert.ok(first(/await this\.app\.markStart\(\)/) < first(/await this\.busy\(\)/));
+  assert.ok(first(/await this\.busy\(\)/) < first(/etny_exec\.executeTask\(/));
+  const handle = session.slice(session.indexOf('async handle('), session.indexOf('async emit('));
+  const inStep = (re) => { const i = handle.search(re); assert.ok(i >= 0, String(re)); return i; };
+  assert.ok(inStep(/await this\.busy\(\)/) < inStep(/beginStep\(seq\)/));
+  assert.ok(inStep(/beginStep\(seq\)/) < inStep(/handler\(data\)/));
+  assert.match(session, /async busy\(\) \{\s+if \(this\.app\.probe\) await this\.app\.probe\.busyStart\('S'\);/);
   // The waits have no end of their own.
   assert.match(tmpl, /async waitForObjectInBucket\(objectName\) \{/);
   // The hand-over: the order, task.securelock, the trustedzone's key set,
@@ -276,4 +347,127 @@ test('the template answers the hand-over and starts the probe before the payload
   assert.ok(step(/await trustedzoneKeySet\(/) < step(/s2\.sealEnvelope\(/));
   assert.ok(step(/await this\.putUntilTaken\(s2\.READY_OBJECT, ready\.envelope\)/) < step(/probe\.start\(\)/));
   assert.match(handover, /randomness: hybrid_kem\.freshRandomness\(\)/);
+});
+
+const SESSION_ORDER = 4101;
+const SESSION_CHALLENGE = 'k7p2x9qv4m1zr8t3hw6n';
+const SESSION_CALLER = '0x5d4e1b3cf4ad01a7c7a9c1f6a2d4e8b9c0f1a2b3';
+
+// A session of one input over esr_local's MemSwift, its clock staged, its
+// app's probe one of KEY on the same store (not started), under node:test's
+// mock timers where `mock`: the app, its probe, the beat the store holds
+// (stored(), null where none) and run(payload).
+async function sessionWithProbe(t, { mock = true } = {}) {
+  if (mock) t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  const mods = freshModules();
+  const { swift } = mods.esrLocal.install(mods.ecldState, { caller: SESSION_CALLER, filePrefix: null });
+  const app = new StubApp({ swift, bucket: BUCKET, orderId: SESSION_ORDER, challenge: SESSION_CHALLENGE, caller: SESSION_CALLER, securelock: p384KeyPair() });
+  const probe = new mods.probe.SecurelockProbe({ swiftStreamService: swift, bucket: BUCKET, challenge: SESSION_CHALLENGE, orderId: SESSION_ORDER, key: KEY });
+  app.probe = probe;
+  await app.stageClock();
+  const aad = mods.probe.aad(SESSION_CHALLENGE, SESSION_ORDER);
+  const stored = () => {
+    const bytes = swift._store.get(`${BUCKET}/${mods.probe.HEARTBEAT_OBJECT}`);
+    return bytes === undefined ? null : decodeBeat(bytes.toString('utf8'), KEY, aad);
+  };
+  const config = { orderId: SESSION_ORDER, closeAfterSeconds: 3600, maxMessages: 1 };
+  return { ...mods, probeModule: mods.probe, swift, app, probe, stored, run: (payload) => mods.sessionExec.runSession(app, config, payload, '') };
+}
+
+// Ends a probe's beats without its idle tail.
+function halt(probe) {
+  probe._stopped = true;
+  clearInterval(probe._timer);
+  probe._timer = null;
+}
+
+const beatOf = (b) => [b.busy, b.runs, b.phase];
+
+test('a step whose handler does not yield for 3 s from its first statement: the store holds the beat of busy 1 with the step\'s runs while it runs', async (t) => {
+  const { app, probe, stored, run } = await sessionWithProbe(t, { mock: false });
+  probe.start();
+  await app.stageFromTrustedzone('a', 'session.input.0');
+  const seen = [];
+  globalThis.ecldTestBeat = () => { seen.push(stored()); };
+  try {
+    const [code, summary] = await run("ecld.onInput = () => { const t0 = Date.now(); while (Date.now() - t0 < 3000); ecldTestBeat(); return 'ok'; }; 'context'");
+    assert.equal(code, 0);
+    assert.equal(JSON.parse(summary).processed, 1);
+  } finally {
+    delete globalThis.ecldTestBeat;
+    halt(probe);
+  }
+  assert.equal(seen.length, 1);
+  assert.deepEqual(beatOf(seen[0]), [1, 2, 'S'], 'the first run is run 1, the step run 2');
+});
+
+test('a put in flight when a step starts: the step\'s beat is put once it ended, and is the store\'s last object when the handler runs', async (t) => {
+  const { app, probe, swift, stored, run } = await sessionWithProbe(t);
+  const put = swift.putFileContent.bind(swift);
+  let hold = false;
+  const held = [];
+  swift.putFileContent = (bucket, name, prefix, data) => {
+    if (!hold || name !== 'securelock.heartbeat.securelock') return put(bucket, name, prefix, data);
+    return new Promise((resolve) => { held.push(() => resolve(put(bucket, name, prefix, data))); });
+  };
+  const seen = [];
+  globalThis.ecldTestBeat = () => { seen.push(stored()); };
+  try {
+    probe.start();
+    const result = run("ecld.onInput = () => { ecldTestBeat(); return 'ok'; }; 'context'");
+    await settle();
+    assert.deepEqual(beatOf(stored()), [1, 1, 'S'], 'the first run\'s beat');
+    hold = true;
+    t.mock.timers.tick(1000);
+    await settle();
+    assert.equal(held.length, 1, 'a beat of busy 0 in flight');
+    await app.stageFromTrustedzone('a', 'session.input.0');
+    t.mock.timers.tick(1000);
+    await settle();
+    assert.deepEqual(seen, [], 'the handler waits for the step\'s beat');
+    hold = false;
+    held.shift()();
+    await settle();
+    const [code] = await result;
+    assert.equal(code, 0);
+    assert.equal(seen.length, 1);
+    assert.deepEqual(beatOf(seen[0]), [1, 2, 'S']);
+  } finally {
+    delete globalThis.ecldTestBeat;
+    halt(probe);
+  }
+});
+
+test('a store that takes no beat: a session\'s first run and its step each start once BUSY_BEAT_WAIT_MS passed, the failure logged', async (t) => {
+  const { app, probe, probeModule, swift, run } = await sessionWithProbe(t);
+  const bound = probeModule.BUSY_BEAT_WAIT_MS;
+  const logs = [];
+  t.mock.method(console, 'log', (...a) => { logs.push(a.join(' ')); });
+  const put = swift.putFileContent.bind(swift);
+  swift.putFileContent = (bucket, name, prefix, data) => (name === 'securelock.heartbeat.securelock' ? new Promise(() => {}) : put(bucket, name, prefix, data));
+  globalThis.ecldTestEvents = [];
+  try {
+    probe.start();
+    await app.stageFromTrustedzone('a', 'session.input.0');
+    const result = run("ecldTestEvents.push('first run'); ecld.onInput = () => { ecldTestEvents.push('step'); return 'ok'; }; 'context'");
+    await settle();
+    assert.deepEqual(globalThis.ecldTestEvents, []);
+    t.mock.timers.tick(bound - 1);
+    await settle();
+    assert.deepEqual(globalThis.ecldTestEvents, [], 'the first run waits for its beat up to the bound');
+    t.mock.timers.tick(1);
+    await settle();
+    assert.deepEqual(globalThis.ecldTestEvents, ['first run']);
+    t.mock.timers.tick(bound - 1);
+    await settle();
+    assert.deepEqual(globalThis.ecldTestEvents, ['first run'], 'the step waits for its beat up to the bound');
+    t.mock.timers.tick(1);
+    const [code] = await result;
+    assert.equal(code, 0);
+    assert.deepEqual(globalThis.ecldTestEvents, ['first run', 'step']);
+  } finally {
+    delete globalThis.ecldTestEvents;
+    halt(probe);
+  }
+  assert.equal(logs.filter((l) => l === `heartbeat: the beat of the run's start was not answered within ${bound / 1000} s; the program starts`).length, 2);
 });

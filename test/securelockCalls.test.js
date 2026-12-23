@@ -18,7 +18,9 @@
 //     test bounds its time): the CAS check's answers and origins, the key
 //     files read once and emptied, the order of the start and of the
 //     harvest, every call of the run made again until answered with a back
-//     object's bytes the same at each put, and the exit status of each end.
+//     object's bytes the same at each put, a plain task's program started
+//     once the bound of its beat passed (compiled small), a session's
+//     outputs taken before its result, and the exit status of each end.
 'use strict';
 
 const test = require('node:test');
@@ -776,9 +778,11 @@ test.describe('the run\'s calls and its exit statuses', { skip }, () => {
   // .env and task.securelock), the order's facts `metadata` and the
   // trustedzone's key set `keySetAnswer`; the trustedzone's side stages the
   // clock, the payload and the input under the Kf of the ready object once
-  // it is there; `stageTrustedzone` false stages nothing. The run's
-  // statuses, its lines, its app and its store.
-  async function runOrder({ store, metadata = 'suite 2', keySetAnswer = 'pass', stageTrustedzone = true, task = taskEnvelope(), payload = PAYLOAD, input = INPUT, hooks = {} } = {}) {
+  // it is there, then each [object, text] of `forward`; `stageTrustedzone`
+  // false stages nothing; `probeReplace` the further [from, to] of the
+  // heartbeat's compiled source. The run's statuses, its lines, its app and
+  // its store.
+  async function runOrder({ store, metadata = 'suite 2', keySetAnswer = 'pass', stageTrustedzone = true, task = taskEnvelope(), payload = PAYLOAD, input = INPUT, hooks = {}, probeReplace = [], forward = [] } = {}) {
     const mods = freshModules();
     const swift = store || memStore(mods, { '.env': ORDER_ENV.replace('ETNY_ORDER_ID=7', `ETNY_ORDER_ID=${v.orderId}`) });
     if (task) swift._store.set(`${BUCKET}/${s2.TASK_OBJECT}`, Buffer.from(task));
@@ -790,7 +794,7 @@ test.describe('the run\'s calls and its exit statuses', { skip }, () => {
         './self_sign': { generateCertFromMrEnclave: () => ({ ...p384KeyPair(), certPem: '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n', mrEnclaveHex: 'aa'.repeat(32) }) },
         './sgx_report': { deriveSuite2Seed: () => images.securelock.seed.slice(2) },
         // The heartbeat with no idle tail: the tests end at once.
-        './securelock_probe': compiledModule('securelock_probe.js', { replace: [['const IDLE_TAIL_SECONDS = 10;', 'const IDLE_TAIL_SECONDS = 0;']] }),
+        './securelock_probe': compiledModule('securelock_probe.js', { replace: [['const IDLE_TAIL_SECONDS = 10;', 'const IDLE_TAIL_SECONDS = 0;'], ...probeReplace] }),
         './trustedzone_key_set': { trustedzoneKeySet: async (args) => {
           // The views are read through the template's own answer.
           assert.equal(typeof args.view, 'function');
@@ -823,7 +827,7 @@ test.describe('the run\'s calls and its exit statuses', { skip }, () => {
         });
         Object.assign(keys, s2.directionKeysOf(opened.context));
         let counter = 0;
-        for (const [object, text] of [[s2.CLOCK_OBJECT, clockText(v.orderId)], ['payload.etny.securelock', payload], ['input.txt.securelock', input]]) {
+        for (const [object, text] of [[s2.CLOCK_OBJECT, clockText(v.orderId)], ['payload.etny.securelock', payload], ['input.txt.securelock', input], ...forward]) {
           swift._store.set(`${BUCKET}/${object}`, s2.sealObject({ key: keys.kf, direction: s2.FORWARD, name: object, counter, plaintext: Buffer.from(text, 'utf8') }));
           counter += 1;
         }
@@ -868,6 +872,73 @@ test.describe('the run\'s calls and its exit statuses', { skip }, () => {
     }
     assert.deepEqual([r.back(s2.STARTED_OBJECT).counter, r.back('result.txt.securelock').counter, r.back('result_code.txt.securelock').counter], [0n, 1n, 2n]);
     assert.equal(r.back('result_code.txt.securelock').plaintext.toString(), '0');
+  });
+
+  test('a plain task over a store that takes no beat: its program runs once the bound of its start\'s beat passed (compiled small), the failure logged, and the result follows', async () => {
+    const mods = freshModules();
+    const swift = memStore(mods, { '.env': ORDER_ENV.replace('ETNY_ORDER_ID=7', `ETNY_ORDER_ID=${v.orderId}`) });
+    const put = swift.putFileContent.bind(swift);
+    const held = [];
+    let taken = false;
+    const events = [];
+    swift.putFileContent = async (bucket, name, prefix, data) => {
+      if (name === 'securelock.heartbeat.securelock' && !taken) {
+        return new Promise((resolve) => { held.push(() => resolve(put(bucket, name, prefix, data))); });
+      }
+      await put(bucket, name, prefix, data);
+      if (name === 'result_code.txt.securelock') {
+        // The beats are taken once the result is: the tail can end.
+        events.push(`result, ${held.length} beat(s) unanswered`);
+        taken = true;
+        for (const release of held.splice(0)) release();
+      }
+      return undefined;
+    };
+    globalThis.ecldTestEvents = events;
+    try {
+      const payload = 'ecldTestEvents.push("program"); ecld.result("ran " + ecld.input)';
+      const r = await runOrder({ store: swift, payload, probeReplace: [['const BUSY_BEAT_WAIT_MS = 5000;', 'const BUSY_BEAT_WAIT_MS = 50;']] });
+      assert.equal(r.T.process.exitCode, undefined);
+      assert.ok(r.lines.includes('heartbeat: the beat of the run\'s start was not answered within 0.05 s; the program starts'));
+      assert.equal(r.back('result_code.txt.securelock').plaintext.toString(), '0');
+      assert.equal(events[0], 'program');
+      assert.match(events[1], /^result, [1-9]\d* beat\(s\) unanswered$/);
+    } finally {
+      delete globalThis.ecldTestEvents;
+    }
+  });
+
+  test('a session through the template: every session.output.<n> taken before result.txt.securelock is put, result_code.txt.securelock the last back object', async () => {
+    const mods = freshModules();
+    const swift = memStore(mods, { '.env': ORDER_ENV.replace('ETNY_ORDER_ID=7', `ETNY_ORDER_ID=${v.orderId}`) });
+    const put = swift.putFileContent.bind(swift);
+    const order = [];
+    swift.putFileContent = async (bucket, name, prefix, data) => {
+      if (name === 'securelock.heartbeat.securelock') return put(bucket, name, prefix, data);
+      order.push(`put ${name}`);
+      // Each output is taken a while after its put began.
+      if (/^session\.output\.\d+\.securelock$/.test(name)) await new Promise((r) => setTimeout(r, 20));
+      await put(bucket, name, prefix, data);
+      order.push(`taken ${name}`);
+      return undefined;
+    };
+    const config = JSON.stringify({ order_id: v.orderId, close_after_seconds: 3600, max_messages: 256 });
+    const r = await runOrder({
+      store: swift,
+      payload: 'ecld.onInput = (data) => "got " + data; "context"',
+      forward: [['session.config.securelock', config], ['session.control.securelock', 'close'], ['session.input.0.securelock', 'a'], ['session.input.1.securelock', 'b']],
+      hooks: { loadOrderMetadata: (load) => async function () { await load.call(this); this._metadata.session = true; } },
+    });
+    assert.equal(r.T.process.exitCode, undefined);
+    const code = r.back('result_code.txt.securelock');
+    assert.equal(code.plaintext.toString(), '0');
+    assert.equal(JSON.parse(r.back('result.txt.securelock').plaintext.toString()).reason, 'CLOSED');
+    const outputsTaken = order.filter((e) => /^taken session\.output\./.test(e));
+    assert.deepEqual(outputsTaken, ['taken session.output.0.securelock', 'taken session.output.1.securelock']);
+    const resultPut = order.indexOf('put result.txt.securelock');
+    for (const taken of outputsTaken) assert.ok(order.indexOf(taken) < resultPut, `${taken} before the result's put`);
+    assert.equal(order.at(-1), 'taken result_code.txt.securelock');
+    assert.ok(order.indexOf('taken result.txt.securelock') < order.indexOf('put result_code.txt.securelock'));
   });
 
   test('each exit status with its end: 0 before the ready object with nothing written, 0 from it on after the result, the failure report and a transfer', async () => {

@@ -1,12 +1,14 @@
 // The transfer control in the nodenithy securelock's session executor: a
 // transfer on session.control mid-step stops the step, puts no output and no
 // result, drops the step's records and closes the registry, so a save the cut
-// handler asks for afterwards is refused; a transfer between inputs does the
-// same; a close after a finished step keeps the summary result, the step's
-// record in its output's envelope, and closes the registry, so a handler hung
-// past the close signs nothing more; a control that does not open under Kf is
-// ignored; a save of the first run, no step in hand, leaves at once in a save
-// envelope of ack -1, also where the session then fails. The session marks the program's start once,
+// handler asks for afterwards is refused; a transfer between inputs, and one
+// while a save envelope is being put, does the same; a close after a finished
+// step serves the input behind it and keeps the summary result, each step's
+// record in its output's envelope, and closes the registry; a handler hung
+// past the close point gets its 33 with its step's record and signs nothing
+// more; a control that does not open under Kf is ignored; a save of the first
+// run, no step in hand, leaves at once in a save envelope of ack -1, also
+// where the session then fails. The session marks the program's start once,
 // before the payload's first run and before session.ready, with the
 // securelock's own markStart; a clock that is not in the store ends it as a
 // payload that fails to load. Every object between the enclaves is an ECH2
@@ -178,7 +180,29 @@ test('a transfer between inputs ends the session the same way', async (t) => {
   await assertClosed(ecldState);
 });
 
-test('a close after a finished step keeps the summary result, the step\'s record in its output\'s envelope, the registry closed', async (t) => {
+test('a transfer while a save envelope is being put ends the session at once, the put not waited for: no output of the session, no result', async (t) => {
+  const { ecldState, sessionExec, app, run } = await setup(t);
+  const put = app.putOutput.bind(app);
+  const held = [];
+  app.putOutput = (text) => new Promise((resolve) => { held.push(() => resolve(put(text))); });
+  const result = run(`
+ecld.onInput = async (data) => 'done ' + data;
+setTimeout(() => { ecld.state.commit('between', () => ({ n: 1 })); }, 1000);
+'context'`);
+  await settle();
+  await ticks(t, 1, 1000);
+  assert.equal(held.length, 1, 'the save envelope is on its way');
+  await app.stageFromTrustedzone('transfer', 'session.control');
+  await ticks(t, 1);
+  assert.equal(await result, sessionExec.TRANSFERRED);
+  assert.equal(held.length, 1);
+  const names = await app.names();
+  assert.deepEqual(outputs(names), []);
+  assert.deepEqual(names.filter((n) => n.startsWith('result')), []);
+  await assertClosed(ecldState);
+});
+
+test('a close after a finished step serves the input the store holds behind it, then ends at the first absence: the summary result, each step\'s record in its output\'s envelope, the registry closed', async (t) => {
   const { ecldState, TaskStatus, app, contract, run } = await setup(t);
   await app.stageFromTrustedzone('fast', 'session.input.0');
   const result = run(PAYLOAD);
@@ -195,30 +219,52 @@ test('a close after a finished step keeps the summary result, the step\'s record
   assert.deepEqual(Object.keys(envelope.esr.objects), [record.cid]);
   assert.equal(ecldState.unixfsCid(Buffer.from(envelope.esr.objects[record.cid], 'base64')), record.cid);
   assert.equal(await landedSaves(contract), 1);
+  await app.stageFromTrustedzone('next', 'session.input.1');
   await app.stageFromTrustedzone('close', 'session.control');
   await ticks(t, 1);
   const [code, summary] = await result;
   assert.equal(code, TaskStatus.SUCCESS);
-  assert.deepEqual(JSON.parse(summary), { session: 'v1', reason: 'CLOSED', seen: 1, processed: 1, emitted: 1, unprocessed: [] });
+  assert.deepEqual(JSON.parse(summary), { session: 'v1', reason: 'CLOSED', seen: 2, processed: 2, emitted: 2, unprocessed: [] });
   names = await app.names();
-  assert.deepEqual(outputs(names), ['session.output.0.securelock'], 'nothing more is put');
+  assert.deepEqual(outputs(names), ['session.output.0.securelock', 'session.output.1.securelock'], 'nothing more is put');
+  const second = JSON.parse(await app.opened('session.output.1.securelock'));
+  assert.deepEqual([second.ack, second.code, second.data, second.esr.commits.length], [1, 0, 'done next', 1]);
+  assert.equal(await landedSaves(contract), 2);
   await assertClosed(ecldState);
 });
 
-test('a handler hung past the close leaves its input unprocessed; its save after the session ended is refused', async (t) => {
-  const { TaskStatus, app, contract, run } = await setup(t, { closeAfterSeconds: 40 });
+test('a handler hung past the close point: its input answered under 33 with the record its step signed; a save it asks after the close point is refused, and none is signed', async (t) => {
+  const { TaskStatus, sessionExec, app, contract, run } = await setup(t, { closeAfterSeconds: 40 });
   await app.stageFromTrustedzone('x', 'session.input.0');
-  const result = run(lateCommitPayload(60000));
-  await settle();
-  await ticks(t, 21);
-  const [code, summary] = await result;
-  assert.equal(code, TaskStatus.SUCCESS);
-  assert.deepEqual(JSON.parse(summary), { session: 'v1', reason: 'RUNNING_PERIOD_COMPLETE', seen: 1, processed: 0, emitted: 0, unprocessed: [0] });
-  await ticks(t, 12);
-  const names = await app.names();
-  assert.deepEqual(outputs(names), []);
-  assert.deepEqual(stateObjects(names), []);
-  assert.equal(await landedSaves(contract), 0);
+  const refusals = [];
+  globalThis.ecldTestRefusals = refusals;
+  try {
+    const result = run(`
+ecld.onInput = async (data) => {
+  await ecld.state.commit('counter', (s) => ({ n: ((s || {}).n || 0) + 1 }));
+  await new Promise((r) => setTimeout(r, 60000));
+  await ecld.state.commit('counter', (s) => ({ n: ((s || {}).n || 0) + 1 })).catch((e) => { ecldTestRefusals.push([e.constructor.name, e.message]); });
+  return 'late ' + data;
+};
+'context'`);
+    await settle();
+    await ticks(t, 21);
+    const [code, summary] = await result;
+    assert.equal(code, TaskStatus.SUCCESS);
+    assert.deepEqual(JSON.parse(summary), { session: 'v1', reason: 'RUNNING_PERIOD_COMPLETE', seen: 1, processed: 0, emitted: 1, unprocessed: [0] });
+    let names = await app.names();
+    assert.deepEqual(outputs(names), ['session.output.0.securelock']);
+    const envelope = JSON.parse(await app.opened('session.output.0.securelock'));
+    assert.deepEqual([envelope.ack, envelope.code, envelope.data, envelope.esr.commits.length], [0, TaskStatus.EXECUTION_TIMEOUT, sessionExec.NOT_ANSWERED_TEXT, 1]);
+    assert.equal(await landedSaves(contract), 1);
+    await ticks(t, 12);
+    assert.deepEqual(refusals, [['StatePermissionError', 'the run ended; the state registry signs no further save']]);
+    names = await app.names();
+    assert.deepEqual(outputs(names), ['session.output.0.securelock'], 'nothing more is put');
+    assert.equal(await landedSaves(contract), 1);
+  } finally {
+    delete globalThis.ecldTestRefusals;
+  }
 });
 
 test('a control that does not open under Kf is ignored', async (t) => {

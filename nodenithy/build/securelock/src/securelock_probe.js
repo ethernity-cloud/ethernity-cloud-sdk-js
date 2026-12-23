@@ -19,8 +19,11 @@ const READY_OBJECT = `${READY_BASE}.securelock`;
 
 const HEARTBEAT_PERIOD_MS = 1000;
 // Beats with busy 0 and phase E written before the process exits, one per
-// second (PHASE-D-PLAN.md section 12, IDLE_TAIL_SECONDS).
+// second.
 const IDLE_TAIL_SECONDS = 10;
+// The longest wait for the beat of a payload run's start, a put in flight
+// before it included, before the program starts.
+const BUSY_BEAT_WAIT_MS = 5000;
 const KEY_BYTES = 32;
 const NONCE_BYTES = 12;
 const PLAINTEXT_BYTES = 32;
@@ -123,11 +126,31 @@ class SecurelockProbe {
         await this.swift.putFileContent(this.bucket, HEARTBEAT_OBJECT, '', body.toString('base64'));
     }
 
-    // A payload run starts: busy 1, runs + 1, the run's phase (T or S).
-    busyStart(phase) {
+    // A payload run starts: busy 1, runs + 1, the run's phase (T or S), and
+    // its beat put once a put in flight has ended, so that no beat put before
+    // it is stored after it; the whole wait is BUSY_BEAT_WAIT_MS at most. A
+    // put the store does not take, or does not answer by then, is logged and
+    // passed over: the program then starts. A tick that finds the beat's put
+    // in flight is skipped.
+    async busyStart(phase) {
         this.phase = phase;
         this.busy = 1;
         this.runs += 1;
+        let timer = null;
+        const bound = new Promise((resolve) => { timer = setTimeout(() => resolve('bound'), BUSY_BEAT_WAIT_MS); });
+        const beat = (async () => {
+            while (this._pending) await this._pending;
+            const put = this._put();
+            this._pending = put.catch(() => {}).finally(() => { this._pending = null; });
+            await put;
+            return 'put';
+        })().catch((e) => {
+            console.log('heartbeat: the beat of the run\'s start was not put:', e && e.message ? e.message : e);
+            return 'failed';
+        });
+        const ended = await Promise.race([beat, bound]);
+        clearTimeout(timer);
+        if (ended === 'bound') console.log(`heartbeat: the beat of the run's start was not answered within ${BUSY_BEAT_WAIT_MS / 1000} s; the program starts`);
     }
 
     busyEnd() {
@@ -166,6 +189,7 @@ module.exports = {
     READY_BASE,
     HEARTBEAT_PERIOD_MS,
     IDLE_TAIL_SECONDS,
+    BUSY_BEAT_WAIT_MS,
     BODY_BYTES,
     SEQ0,
     aad,

@@ -132,6 +132,11 @@ class StubApp {
     this.outputs = 0;
   }
 
+  // The securelock's text of an input whose bytes are not UTF-8.
+  static get INPUT_NOT_TEXT() {
+    return securelockTemplate().INPUT_NOT_TEXT;
+  }
+
   // The securelock's calls of the store, its put for the trustedzone, its
   // read of the trustedzone's objects and its mark of the program's start:
   // securelock.js's own methods.
@@ -181,10 +186,12 @@ class StubApp {
   }
 
   // The trustedzone's staging of a forward object <baseName>.securelock
-  // under Kf, or under `key` where a test stages it under another.
+  // under Kf, or under `key` where a test stages it under another; `data` a
+  // text or the plaintext's bytes.
   async stageFromTrustedzone(data, baseName, { key = this.kf } = {}) {
     const name = `${baseName}.securelock`;
-    const bytes = s2.sealObject({ key, direction: s2.FORWARD, name, counter: this.forwardCounter, plaintext: Buffer.from(String(data), 'utf8') });
+    const plaintext = Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8');
+    const bytes = s2.sealObject({ key, direction: s2.FORWARD, name, counter: this.forwardCounter, plaintext });
     this.forwardCounter += 1;
     await this.swiftStreamService.putFileContent(this.etny_bucket, name, '', bytes);
   }

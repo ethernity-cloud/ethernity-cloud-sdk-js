@@ -15,14 +15,26 @@
  * silent re-execution fallback), so the developer sees the problem on the
  * first message.
  *
- * The TIMEOUT GUARD makes the running period ending a COMPLETION, not a
- * failure: armed from the attested close_after_seconds delta on the local
- * monotonic clock, it stops pulling inputs at the close point, bounds a hung
- * async handler with a grace race, and finalizes through the ordinary
- * result path with task code SUCCESS and a session summary (reason
- * RUNNING_PERIOD_COMPLETE / CLOSED / MESSAGE_CAP). The session keeps no
- * input cutoff of its own. Before each input is given to the handler the
- * newest clock object is taken (app.takeClock).
+ * Every input object session.input.<n> the session takes gets one output
+ * that acks it, in the order of n: the program's; code 7 over the
+ * securelock's INPUT_NOT_TEXT where its bytes are not UTF-8, the handler not
+ * called; or code 33 over NOT_ANSWERED_TEXT at the close point. Before each
+ * input is given to the handler the newest clock object is taken
+ * (app.takeClock); an input answered under 7 or 33 takes none.
+ *
+ * The control the trustedzone writes once on session.control is the
+ * plaintext `close` or `transfer`. After `close` every input object the store
+ * holds is served in its order, and the session ends at the first one the
+ * store answers absent. `transfer` stops the step in hand, its records
+ * dropped and the registry closed to saves, and the securelock exits
+ * without a result. The close point is close_after_seconds after the config
+ * was read, with or without a control: the step in hand ends under 33 with
+ * the records of the saves signed before it, the registry closed to every
+ * save not signed yet (ecld_state.closeCommits), then each input object left
+ * from the next number on, up to the first the store answers absent, gets
+ * its 33 with no record. The session's result is code 0 over its summary
+ * (reason CLOSED, RUNNING_PERIOD_COMPLETE or MESSAGE_CAP), written once the
+ * registry is finished (ecld_state.finish) and every output was taken.
  *
  * A step's saves are the step's (ecld_state.beginStep): their signed records
  * and state objects leave in the step's output envelope {ack, code, data,
@@ -30,33 +42,45 @@
  * ecld_state.stepEnvelope). A save made while no step is in hand, in the
  * first run or by work the program left running between two steps, leaves
  * at once in a save envelope of ack -1. Every envelope is the run's next
- * session.output.<n> (app.putOutput). The trustedzone writes one control on
- * session.control: 'close' ends the session after the step in hand,
- * 'transfer' stops the step in hand, its records dropped, and the
- * securelock exits without a result. The registry is closed to saves
- * (ecld_state.closeCommits, ecld_state.finish) when a step is cut and when
- * the session ends, so a handler still running signs nothing more.
+ * session.output.<n> (app.putOutput).
  */
 
+const { isUtf8 } = require('buffer');
 const etny_exec = require('./etny_exec');
 const { TaskStatus } = require('./task_status');
 const { errorClass } = require('./log_text');
 
-const HANDLER_GRACE_MS = 30000;
 const TICK_MS = 2000;
 const CONTROLS = new Set(['close', 'transfer']);
+// The text of an input the session ended before the program answered it,
+// under code 33 (handover.json texts.notAnswered).
+const NOT_ANSWERED_TEXT = 'EXECUTION_TIMEOUT: the session ended before the program answered this input.';
 
 // What runSession returns when the transfer control stopped the session:
 // the securelock then exits without a result.
 const TRANSFERRED = Object.freeze({ transferred: true });
+// What handle returns for a step the close point cut.
+const CUT = Object.freeze({ cut: true });
+// What input answers for an object the store answers absent, and for one
+// that does not open under Kf.
+const ABSENT = Object.freeze({ absent: true });
+const UNOPENED = Object.freeze({ unopened: true });
 
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+// { done, cancel }: a promise resolved with `value` after `ms`, and the call
+// that clears its timer.
+function after(ms, value) {
+    let timer = null;
+    const done = new Promise((resolve) => { timer = setTimeout(() => resolve(value), ms); });
+    return { done, cancel: () => clearTimeout(timer) };
+}
 
 /* THE HAND-OVER (pox-smart-contract-litvm spec handover.json): every object
    between the two enclaves is an ECH2 object, the session's forward objects
    (session.input.<n>, session.control, task.clock) read under Kf with
-   app.readFromTrustedzone and app.takeClock, its back objects
-   (session.ready, session.output.<n>) sealed under Kb with
+   app.forwardBytes, app.readFromTrustedzone and app.takeClock, its back
+   objects (session.ready, session.output.<n>) sealed under Kb with
    app.pushForTrustedzone, each read and put made again until the store
    answers. Each object names its store name and carries the counter of its
    direction, so an object captured from another order, another run or
@@ -85,8 +109,10 @@ class SecureLockSession {
         this.scope = etny_exec.sessionBaseScope();
     }
 
-    busy() {
-        if (this.app.probe) this.app.probe.busyStart('S');
+    // The beat of a payload run's start, put before the program runs
+    // (SecurelockProbe.busyStart).
+    async busy() {
+        if (this.app.probe) await this.app.probe.busyStart('S');
     }
 
     idle() {
@@ -106,7 +132,7 @@ class SecureLockSession {
             this.reason = 'PAYLOAD_SETUP_FAILED';
             return refused;
         }
-        this.busy();
+        await this.busy();
         let code;
         let result;
         try {
@@ -123,13 +149,13 @@ class SecureLockSession {
     }
 
     /* Runs the handler on one input. Returns [code, output], the step's end
-       as a task of the same program would end (etny_exec.programEnd), null
-       for a handler that hung past its grace, or TRANSFERRED when the
-       transfer control arrived while the handler ran: the step in hand is
-       abandoned, its records dropped and the registry closed to saves. A
-       synchronous handler cannot be interrupted; the control is seen when it
-       yields. busy stays 1 on an outcome until its envelope is put (run), and
-       when the step was cut until the idle tail. */
+       as a task of the same program would end (etny_exec.programEnd);
+       TRANSFERRED when the transfer control arrived while the handler ran,
+       the step in hand dropped and the registry closed to saves; CUT when
+       the close point came first, the step still in hand. The control and
+       the close point are looked at every TICK_MS while the handler runs and
+       at the close point itself; a synchronous handler is seen once it
+       yields. busy stays 1 on an outcome until its envelope is put (run). */
     async handle(seq, data) {
         const handler = etny_exec.resolveSessionHandler(this.scope);
         if (typeof handler !== 'function') {
@@ -141,42 +167,30 @@ class SecureLockSession {
                 'ecld.onInput = async (data) => ... (or the legacy ' +
                 '___etny_on_input___) in the payload and republish.'];
         }
-        const budget = Math.max(HANDLER_GRACE_MS, this.closeAt - Date.now());
-        const startedAt = Date.now();
-        this.busy();
+        await this.busy();
         stateModule().beginStep(seq);
         const work = etny_exec.programEnd(() => handler(data), true);
-        let outcome;
         for (;;) {
-            const remaining = Math.max(0, startedAt + budget - Date.now());
-            const tick = sleep(Math.min(TICK_MS, remaining)).then(() => 'TICK');
-            outcome = await Promise.race([work, tick]);
-            if (outcome !== 'TICK') break;
+            const tick = after(Math.min(TICK_MS, Math.max(0, this.closeAt - Date.now())), TICK_MS);
+            const outcome = await Promise.race([work, tick.done]);
+            tick.cancel();
+            if (outcome !== TICK_MS) return outcome;
             if (await this.controlRequested() === 'transfer') {
                 console.log(`session: transfer control while input ${seq} ran; stopping the step`);
                 stateModule().discardStep();
                 stateModule().closeCommits();
                 return TRANSFERRED;
             }
-            if (Date.now() >= startedAt + budget) {
-                console.log(`session: handler hung on input ${seq}; abandoning`);
-                this.unprocessed.push(seq);
-                // The abandoned step is never emitted: its records leave with
-                // it. The budget is the session's remaining time, so the
-                // session ends on the next turn and closes the registry.
-                stateModule().discardStep();
-                return null;
-            }
+            if (Date.now() >= this.closeAt) return CUT;
         }
-        return outcome;
     }
 
-    /* The output of the step that answered input `ackSeq`: its envelope
-       {ack, code, data, esr: {wallet, commits, objects}} with the step's
-       records and state objects (ecld_state.stepEnvelope: a record whose
-       callerUsed the payload forged makes it a SECURITY_VIOLATION, a step
-       above the bound one of code 61), put as the run's next
-       session.output.<n> until the store takes it. */
+    /* The output that acks input `ackSeq`: its envelope {ack, code, data,
+       esr: {wallet, commits, objects}} with the records and the state objects
+       of the step in hand, none where no step is in hand
+       (ecld_state.stepEnvelope: a record whose callerUsed the payload forged
+       makes it a SECURITY_VIOLATION, a step above the bound one of code 61),
+       put as the run's next session.output.<n> until the store takes it. */
     async emit(ackSeq, code, data) {
         const envelope = await stateModule().stepEnvelope(ackSeq, Number(code), data);
         await this.app.putOutput(envelope);
@@ -185,22 +199,22 @@ class SecureLockSession {
 
     /* The control the trustedzone wrote on session.control: 'close',
        'transfer' or null. One control is ever written, so the first one
-       read is kept. An object that does not open under Kf is ignored: the
-       node could place one in the bucket, but only the trustedzone holds
-       Kf. */
+       read is kept. Its plaintext is `close` or `transfer` and nothing else;
+       any other is no control. An object that does not open under Kf is
+       passed over: the node could place one in the bucket, but only the
+       trustedzone holds Kf. */
     async controlRequested() {
         if (this.control !== null) return this.control;
         if (!(await this.present('session.control.securelock'))) return null;
         const control = await this.app.readFromTrustedzone('session.control');
         if (control === null || control === false) return null;
-        const value = String(control).trim();
-        if (!CONTROLS.has(value)) {
+        if (!CONTROLS.has(control)) {
             console.log('session: unknown control -- ignoring');
             return null;
         }
-        this.control = value;
-        console.log(`session: ${value} control received`);
-        return value;
+        this.control = control;
+        console.log(`session: ${control} control received`);
+        return control;
     }
 
     // Whether the store holds `name`, the check made again until answered
@@ -209,8 +223,19 @@ class SecureLockSession {
         return this.app.present(name);
     }
 
+    // The bytes of input object `seq`, opened under Kf; ABSENT where the
+    // store answers it holds none, UNOPENED where it does not open. A check
+    // or a read the store does not answer is made again (the app's present
+    // and storedBytes).
+    async input(seq) {
+        if (!(await this.present(`session.input.${seq}.securelock`))) return ABSENT;
+        const bytes = await this.app.forwardBytes(`session.input.${seq}`);
+        if (bytes === null) return ABSENT;
+        if (bytes === false) return UNOPENED;
+        return bytes;
+    }
+
     async run(payloadData, inputData) {
-        const ecld_state = stateModule();
         // The saves of the payload's first run leave at once in save
         // envelopes of their own: no step is in hand.
         const setupFailure = await this.initialRun(payloadData, inputData);
@@ -229,40 +254,82 @@ class SecureLockSession {
             handler: typeof etny_exec.resolveSessionHandler(this.scope) === 'function',
         });
         await this.app.pushForTrustedzone(ready, 'session.ready');
-        let nextSeq = 0;
+        let seq = 0;
         for (;;) {
-            const now = Date.now();
-            if (now >= this.closeAt) { this.reason = 'RUNNING_PERIOD_COMPLETE'; break; }
+            if (Date.now() >= this.closeAt) return this.closePoint(seq, null);
             const control = await this.controlRequested();
-            if (control === 'close') { this.reason = 'CLOSED'; break; }
             if (control === 'transfer') {
-                ecld_state.closeCommits();
+                stateModule().closeCommits();
                 return TRANSFERRED;
             }
-            if (nextSeq >= this.maxMessages) { this.reason = 'MESSAGE_CAP'; break; }
-            const obj = `session.input.${nextSeq}.securelock`;
-            if (!(await this.present(obj))) { await sleep(TICK_MS); continue; }
-            const data = await this.app.readFromTrustedzone(`session.input.${nextSeq}`);
-            if (data === null || data === false) {
-                console.log(`session: input ${nextSeq} not verifiable yet; retrying`);
-                await sleep(TICK_MS);
+            if (seq >= this.maxMessages) {
+                this.reason = 'MESSAGE_CAP';
+                return this.end();
+            }
+            const bytes = await this.input(seq);
+            if (bytes === ABSENT || bytes === UNOPENED) {
+                // After close the first absence ends the session, and an
+                // object that does not open ends it as an absence does;
+                // before it each is looked at again.
+                if (control === 'close') {
+                    this.reason = 'CLOSED';
+                    return this.end();
+                }
+                await sleep(Math.min(TICK_MS, Math.max(0, this.closeAt - Date.now())));
+                continue;
+            }
+            if (Date.now() >= this.closeAt) return this.closePoint(seq, bytes);
+            this.seen += 1;
+            if (!isUtf8(bytes)) {
+                await this.emit(seq, TaskStatus.INPUT_CHECKSUM_ERROR, this.app.constructor.INPUT_NOT_TEXT);
+                seq += 1;
                 continue;
             }
             // The trustedzone writes the clock again before each input.
             await this.app.takeClock();
-            this.seen += 1;
-            const outcome = await this.handle(nextSeq, String(data));
+            const outcome = await this.handle(seq, bytes.toString('utf8'));
             if (outcome === TRANSFERRED) return TRANSFERRED;
-            if (outcome !== null) {
-                const [code, out] = outcome;
-                // Only successful handling counts as processed; error outputs
-                // are still emitted+acked so the dApp sees them.
-                if (Number(code) === Number(TaskStatus.SUCCESS)) this.processed += 1;
-                await this.emit(nextSeq, code, out);
+            if (outcome === CUT) {
+                stateModule().closeCommits();
+                await this.notAnswered(seq);
                 this.idle();
+                return this.closePoint(seq + 1, null);
             }
-            nextSeq += 1;
+            const [code, out] = outcome;
+            // Only successful handling counts as processed; error outputs
+            // are still emitted+acked so the dApp sees them.
+            if (Number(code) === Number(TaskStatus.SUCCESS)) this.processed += 1;
+            await this.emit(seq, code, out);
+            this.idle();
+            seq += 1;
         }
+    }
+
+    // The output of code 33 over NOT_ANSWERED_TEXT that acks input `seq`.
+    async notAnswered(seq) {
+        await this.emit(seq, TaskStatus.EXECUTION_TIMEOUT, NOT_ANSWERED_TEXT);
+        this.unprocessed.push(seq);
+    }
+
+    /* The close point: the registry closed to saves, then each input object
+       from `seq` on, `opened` its bytes where they were read, answered under
+       33 with no record, up to the first the store answers absent or that
+       does not open, and below max_messages; then the session's end. */
+    async closePoint(seq, opened) {
+        stateModule().closeCommits();
+        this.reason = 'RUNNING_PERIOD_COMPLETE';
+        for (let n = seq; n < this.maxMessages; n += 1) {
+            const bytes = n === seq && opened !== null ? opened : await this.input(n);
+            if (bytes === ABSENT || bytes === UNOPENED) break;
+            this.seen += 1;
+            await this.notAnswered(n);
+        }
+        return this.end();
+    }
+
+    // The session's end: the registry finished (closeHeld), then code 0
+    // over the summary, or 35 where a record carried a forged caller.
+    async end() {
         if (await this.closeHeld()) {
             return [TaskStatus.SECURITY_VIOLATION,
                 'SECURITY_VIOLATION: the task attempted to forge the state ' +
@@ -282,10 +349,9 @@ class SecureLockSession {
         return [TaskStatus.SUCCESS, JSON.stringify(summary)];
     }
 
-    /* The session's end, before its result is sealed: the queue of saves
-       empty, every save envelope taken by the store, the registry closed
-       (ecld_state.finish). Returns whether a record carried a forged
-       caller. */
+    /* The end of the session's saves, before its result is sealed
+       (ecld_state.finish): every save envelope taken by the store, the
+       registry closed. Returns whether a record carried a forged caller. */
     async closeHeld() {
         return (await stateModule().finish()).tampered;
     }
@@ -320,4 +386,5 @@ module.exports = {
     SecureLockSession,
     TRANSFERRED,
     TICK_MS,
+    NOT_ANSWERED_TEXT,
 };

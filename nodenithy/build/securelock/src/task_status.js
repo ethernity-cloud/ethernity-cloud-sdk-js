@@ -18,6 +18,9 @@ class TaskStatus {
     // address that was never baked into the sealed image). Reported eagerly
     // with the variable named, instead of a confusing downstream crash.
     static CONFIG_ERROR = 32;
+    // A session input the session ended before the program answered it: a
+    // step's code alone, never a result's (handover.json texts.notAnswered).
+    static EXECUTION_TIMEOUT = 33;
     // A save past the commits or the new keys the purchase declares
     // (task.securelock; pox-smart-contract-litvm spec session-commits.json
     // faults.declared).

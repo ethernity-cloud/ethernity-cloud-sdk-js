@@ -1389,7 +1389,7 @@ class EtnySecureLock {
                 [this.task_code, this.task_result] = markEnd;
                 return false;
             }
-            if (this.probe) this.probe.busyStart('T');
+            if (this.probe) await this.probe.busyStart('T');
             try {
                 task_result = await executeTask(payload_data, input_data);
             } finally {

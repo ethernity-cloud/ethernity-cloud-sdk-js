@@ -539,10 +539,12 @@ securelock writes carries the `.securelock` suffix).
   then overwrites `securelock.heartbeat.securelock`
   every second: a fixed-width AES-256-GCM record whose nonce is derived from the
   sequence number and whose AAD binds the beat to the order, with a `busy` flag
-  set while the payload or a session step runs. The tick runs on the event
-  loop, so a payload that blocks the event loop reads as busy until it returns.
-  On every exit path, including a reported failure, the securelock writes an
-  idle tail of beats with `busy=0` before it stops.
+  set while the payload or a session step runs. Before a plain task's
+  program, a session's first run and each step the securelock puts the beat
+  of `busy=1` and waits for the store to take it, after a beat already on its
+  way, 5 s at most; so a program that blocks the event loop reads as busy
+  until it returns. On every exit path, including a reported failure, the
+  securelock writes an idle tail of beats with `busy=0` before it stops.
 - **The saved state.** A `commit` of `StateRegistry` (`ecld_state.js`) is a
   save the securelock signs with its ESR wallet for the order: a record of
   eight members (`enclave`, `keyHash`, `cid`, `expectedVersion`, `previous`,
@@ -571,9 +573,29 @@ securelock writes carries the `.securelock` suffix).
   before it signs it: under another caller's ownership, under an idempotency
   number that is not the next (36), as the run's 257th (38), past the
   commits or the new keys the purchase declares (34), and where its
-  envelope would pass the 8,388,608 bytes the trustedzone takes (61). Before
-  the result is sealed every save envelope was taken by the store and no save
-  is signed after it.
+  envelope would pass the 8,388,608 bytes the trustedzone takes (61). A
+  `commit` asked inside the `mutate` of another is refused to the program
+  (`StateNestedError`): the `mutate` returns the state to save, and the
+  `commit` that asked goes on with what it returns. Before the result is
+  sealed every save envelope was taken by the store and no save is signed
+  after it.
+- **A session's inputs and its end.** Every `session.input.<n>.securelock`
+  the session takes gets one output that acks it, in the order of `n`: the
+  program's; code 7 over `INPUT DOES NOT DECRYPT TO UTF-8 TEXT` where its
+  bytes are no UTF-8, the handler not called; or code 33 over
+  `EXECUTION_TIMEOUT: the session ended before the program answered this
+  input.` at the close point. After the `close` control on `session.control`
+  (its plaintext `close` alone) the securelock serves every input the store
+  holds and ends at the first one the store answers absent or that does not
+  open. The close point is `close_after_seconds` after the config was read:
+  the step in hand ends under 33 with the records its saves signed, every
+  save not signed yet is refused to the program, and each input left gets its
+  33. The session's result, code 0 over the summary
+  `{"session":"v1","reason":...,"seen":...,"processed":...,"emitted":...,"unprocessed":[...]}`
+  (`reason` `CLOSED`, `RUNNING_PERIOD_COMPLETE` or `MESSAGE_CAP`; `seen` the
+  inputs taken, `processed` the steps that ended under 0, `emitted` the
+  outputs that ack an input, `unprocessed` the inputs answered 33), is
+  written once the store took every output.
 - **The `transfer` stop.** In the last two minutes of a reserved order's
   window the trustedzone may write the `transfer` control on
   `session.control` (beside `close`): the securelock stops the step in hand and

@@ -30,7 +30,9 @@
 // trustedzone puts each state object as state.<cid>.enc and the PoX lands
 // each record with the row that carries it. The saves of a run are made one
 // after the other, in a queue: each is signed over the version and the
-// pointer the one before it gave the key.
+// pointer the one before it gave the key. A save asked inside the mutate of
+// another is refused (StateNestedError); once the registry is closed
+// (closeCommits, finish) a save not signed yet is refused.
 //
 // ## A read
 //
@@ -54,6 +56,7 @@
 // SECURITY: the state key and the wallet key never leave this module. Only the
 // address and the CID are ever emitted.
 const crypto = require('crypto');
+const { AsyncLocalStorage } = require('async_hooks');
 const { ethers } = require('ethers');
 const esr_wallet = require('./esr_wallet');
 const answered = require('./answered');
@@ -170,6 +173,8 @@ function configure({
   _queue = Promise.resolve();
   _step = null;
   _closed = false;
+  _closing = closingSignal();
+  _leaving = new Set();
   _tampered = false;
   _blobs = new Map();
   _taskLedger = {};
@@ -215,6 +220,16 @@ class StateDeclaredError extends Error {}
 // A save that would bring its envelope past BACK_MAX_BYTES: its message is
 // TOO_LARGE_TEXT.
 class StateBoundError extends Error {}
+
+// A save asked from inside the mutate of another save, which would wait for
+// itself in the run's queue: its message is NESTED_TEXT. It is thrown before
+// anything is signed; the save whose mutate asked goes on with what that
+// mutate gives.
+class StateNestedError extends Error {}
+const NESTED_TEXT = 'a save asked inside the mutate of another save is refused: '
+  + 'the mutate returns the state to save, and another save is asked once that commit has answered';
+// The context of a mutate the module runs: a save asked inside it is refused.
+const _mutating = new AsyncLocalStorage();
 
 // A copy of a state's data, as its object stores it: what the program reads
 // or changes is never the run's own copy.
@@ -460,11 +475,36 @@ let _queue = Promise.resolve();
 let _step = null;
 // Set by closeCommits: no save is signed after it.
 let _closed = false;
+// Resolved by closeCommits: a save waiting for its turn, its read or its
+// mutate is then refused at once.
+let _closing = closingSignal();
+// The puts of the save envelopes on their way to the store.
+let _leaving = new Set();
 // Set where a record's callerUsed was not the attested caller as its
 // envelope was made.
 let _tampered = false;
 // The blobs of the run's saves by CID, until their envelope leaves.
 let _blobs = new Map();
+
+// The refusal of a save once the registry is closed.
+const CLOSED_TEXT = 'the run ended; the state registry signs no further save';
+
+// { closed, close }: a promise and the call that resolves it.
+function closingSignal() {
+  let close = null;
+  const closed = new Promise((resolve) => { close = resolve; });
+  return { closed, close };
+}
+
+// `promise`'s value, or undefined once the registry closes before it ends;
+// a save refuses after it where the registry is closed (refuseClosed).
+function untilClosed(promise) {
+  return Promise.race([promise, _closing.closed]);
+}
+
+function refuseClosed() {
+  if (_closed) throw new StatePermissionError(CLOSED_TEXT);
+}
 
 function keyOf(kh) {
   if (!_keys.has(kh)) _keys.set(kh, { seen: null, pointers: new Map(), own: null });
@@ -728,7 +768,7 @@ class StateRegistry {
       }
       let nextAcl = acl;
       if (!nextAcl && _taskCaller) nextAcl = newAcl(_taskCaller); // first-writer-owns
-      return [nextAcl, await mutate(data)];
+      return [nextAcl, await _mutating.run(true, () => mutate(data))];
     };
     const [, newData] = await this._commitTransform(key, transform, nonce);
     return newData;
@@ -744,9 +784,15 @@ class StateRegistry {
    * (StateLimitError), the declared counts (StateDeclaredError), the
    * envelope's bound (StateBoundError). The record is signed over the
    * version and the pointer the save was made on and leaves with the step in
-   * hand, or at once in a save envelope of its own.
+   * hand, or at once in a save envelope of its own. A save asked inside a
+   * mutate the module runs is refused at once (StateNestedError), nothing
+   * read or queued for it. Once the registry is closed (closeCommits) a save
+   * not signed yet is refused (StatePermissionError over CLOSED_TEXT) at
+   * once, whether it waits for its turn, its read or its mutate.
    */
   _commitTransform(key, transform, nonce = null) {
+    if (_mutating.getStore()) return Promise.reject(new StateNestedError(NESTED_TEXT));
+    if (_closed) return Promise.reject(new StatePermissionError(CLOSED_TEXT));
     const before = _queue;
     const early = (async () => {
       if (_closed) return null;
@@ -761,21 +807,20 @@ class StateRegistry {
   }
 
   async _save(key, transform, nonce, before, early) {
-    await before;
-    if (_closed) {
-      throw new StatePermissionError('the run ended; the state registry signs no further save');
-    }
+    await untilClosed(before);
+    refuseClosed();
     const kh = keyHash(key);
-    const made = await early;
-    const state = await stateOf(kh);
-    const [nextAcl, newData] = made !== null && made.read.version === state.version && made.read.cid === state.cid
+    const made = await untilClosed(early);
+    refuseClosed();
+    const state = await untilClosed(stateOf(kh));
+    refuseClosed();
+    const transformed = made !== null && made.read.version === state.version && made.read.cid === state.cid
       ? made.made
-      : await transform(state.acl, copied(state.data));
+      : await untilClosed(transform(state.acl, copied(state.data)));
     // From here to the save's envelope nothing waits: the step it is made in,
     // the run's counts and its keys are those of the moment it is signed.
-    if (_closed) {
-      throw new StatePermissionError('the run ended; the state registry signs no further save');
-    }
+    refuseClosed();
+    const [nextAcl, newData] = transformed;
     if (nonce !== null && nonce !== undefined) {
       const n = Number(nonce);
       if (!Number.isSafeInteger(n) || n - 1 !== state.version) {
@@ -840,12 +885,19 @@ class StateRegistry {
   }
 
   // A save envelope of `records` and `objects`, put as the run's next
-  // output, its records restamped with the attested caller.
-  async _leave(ack, records, objects) {
-    if (restamped(records)) _tampered = true;
-    await applyLocally(records, _blobs);
-    for (const record of records) _blobs.delete(record.cid);
-    if (_putOutput) await _putOutput(envelopeText(ack, 0, '', records, objects));
+  // output, its records restamped with the attested caller; held among the
+  // puts finish waits for from the call on.
+  _leave(ack, records, objects) {
+    const leaving = (async () => {
+      if (restamped(records)) _tampered = true;
+      await applyLocally(records, _blobs);
+      for (const record of records) _blobs.delete(record.cid);
+      if (_putOutput) await _putOutput(envelopeText(ack, 0, '', records, objects));
+    })();
+    _leaving.add(leaving);
+    const left = () => { _leaving.delete(leaving); };
+    leaving.then(left, left);
+    return leaving;
   }
 }
 
@@ -866,11 +918,12 @@ function beginStep(ack) {
  * envelope of its ack, code 61 and TOO_LARGE_TEXT with no record and no
  * object, and none of its saves counts as made: the run's counts and its
  * keys are those before the step. Without a step in hand, the envelope of
- * the answer with no record.
+ * the answer with no record. While the registry is open the saves the step
+ * began end first; once it is closed the step's records are those signed
+ * before it closed.
  */
 async function stepEnvelope(ack, code, data) {
-  // The saves the step began end first: they are the step's.
-  await _queue;
+  if (!_closed) await _queue;
   const step = _step || { ack, records: [], objects: new Map(), before: snapshot() };
   _step = null;
   let records = step.records;
@@ -894,8 +947,7 @@ async function stepEnvelope(ack, code, data) {
 
 /**
  * Drops the step in hand: its records leave with nothing, and the run's
- * counts and keys are those before it (a step the transfer control cut, or
- * one abandoned past the close point).
+ * counts and keys are those before it (a step the transfer control cut).
  */
 function discardStep() {
   if (_step === null) return;
@@ -906,20 +958,23 @@ function discardStep() {
 
 /**
  * Closes the registry for the rest of the process: no save is signed after
- * it.
+ * it, and every save not signed yet is refused.
  */
 function closeCommits() {
   _closed = true;
+  _closing.close();
 }
 
 /**
- * The end of a run's saves, before its result is sealed: the queue empty,
- * every save envelope taken by the store, the registry closed. Answers
- * whether a record carried another caller than the attested one.
+ * The end of a run's saves, before its result is sealed: on an open registry
+ * the queue empty, then the registry closed; then every save envelope taken
+ * by the store. On a registry already closed it waits for those puts alone.
+ * Answers whether a record carried another caller than the attested one.
  */
 async function finish() {
-  await _queue;
-  _closed = true;
+  if (!_closed) await _queue;
+  closeCommits();
+  await Promise.allSettled([..._leaving]);
   return { tampered: _tampered };
 }
 
@@ -1034,6 +1089,8 @@ module.exports = {
   StateLimitError,
   StateDeclaredError,
   StateBoundError,
+  StateNestedError,
+  NESTED_TEXT,
   MAX_COMMITS_PER_TASK,
   BACK_MAX_BYTES,
   STATE_WANT_SECONDS,
