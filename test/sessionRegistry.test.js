@@ -208,11 +208,10 @@ test('the rules form of every SessionRegistry the table lists is 2, and a row wi
   assert.ok(networks.ROWS.some((row) => row.sessionRegistry));
 });
 
-test('both runners pass the row to register, waitVisible and linkImage', () => {
+test('both runners pass the row to register and linkImage', () => {
   for (const runner of ['nodenithy', 'pynithy']) {
     const src = fs.readFileSync(path.join(__dirname, '..', runner, 'run.js'), 'utf8');
     assert.ok(src.includes('sessionRegistry.register(\n            row, process.env.PRIVATE_KEY'), runner);
-    assert.ok(src.includes('sessionRegistry.waitVisible(row, registered.name, registered.hash)'), runner);
     assert.ok(src.includes('sessionRegistry.linkImage(row, process.env.PRIVATE_KEY, ENCLAVE_NAME_SECURELOCK, process.env.IPFS_HASH)'), runner);
   }
 });

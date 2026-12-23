@@ -28,6 +28,17 @@ const RESUBMIT_GRACE_SECONDS = 60;
 // The service's record of an extraction that failed.
 const failed = (answer) => answer !== null && answer.publicKey === -1;
 
+// The finished extraction `answer` by its members (pox-smart-contract-litvm
+// spec key-set.json harvest.readerRule): `publicKey` the certificate,
+// `suite2Key` the harvest's SUITE2_KEY:0051: line as the enclave printed it,
+// absent where its output held none, and `esrWalletAddress`. Neither is read
+// out of the other.
+const answerOf = (answer) => ({
+    certificate: typeof answer.publicKey === 'string' ? answer.publicKey : '',
+    keyLine: typeof answer.suite2Key === 'string' ? answer.suite2Key : '',
+    esrWalletAddress: typeof answer.esrWalletAddress === 'string' ? answer.esrWalletAddress : '',
+});
+
 async function submitIpfsHash(hash, enclaveName, protocolVersion, network, templateVersion, dockerComposerHash) {
     const url = `${BASE_URL}/api/addHash`;
     const payload = {
@@ -151,19 +162,16 @@ async function main() {
                     process.exit(1);
                 }
             } else {
-                console.log("Public Key:", checkResponse.publicKey);
-                // Save public key to file
-                fs.writeFileSync('PUBLIC_KEY.txt', checkResponse.publicKey);
-                // ESR (RFC §5.2): the enclave also prints ESR_WALLET_ADDRESS on the
-                // cert channel. The service currently returns only "publicKey"; when
-                // it starts relaying the enclave's output (or adds an
-                // "esrWalletAddress" field) it is picked up here and written to a
-                // sibling file the caller reads -- no other changes needed. Until
-                // then, ESR projects extract locally on an SGX host once to learn
-                // the address (publish then persists it).
-                if (checkResponse.esrWalletAddress) {
-                    console.log("ESR Wallet Address:", checkResponse.esrWalletAddress);
-                    fs.writeFileSync('ESR_WALLET_ADDRESS.txt', checkResponse.esrWalletAddress);
+                const answer = answerOf(checkResponse);
+                console.log("Public Key:", answer.certificate);
+                // The certificate, the suite-2 key's line as the harvest
+                // printed it (absent where the output held none) and the ESR
+                // wallet's address, each in a file of its own the publish reads.
+                fs.writeFileSync('PUBLIC_KEY.txt', answer.certificate);
+                if (answer.keyLine) fs.writeFileSync('SUITE2_KEY.txt', answer.keyLine);
+                if (answer.esrWalletAddress) {
+                    console.log("ESR Wallet Address:", answer.esrWalletAddress);
+                    fs.writeFileSync('ESR_WALLET_ADDRESS.txt', answer.esrWalletAddress);
                 }
                 break;
             }
@@ -179,4 +187,4 @@ async function main() {
 
 if (require.main === module) main();
 
-module.exports = { queueImage, checkIpfsHashStatus, CHAIN_ROW_GRACE_SECONDS, POLL_SECONDS, RESUBMIT_GRACE_SECONDS, REQUEST_TIMEOUT_MS };
+module.exports = { queueImage, checkIpfsHashStatus, answerOf, CHAIN_ROW_GRACE_SECONDS, POLL_SECONDS, RESUBMIT_GRACE_SECONDS, REQUEST_TIMEOUT_MS };

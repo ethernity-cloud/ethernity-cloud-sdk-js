@@ -157,7 +157,7 @@ class Chain {
         case 'getRewardAddress': return image ? image.rewardAddress : fail('Image not found');
         case 'getImageSession': return image ? image.session : '';
         case 'imageEpcUnits': return contract.epc[args[0]] || 0;
-        case 'imageKeySet': return contract.keySets[args[0]] || '0x';
+        case 'imageKeySet': return contract.noKeySets ? fail('no key sets') : contract.keySets[args[0]] || '0x';
         case 'getLatestImageVersionPublicKey': {
           const hash = (contract.certified[nameKey(args[0])] || []).slice(-1)[0];
           return hash ? [hash, contract.images[hash].cert, contract.images[hash].compose] : fail('Image not found');
@@ -237,7 +237,7 @@ class Chain {
           const at = name.indexOf('_SECURELOCK_');
           if (at > 0) {
             const project = name.slice(0, at);
-            const registry = this.state.registries[lower(contract.imageRegistry)];
+            const registry = state.registries[lower(contract.imageRegistry)];
             const nameOwner = (registry && registry.nameOwners[nameKey(project)]) || ZERO;
             if (lower(nameOwner) !== sender) error('NotImageNameOwner', [project, nameOwner, from]);
           }

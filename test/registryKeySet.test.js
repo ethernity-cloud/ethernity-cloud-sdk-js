@@ -25,10 +25,14 @@ const hex = (value) => Buffer.from(String(value).replace(/^0x/, ''), 'hex');
 const ROOT = path.join(__dirname, '..');
 const { ROADS } = registryKeySet;
 
-test('the road: unsafe on an -unsafe network, attested on a CAS-attested testnet, none elsewhere', () => {
-  assert.equal(registryKeySet.keySetRoad({ casTestnet: false, unsafe: true }), ROADS.unsafe);
-  assert.equal(registryKeySet.keySetRoad({ casTestnet: true, unsafe: false }), ROADS.attested);
-  assert.equal(registryKeySet.keySetRoad({ casTestnet: false, unsafe: false }), ROADS.none);
+test('the road: unsafe on a twin, attested on a row with a SessionRegistry; a row that is neither is refused before docker', () => {
+  const networks = require('../networks.js');
+  assert.equal(registryKeySet.keySetRoad(networks.rowOf('Bloxberg_Testnet_Unsafe')), ROADS.unsafe);
+  assert.equal(registryKeySet.keySetRoad(networks.rowOf('Bloxberg_Testnet')), ROADS.attested);
+  assert.throws(() => registryKeySet.keySetRoad(networks.rowOf('IoTeX_Testnet')), {
+    message: 'IoTeX Testnet has no SessionRegistry and is not an -unsafe network: a securelock of it would sign its own certificate, and such an image gets no key set and no certificate',
+  });
+  assert.deepEqual(Object.keys(ROADS), ['attested', 'unsafe']);
 });
 
 test.describe('the key set of a publish', { skip }, () => {
@@ -41,25 +45,21 @@ test.describe('the key set of a publish', { skip }, () => {
       assert.match(registryKeySet.sessionNameRefusal(ROADS.attested, name), /gets no key-set record/, String(name));
     }
     assert.equal(registryKeySet.sessionNameRefusal(ROADS.unsafe, 'a/b'), null);
-    assert.equal(registryKeySet.sessionNameRefusal(ROADS.none, 'a/b'), null);
   });
 
-  test('the harvest\'s key on the attested and the unsafe road over the file\'s cases; none read on the none road; a key that fails K4 stops', () => {
+  test('the harvest\'s key over the file\'s cases; a key that fails K4 stops', () => {
     for (const c of [...keySet.vectors.harvest.cases, ...keySet.vectors.unsafe.harvest.cases]) {
-      for (const road of [ROADS.attested, ROADS.unsafe]) {
-        const key = registryKeySet.harvestedKey(road, c.output);
-        if (c.expected.key === null) {
-          assert.ok(key instanceof Error, `${c.name} ${road}`);
-          assert.match(key.message, { none: /no SUITE2_KEY:0051: line/, form: /not 3,330 lower-case hex digits/, twoKeys: /two SUITE2_KEY:0051: lines/ }[c.expected.why], c.name);
-        } else {
-          assert.equal(key.toString('hex'), c.expected.key, `${c.name} ${road}`);
-        }
+      const key = registryKeySet.harvestedKey(c.output);
+      if (c.expected.key === null) {
+        assert.ok(key instanceof Error, c.name);
+        assert.match(key.message, { none: /no SUITE2_KEY:0051: line/, form: /not 3,330 lower-case hex digits/, twoKeys: /two SUITE2_KEY:0051: lines/ }[c.expected.why], c.name);
+      } else {
+        assert.equal(key.toString('hex'), c.expected.key, c.name);
       }
-      assert.equal(registryKeySet.harvestedKey(ROADS.none, c.output), null, c.name);
     }
     const bad = Buffer.from(hex(images.securelock.publicKey));
     bad[1664] ^= 0x01;
-    const refused = registryKeySet.harvestedKey(ROADS.attested, `SUITE2_KEY:0051:${bad.toString('hex')}`);
+    const refused = registryKeySet.harvestedKey(`SUITE2_KEY:0051:${bad.toString('hex')}`);
     assert.ok(refused instanceof Error);
     assert.match(refused.message, /fails K4/);
   });
@@ -121,11 +121,15 @@ test.describe('the key set of a publish', { skip }, () => {
       assert.equal(writes.length, 1);
     });
 
-    test('the newest entry of a name holds a key set or not', async () => {
-      Object.assign(state, { latest: { 'spec-app': 'QmSecurelock' }, keySets: { QmSecurelock: value() } });
-      assert.equal(await registryKeySet.newestEntryHoldsKeySet(chain.provider, REGISTRY, 'spec-app'), true);
-      Object.assign(state, { keySets: {} });
-      assert.equal(await registryKeySet.newestEntryHoldsKeySet(chain.provider, REGISTRY, 'spec-app'), false);
+    test('the key set held is read back; the readers\' checks pass the members\' value, K7a without a record, K1 to K5 on the unsafe road', async () => {
+      Object.assign(state, { keySets: { QmSecurelock: value() } });
+      assert.ok((await registryKeySet.heldKeySet(chain.provider, REGISTRY, 'QmSecurelock')).equals(value()));
+      assert.equal((await registryKeySet.heldKeySet(chain.provider, REGISTRY, 'QmOther')).length, 0);
+      assert.equal(registryKeySet.ROADS.unsafe, 'unsafe');
+      const key_set = require('../nodenithy/build/securelock/src/key_set.js');
+      assert.equal(key_set.checkValue(value(), { session: images.securelock.session, record: { version: images.securelock.record.version, key: hex(images.securelock.record.key) } }), null);
+      assert.equal(key_set.checkValue(value(), { session: images.securelock.session, record: { version: 0, key: Buffer.alloc(0) } }), 'K7a');
+      assert.equal(key_set.checkValue(hex(images.unsafeSecurelock.value), { unsafe: true }), null);
     });
   });
 });
@@ -143,22 +147,21 @@ for (const runner of ['nodenithy/run.js', 'pynithy/run.js']) {
     const text = fs.readFileSync(path.join(ROOT, runner), 'utf8');
     const at = (needle, from = 0) => { const i = text.indexOf(needle, from); assert.ok(i >= 0, needle); return i; };
     assert.ok(at('registryKeySet.sessionNameRefusal(keySetRoad, process.env.ENCLAVE_NAME_SECURELOCK)') < at('"registerImage"'));
-    assert.ok(at('const suite2Key = registryKeySet.harvestedKey(keySetRoad, harvestOutput);') < at("fs.writeFileSync('certificate.securelock.crt'"));
+    assert.ok(at('const suite2Key = registryKeySet.harvestedKey(harvestOutput);') < at("fs.writeFileSync('certificate.securelock.crt'"));
     assert.ok(at('"writeKeySet"') < at('"setImageCert"'));
-    assert.ok(at('"checkKeySetName"') < at('"setImageCert"'));
-    assert.doesNotMatch(text, /registerSecureLockImage|"isV2"/);
-    assert.match(text, /harvestOutput = output;/);
-    assert.match(text, /harvestOutput = PUBLIC_KEY_SECURELOCK_RES;/);
+    assert.ok(at('SECURELOCK_CERTIFICATE: ') > at('"setImageCert"'));
+    assert.doesNotMatch(text, /registerSecureLockImage|"isV2"|checkKeySetName|ROADS\.none/);
   });
 }
 
-test('imageRegistry.js, which both image_registry.js copies run: the actions writeKeySet and checkKeySetName; the key set is written through write() on the registry\'s ABI copy, which holds setImageKeySet', () => {
+test('imageRegistry.js, which both image_registry.js copies run: writeKeySet writes through write() on the registry\'s ABI copy, reads the key set back and holds it to the readers\' checks; checkKeySetName is gone', () => {
   assert.equal(fs.readFileSync(path.join(ROOT, 'nodenithy/run/image_registry.js'), 'utf8'),
     fs.readFileSync(path.join(ROOT, 'pynithy/run/image_registry.js'), 'utf8'));
   const a = fs.readFileSync(path.join(ROOT, 'imageRegistry.js'), 'utf8');
   assert.match(a, /if \(action === 'writeKeySet'\) \{/);
-  assert.match(a, /if \(action === 'checkKeySetName'\) \{/);
+  assert.doesNotMatch(a, /checkKeySetName|newestEntryHoldsKeySet/);
   assert.match(a, /\(method, \.\.\.args\) => imageRegistry\.write\(method, \.\.\.args\)\);\n\s+console\.log\(`The suite-2 key set/);
+  assert.ok(a.indexOf('await waitForKeySet(') < a.indexOf('registryKeySet.readerRefusal('));
   const abi = JSON.parse(fs.readFileSync(path.join(ROOT, 'nodenithy/run/image_registry.abi'), 'utf8'));
   for (const name of ['setImageKeySet', 'imageKeySet', 'getLatestImageVersionPublicKey', 'KeySetRefused']) {
     assert.ok(abi.some((e) => e.name === name), name);

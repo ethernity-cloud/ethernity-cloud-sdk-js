@@ -4,6 +4,7 @@ const path = require('path');
 require('dotenv').config();
 const { requireNetwork } = require('./poxCheck.js');
 const { BUILD_RECORD } = require('./publishChecks.js');
+const { exitOnHelp } = require('./commandHelp.js');
 
 // Increment VERSION on every build, mirroring the Python SDK's build.py
 // (config VERSION += 1). VERSION is the immutable per-build registry channel and
@@ -32,6 +33,7 @@ const bumpVersion = () => {
 };
 
 (async () => {
+    exitOnHelp('ecld-build', process.argv.slice(2));
     // The network is checked before anything else (poxCheck.js): a refused
     // network ends the build with the project as it stands.
     await requireNetwork(process.env);

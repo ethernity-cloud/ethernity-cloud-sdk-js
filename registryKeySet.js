@@ -2,36 +2,34 @@
 
 /* The securelock image's suite-2 key set, which ecld-publish writes into the
  * Image Registry (pox-smart-contract-litvm spec key-set.json registrant,
- * members.recordName, readers; MATCHING-DESIGN.md D303, D308).
+ * members.recordName, readers).
  *
  * The publish's road follows its network:
- *   - attested: a testnet whose validator set is ethernity-cas (a
- *     SessionRegistry and a ValidatorRegistry for the template). The session
- *     name gets a record only where it is 1 to 247 bytes and holds no /, so a
- *     publish of another name stops before the image is registered. The key
- *     is the harvest's; the members' record of the session's value
- *     (identityKey of <session>/keyset/2 at the key store of the
- *     ValidatorRegistry's keyStore()) is waited for as the session is; the
- *     value is built with the record's version and its SHA-256 must be the
- *     record's key;
- *   - unsafe: an -unsafe network. The key is the harvest's, the value takes
- *     keyVersion 1, and no record is read;
- *   - none: any other network. The harvest's line is passed over and no key
- *     set is written; the certificate is not written for a name whose newest
- *     certified entry holds a suite-2 key set.
- * On the attested and the unsafe road the harvest without its line, with a
- * line outside its form or with two lines of different keys stops the
- * publish before the certificate, and so does a key that fails K3 or K4. The
- * key set is written with setImageKeySet(hash, 2, value) after the image's
- * registration and before its certificate; a value written already for the
- * hash and suite 2 is left where it is the same, and stops the publish where
- * it is another. */
+ *   - attested: a row with a SessionRegistry and a ValidatorRegistry, whose
+ *     validator set is ethernity-cas. The session name gets a record only
+ *     where it is 1 to 247 bytes and holds no /, so a publish of another name
+ *     stops before the image is registered. The key is the harvest's; the
+ *     members' record of the session's value (identityKey of
+ *     <session>/keyset/2 at the key store of the ValidatorRegistry's
+ *     keyStore()) is waited for; the value is built with the record's version
+ *     and its SHA-256 must be the record's key;
+ *   - unsafe: a twin. The key is the harvest's, the value takes keyVersion
+ *     1, and no record is read.
+ * A row that is neither has no road: its securelock would sign its own
+ * certificate, and such an image gets no key set and no certificate
+ * (registrant.rule). The harvest without its line, with a line outside its
+ * form or with two lines of different keys stops the publish before the
+ * certificate, and so does a key that fails K3 or K4. The key set is written
+ * with setImageKeySet(hash, 2, value) after the image's registration and
+ * before its certificate; a value written already for the hash and suite 2
+ * is left where it is the same, and stops the publish where it is another.
+ * It is then read back until it is the value written, and held to the
+ * readers' checks before the certificate. */
 
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { ethers } = require('ethers');
-const { isRevert } = require('./revert.js');
 const key_set = require('./nodenithy/build/securelock/src/key_set.js');
 
 // ECImageRegistryV4's ABI as ecld-publish calls it (nodenithy/run/image_registry.abi,
@@ -39,22 +37,24 @@ const key_set = require('./nodenithy/build/securelock/src/key_set.js');
 // imageKeySet, setImageKeySet, getLatestImageVersionPublicKey, KeySetRefused.
 const REGISTRY_ABI = JSON.parse(fs.readFileSync(path.join(__dirname, 'nodenithy', 'run', 'image_registry.abi'), 'utf8'));
 const VALIDATOR_REGISTRY_ABI = ['function keyStore() view returns (address)'];
-// identityKey of ethernity-cas contracts/CasKeyStore.sol (feature/matching
-// 8d3185d): the newest recorded version of a name, its key and the time it
-// was recorded; version 0 and an empty key for none.
+// identityKey of ethernity-cas contracts/CasKeyStore.sol: the newest
+// recorded version of a name, its key and the time it was recorded; version
+// 0 and an empty key for none.
 const KEY_STORE_ABI = ['function identityKey(string name) view returns (uint32 version, bytes publicKey, uint64 recordedAt)'];
 const RECORD_WAIT_MS = 180000;
 const RECORD_POLL_MS = 5000;
 
-const ROADS = Object.freeze({ attested: 'attested', unsafe: 'unsafe', none: 'none' });
+const ROADS = Object.freeze({ attested: 'attested', unsafe: 'unsafe' });
 const bytesOf = (hex) => Buffer.from(ethers.utils.arrayify(hex));
 const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest();
 
-// The road of a publish: casTestnet, its template's validator set is
-// ethernity-cas; unsafe, its network is an -unsafe one.
-function keySetRoad({ casTestnet, unsafe }) {
-  if (unsafe) return ROADS.unsafe;
-  return casTestnet ? ROADS.attested : ROADS.none;
+// The road of a publish on `row`: unsafe on a twin, attested on a row with a
+// SessionRegistry; throws the refusal of any other row.
+function keySetRoad(row) {
+  if (row.twinOf) return ROADS.unsafe;
+  if (row.sessionRegistry) return ROADS.attested;
+  throw new Error(`${row.displayName} has no SessionRegistry and is not an -unsafe network: a securelock of it would sign `
+    + 'its own certificate, and such an image gets no key set and no certificate');
 }
 
 // Why the session name `session` stops a publish on `road`, or null.
@@ -64,11 +64,9 @@ function sessionNameRefusal(road, session) {
     + 'under the session name followed by /keyset/2, a name of 1 to 247 bytes that holds no /): its image would take no order';
 }
 
-// The 1,665-byte key of the harvest's output on `road`: null on the none
-// road; on the others the key, or an Error that names why there is none
-// (none, form, twoKeys) or the check K3 or K4 the key fails.
-function harvestedKey(road, output) {
-  if (road === ROADS.none) return null;
+// The 1,665-byte key of the harvest's output, or an Error that names why
+// there is none (none, form, twoKeys) or the check K3 or K4 the key fails.
+function harvestedKey(output) {
   const read = key_set.readHarvest(output);
   if (read.why === 'none') return new Error('the securelock printed no SUITE2_KEY:0051: line at the harvest: its image would hold no suite-2 key set and take no order');
   if (read.why === 'form') return new Error('the securelock\'s SUITE2_KEY:0051: line is not 3,330 lower-case hex digits');
@@ -131,18 +129,22 @@ async function writeKeySet(provider, registryAddress, ipfsHash, value, write) {
   return 'written';
 }
 
-// Whether the newest certified v3 entry of the securelock name `imageName`
-// holds a suite-2 key set; false where the name has none.
-async function newestEntryHoldsKeySet(provider, registryAddress, imageName) {
-  const registry = new ethers.Contract(registryAddress, REGISTRY_ABI, provider);
-  let hash;
-  try {
-    [hash] = await registry.getLatestImageVersionPublicKey(imageName, 'v3');
-  } catch (e) {
-    if (isRevert(e)) return false;
-    throw e;
-  }
-  return bytesOf(await registry.imageKeySet(hash, key_set.SUITE)).length > 0;
+// The suite-2 key set of `ipfsHash` as the registry holds it (bytes, empty
+// for none).
+async function heldKeySet(provider, registryAddress, ipfsHash) {
+  return bytesOf(await new ethers.Contract(registryAddress, REGISTRY_ABI, provider).imageKeySet(ipfsHash, key_set.SUITE));
+}
+
+// The first of the readers' checks the key set `value` of `ipfsHash` fails
+// on `road`, or null (key_set.js checkValue): on the attested road K1 to K7,
+// with the session the registry records for the image (getImageSession) and
+// the members' record of it at the ValidatorRegistry `validatorRegistry`; on
+// the unsafe road K1 to K5.
+async function readerRefusal(provider, registryAddress, validatorRegistry, road, ipfsHash, value) {
+  if (road === ROADS.unsafe) return key_set.checkValue(value, { unsafe: true });
+  const session = await new ethers.Contract(registryAddress, REGISTRY_ABI, provider).getImageSession(ipfsHash);
+  const record = key_set.recordNameOf(session) === null ? null : await membersRecord(provider, validatorRegistry, session);
+  return key_set.checkValue(value, { session, record });
 }
 
 module.exports = {
@@ -154,5 +156,6 @@ module.exports = {
   waitForRecord,
   keySetValue,
   writeKeySet,
-  newestEntryHoldsKeySet,
+  heldKeySet,
+  readerRefusal,
 };

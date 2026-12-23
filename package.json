@@ -49,6 +49,8 @@
     "imageRegistry.js",
     "fees.js",
     "publishChecks.js",
+    "registration.js",
+    "commandHelp.js",
     "payloadLint.mjs",
     "!**/__pycache__/**",
     "!**/*.pyc"

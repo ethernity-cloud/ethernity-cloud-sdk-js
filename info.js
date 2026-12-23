@@ -48,14 +48,14 @@ const networks = require('./networks.js');
 const NETWORKS = Object.fromEntries(networks.ROWS.map((row) => [row.name.toUpperCase(), {
   type: row.twinOf ? 'unsafe testnet, no CAS' : 'testnet', chainId: row.chainId, rpc: row.rpcUrl,
   protocol: row.pox, imageRegistry: row.imageRegistry, esr: row.stateRegistry,
+  trustedzones: row.trustedzones, twin: Boolean(row.twinOf),
 }]));
 
-const IMAGE_REGISTRY_ABI = [
-  'function imageDetails(string) view returns (address owner, string ipfsHash, string version, string session, uint256 fee, address rewardAddress, bool validated, bool published, string certPublicKey, string dockerComposeHash, string name)',
-  'function trustedZoneImageDetails(string) view returns (address owner, string ipfsHash, string version, string session, uint256 fee, address rewardAddress, bool validated, bool published, string certPublicKey, string dockerComposeHash, string name)',
-  'function imageVersions(string, uint256) view returns (string)',
-  'function trustedZoneImageVersions(string, uint256) view returns (string)',
-];
+// ECImageRegistryV4's ABI (nodenithy/run/image_registry.abi), which sets
+// neither `validated` nor `published`: an image is published where it holds
+// its certificate, its suite-2 key set and, on a row that is no twin, its
+// session.
+const { REGISTRY_ABI: IMAGE_REGISTRY_ABI } = require('./imageRegistry.js');
 
 // The EnclaveStateRegistry's ABI the securelock carries (pox-smart-contract-litvm
 // abi/EnclaveStateRegistry.json at 33153c03, byte for byte); the registry
@@ -110,43 +110,49 @@ function pointerCid(kind, digest) {
   }
 }
 
-function decodeDetails(d, fallbackName) {
+// The record of the image `hash` as V4 holds it: `d` its details, `session`
+// the session the registry binds it to, `keySet` whether it holds a suite-2
+// key set; published where it is certified with its key set and, on a row
+// that is no twin, its session.
+function decodeDetails(d, fallbackName, { session, keySet, twin }) {
+  const certified = Boolean(d.certPublicKey);
   return {
     name: d.name || fallbackName,
-    published: Boolean(d.published),
-    validated: Boolean(d.validated),
+    published: certified && keySet && (twin || Boolean(session)),
+    certified,
+    key_set: keySet,
+    session: session || null,
     image_ipfs_hash: d.ipfsHash || null,
     image_version: d.version || null,
     reward_address: d.rewardAddress,
     owner: d.owner,
     docker_compose_hash: d.dockerComposeHash || null,
-    attestation_session: Boolean(d.session),
-    cert_present: Boolean(d.certPublicKey),
   };
 }
 
-async function lookupRegistration(reg, kind, ipfs, name) {
-  const detailsFn = kind === 'trustedzone' ? 'trustedZoneImageDetails' : 'imageDetails';
-  const versionsFn = kind === 'trustedzone' ? 'trustedZoneImageVersions' : 'imageVersions';
-  if (ipfs) {
-    try { return decodeDetails(await reg[detailsFn](ipfs), ipfs); }
-    catch (e) { return { found: false, error: e.message }; }
-  }
-  if (name) {
-    let latest = null;
-    for (let i = 0; i < 64; i += 1) {
-      let v;
-      try { v = await reg[versionsFn](name, i); } catch (e) { break; }
-      if (!v) break;
-      latest = v;
+// The registration of `kind` (securelock or trustedzone): the image `ipfs`,
+// else the newest certified image of `name`, the securelock's under its
+// project's name, the trustedzone's under the row's trustedzone name as the
+// publish admits it.
+async function lookupRegistration(reg, net, kind, ipfs, name) {
+  const trustedzone = kind === 'trustedzone';
+  try {
+    let hash = ipfs;
+    if (!hash && name) {
+      try {
+        [hash] = await (trustedzone ? reg.getLatestTrustedZoneImageCertPublicKey(name, 'v3') : reg.getLatestImageVersionPublicKey(name, 'v3'));
+      } catch (e) {
+        return { found: false, note: `no certified image of '${name}' on this network` };
+      }
     }
-    if (latest) {
-      try { return decodeDetails(await reg[detailsFn](latest), name); }
-      catch (e) { return { found: false, error: e.message }; }
-    }
-    return { found: false, note: `no registered version for name '${name}' -- the Image Registry is keyed by image IPFS hash; pass --ipfs <hash>` };
+    if (!hash) return { found: false, note: 'no --ipfs or --name to look up' };
+    const d = await (trustedzone ? reg.trustedZoneImageDetails(hash) : reg.imageDetails(hash));
+    const session = await (trustedzone ? reg.getTrustedZoneImageSession(hash) : reg.getImageSession(hash));
+    const keySet = ethers.utils.arrayify(await (trustedzone ? reg.trustedZoneImageKeySet(hash, 2) : reg.imageKeySet(hash, 2))).length > 0;
+    return decodeDetails(d, name || hash, { session, keySet, twin: net.twin });
+  } catch (e) {
+    return { found: false, error: e.message };
   }
-  return { found: false, note: 'no --ipfs or --name to look up' };
 }
 
 async function sectionNetwork(prov, name, net) {
@@ -168,7 +174,7 @@ async function sectionNetwork(prov, name, net) {
 async function sectionRegistration(prov, net, kind, ipfs, name) {
   if (!net.imageRegistry) return { note: 'no image registry on this network' };
   const reg = new ethers.Contract(net.imageRegistry, IMAGE_REGISTRY_ABI, prov);
-  return lookupRegistration(reg, kind, ipfs, name);
+  return lookupRegistration(reg, net, kind, ipfs, name);
 }
 
 async function sectionEsr(prov, net, enclaveWallet, eventsN) {
@@ -332,12 +338,12 @@ function printFull(info) {
   for (const [label, key] of [['TRUSTEDZONE', 'trustedzone'], ['SECURELOCK', 'securelock']]) {
     const r = info[key] || {};
     console.log(label);
-    if (r.published || r.validated || r.image_ipfs_hash) {
-      console.log(`  published:    ${r.published ? 'yes' : 'no'}   validated: ${r.validated ? 'yes' : 'no'}`);
+    if (r.image_ipfs_hash) {
+      console.log(`  published:    ${r.published ? 'yes' : 'no'}   certified: ${r.certified ? 'yes' : 'no'}   key set: ${r.key_set ? 'yes' : 'no'}`);
       console.log(`  image hash:   ${r.image_ipfs_hash}`);
       console.log(`  version:      ${r.image_version}`);
       console.log(`  reward addr:  ${r.reward_address}`);
-      console.log(`  attestation:  ${r.attestation_session ? 'MRENCLAVE session present' : 'none'}`);
+      console.log(`  session:      ${r.session || 'none'}`);
     } else {
       console.log(`  not found     (${r.error || r.note || 'not registered'})`);
     }
@@ -368,6 +374,8 @@ async function main() {
   const ipfs = args.ipfs || process.env.IPFS_HASH || null;
   // <PROJECT_NAME>-unsafe on an -unsafe network, which is how publish registers it.
   const projName = args.name || casConfig.nameOnNetwork(process.env.PROJECT_NAME, netName) || null;
+  // The network's trustedzone of the project's template, as the publish admits it.
+  const trustedzone = [args.ipfs || null, args.name || net.trustedzones[process.env.SERVICE_TYPE] || net.trustedzones.Nodenithy];
 
   if (section === 'esr') {
     args.esrCmd = args._[1];
@@ -376,7 +384,7 @@ async function main() {
     return;
   }
   if (section === 'network') { emit(await sectionNetwork(prov, netName, net), args.json); return; }
-  if (section === 'trustedzone') { emit(await sectionRegistration(prov, net, 'trustedzone', ipfs, projName), args.json); return; }
+  if (section === 'trustedzone') { emit(await sectionRegistration(prov, net, 'trustedzone', ...trustedzone), args.json); return; }
   if (section === 'securelock') { emit(await sectionRegistration(prov, net, 'securelock', ipfs, projName), args.json); return; }
   if (section === 'execution') {
     const x = sectionExecution(process.env);
@@ -387,7 +395,7 @@ async function main() {
   const info = {
     project: { name: projName || '(unknown)', dapp_type: process.env.SERVICE_TYPE || process.env.DAPP_TYPE, version: process.env.VERSION },
     network: await sectionNetwork(prov, netName, net),
-    trustedzone: await sectionRegistration(prov, net, 'trustedzone', ipfs, projName),
+    trustedzone: await sectionRegistration(prov, net, 'trustedzone', ...trustedzone),
     securelock: await sectionRegistration(prov, net, 'securelock', ipfs, projName),
     esr: await sectionEsr(prov, net, args.enclave || null, parseInt(args.events || 10, 10)),
     execution: sectionExecution(process.env),
@@ -398,7 +406,7 @@ async function main() {
   printFull(info);
 }
 
-module.exports = { lastLogs, LOG_CHUNK_BLOCKS, sectionEsr, esrQuery, resolveNetwork };
+module.exports = { lastLogs, LOG_CHUNK_BLOCKS, sectionEsr, esrQuery, resolveNetwork, sectionRegistration };
 
 if (require.main === module) {
   main().catch((e) => { console.error(`ecld-info: ${e.message}`); process.exit(1); });

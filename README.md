@@ -172,13 +172,41 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   npm run ecld-publish
   ```
   Required after build, to build and integrate the secure certificates that will be used during executions and to register the project to the Ethernity Cloud Image Register.
+  Before its first send the publish checks, in this order, and ends with
+  nothing sent at the first that fails: the network against its PoX; the
+  key; the fee (`DEVELOPER_FEE`, at most the registry's `maximumFee()`); the
+  wallet's balance, which has to cover the publish's 4,000,000 gas at the fee
+  ceiling (on the bloxberg testnet 8,000,000,000,000 wei); the name's owner;
+  the build's records (the securelock's, the trustedzone's and its target);
+  whether the registry is seeding; `ECLD_EPC_MIB`; the session name; the
+  bundled trustedzone (the tree serves the recorded digest, it measures what
+  it is signed with and the build recorded, and its network admits that
+  measurement: listed by the rules of its session, on a twin recorded by the
+  newest certificate of its name); that the session name's latest version
+  holds no other body; and that the registry holds suite-2 key sets. Then,
+  in this order: `registerImage` with the reward address `REWARD_ADDRESS`
+  names (set where it differs); the EPC need; the upload; the session's
+  registration; the members' record of the session's key set, awaited up to
+  1,800 s with a line a minute; the harvest; `setImageKeySet`, read back
+  until it is the value written and held to the readers' checks; the wait
+  until the network's IPFS node holds the tree and the compose pinned
+  (`pin/ls` every 30 s up to 3,600 s, on `https://ipfs.ethernity.cloud` with
+  `IPFS_TOKEN` where the publish runs its own IPFS node, on your own API
+  otherwise); `setImageCert`, the PEM block alone; `linkImage`. A read made
+  directly after a mined send that answers the state before it (the reward
+  address, the EPC write, the session's registration) is made again every
+  15 s for 600 s. A publish that stopped is run again and goes on: each step
+  that stands on chain is passed over, and an image already certified goes
+  on to its link. The tree is never written after the build. A send on a
+  legacy row carries the row's gas price; on an EIP-1559 row the latest
+  block's base fee and a tenth of it plus the row's priority fee, never
+  above `ECLD_MAX_FEE_PER_GAS` (whole gwei) or the row's ceiling.
   The publish first reads whether the network's image registry is seeding
   the owners of its securelock names (ECImageRegistryV4's `seedingOpen()`):
   such a registry refuses every securelock registration with `SeedingOpen()`
   until its owner closes seeding, so the publish stops there, naming
   `SeedingOpen()`, before anything is started; it stops too when the
-  registry's answer cannot be read. A registry without seeding (V1 to V3)
-  takes the publish.
+  registry's answer cannot be read.
   `ECLD_EPC_MIB` (the environment or `.env`) is the EPC your securelock's
   work needs, in MiB, a whole number of 1 to 4,194,240; the publish stops at
   its start on any other value. Rounded up to units of 64 MiB, a need above
@@ -188,28 +216,37 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   need. A need of one unit (64 MiB, or the setting left out) records none. The
   record is written once: a publish of an image whose recorded need equals
   the setting leaves it, and one whose recorded need differs stops, naming
-  both. A registry without the record (V1 to V3) records no need, and the
-  publish says so when the setting states one above a unit.
+  both.
   The securelock's suite-2 key set (pox-smart-contract-litvm
   `spec/key-set.json`): the securelock prints `SUITE2_KEY:0051:` and its
   1,665-byte public key in hex where it prints its certificate, and the
   publish reads that line from the same output (or from the extraction
-  service's answer). On a CAS-attested testnet it stops before anything is
+  service's answer, its member `suite2Key`; the certificate is its member
+  `publicKey`). On a CAS-attested network it stops before anything is
   registered when the session name is not 1 to 247 bytes or holds a `/` (the
   members record a key set under `<session>/keyset/2`), waits for the
-  members' record of the session's key set as it waits for the session, builds
-  the value at the record's version and requires its SHA-256 to be the
-  record's key; on an `-unsafe` network it builds the value at keyVersion 1
-  and reads no record. On both it stops before the certificate when the
-  output holds no such line, a line of another form or two different keys,
-  and when the key fails the value's checks, and it writes the key set with
-  `setImageKeySet` after the image's registration and before its
-  certificate (a value already held is kept where it is the same and stops
-  the publish where it is another); a registry that records an image only
-  with its certificate (V1) holds no key set, and the publish registers
-  nothing there. On any other network the line is passed over and no key set
-  is written, and no certificate is written under a name whose newest entry
-  holds one.
+  members' record of the session's key set, builds the value at the record's
+  version and requires its SHA-256 to be the record's key; on an `-unsafe`
+  network it builds the value at keyVersion 1 and reads no record. On both it
+  stops before the certificate when the output holds no such line, a line of
+  another form or two different keys, and when the key fails the value's
+  checks, and it writes the key set with `setImageKeySet` after the image's
+  registration and before its certificate (a value already held is kept
+  where it is the same and stops the publish where it is another). A network
+  that is neither has no securelock of its own: its image would sign its own
+  certificate, and such an image gets no key set and no certificate.
+  The local harvest runs `docker-compose run --rm --name
+  ecld-harvest-<project> etny-securelock`, the container removed before and
+  after, and reads its output as it comes; it ends once the output holds the
+  certificate and the key's line, or after 900 s. A harvest refused because
+  the members do not hold the session yet is tried again inside the
+  members' bound; any other failure ends the publish with the output's last
+  lines. The extraction service is used on an `-unsafe` network alone, where
+  the machine has no SGX device: asked on a terminal (`ECLD_ASSUME_YES` of
+  `1`, `true` or `yes`, in any case, answers yes; any other text is no), used
+  without a question where `ECLD_REMOTE_CERT_EXTRACTION=always`; without a
+  terminal the question cannot be asked and the publish ends with status 2,
+  and an answer of no ends it with status 1.
   The publish measures the securelock out of the project's own `registry/`
   tree, served by a registry container of its own (`ecld-registry-<project>`,
   on a loopback port chosen free) and not out of the machine's
@@ -223,8 +260,12 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   `DEVELOPER_FEE` in `.env` is your fee as the image's publisher, in percent of
   each task's base price (the node's price): the network adds it to what the
   dApp user pays and pays it to the image's reward address when the task is
-  validated. Default 0; the registry accepts up to 15, and the fee is fixed
-  once the image is registered. The reward address is the publishing wallet
+  validated. The registry takes at most its `maximumFee()` (15), which the
+  publish reads before anything is started: unset or empty, the fee is asked
+  on a terminal (an empty answer is 0, an answer that is no whole number from
+  0 to the bound is asked again) and is 0 without one; set to anything else
+  than such a number, it ends the publish. The fee is fixed once the image is
+  registered. The reward address is the publishing wallet
   unless `REWARD_ADDRESS` names another one; the image's owner can change it
   later with the registry's `changeImageRewardAddress`.
 
@@ -258,14 +299,15 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   `ipfs.ethernity.cloud` takes no adds or pins without a writer token. With
   no API of your own the publish runs its own IPFS node in docker
   (`ipfs/kubo`), adds the image and its compose there and peers it with the
-  network's bootnode, which pins every registered image. On a network whose
-  image registry records images
-  before their certificate (the bloxberg testnet), the publish registers the
-  image from your wallet first (`registerImage`, with your node's address),
-  has the certificate extracted (on your SGX host, or by
-  publickey.ethernity.cloud, which fetches the image from your node or the
-  bootnode and reports its progress) and writes it from the same wallet
-  (`setImageCert`). Keep the publish running until it prints the registration:
+  network's bootnode, which pins every registered image. The publish
+  registers the image from your wallet first (`registerImage`, with your
+  node's address), has the certificate extracted (on your SGX host, or on an
+  `-unsafe` network by publickey.ethernity.cloud, which fetches the image
+  from your node or the bootnode and reports its progress), waits until the
+  network's IPFS node holds the tree and the compose pinned, and writes the
+  certificate from the same wallet (`setImageCert`); a wait that passes its
+  3,600 s ends the publish, which goes on from there when it is run again.
+  Keep the publish running until it prints the registration:
   your node is the image's first source, and the registration names its peer
   id. A publish that ends between the registration and the certificate (an
   extraction that failed, a bootnode pin that timed out, Ctrl+C) leaves its
@@ -280,11 +322,11 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   build. `ECLD_KUBO_SWARM_PORT` (default 4001) is the port your node
   listens on when it is free; when another container holds it published, the
   node runs without it and is reached over the connection it opens to the
-  bootnode. `ECLD_ASSUME_YES=1`
-  accepts the extraction-service prompt without asking, for a publish run
-  from a script. On a two-step registry the publish waits up to three
-  minutes for the service to queue the image from the chain event before
-  posting the hash itself.
+  bootnode. The publish waits up to three minutes for the extraction
+  service to queue the image from the chain event before posting the hash
+  itself. A publish asked for `--help` prints its use and writes nothing; an
+  interrupt, end or hang-up signal ends it as it ends its run, the
+  containers stopped.
 
 - **Test (local, no chain)**: To run your backend locally with the enclave's own
   executor — no SGX, no gas, instant — run:

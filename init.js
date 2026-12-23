@@ -5,6 +5,7 @@ const path = require("path");
 const casConfig = require("./cas/config.js");
 const execution = require("./execution.js");
 const networks = require("./networks.js");
+const { exitOnHelp } = require("./commandHelp.js");
 
 // The prompt, opened by main.
 let rl = null;
@@ -322,6 +323,7 @@ const printIntro = () => {
 };
 
 const main = async () => {
+  exitOnHelp("ecld-init", process.argv.slice(2));
   rl = readline.createInterface({
     input: process.stdin,
     output: process.stdout,

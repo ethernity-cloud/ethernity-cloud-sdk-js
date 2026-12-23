@@ -12,6 +12,7 @@
  * list of the rows and the 1.x line, and a row that holds no image registry
  * ends it with no read made. */
 
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { ethers } = require('ethers');
@@ -19,6 +20,7 @@ const networks = require('./networks.js');
 const poxCheck = require('./poxCheck.js');
 const fees = require('./fees.js');
 const { noKeySets } = require('./publishChecks.js');
+const { untilCurrent, waitForKeySet } = require('./registration.js');
 const { isRevert, revertReason } = require('./revert.js');
 const { seedingOpen, seedingRefusal } = require('./registrySeeding.js');
 const { EPC_SETTING, epcUnitsOfSetting, recordEpcNeed } = require('./registryEpc.js');
@@ -104,8 +106,12 @@ class ImageRegistry {
 
   // Where the image's developer fee is paid. The registry records the
   // publishing wallet at registration; only the image's owner changes it.
-  async setRewardAddress(ipfsHash, rewardAddress) {
-    const current = await this.contract.getRewardAddress(ipfsHash);
+  // Read directly after the registration, `Image not found` is an answer
+  // from the state before it and is read again (registration.js
+  // untilCurrent, `retry` its clock and sleep).
+  async setRewardAddress(ipfsHash, rewardAddress, retry = {}) {
+    const current = await untilCurrent(() => this.contract.getRewardAddress(ipfsHash),
+      (e) => /Image not found/.test(e.reason || e.message || ''), retry);
     if (current.toLowerCase() === rewardAddress.toLowerCase()) {
       console.log(`Reward address is already ${rewardAddress}`);
       return;
@@ -294,9 +300,12 @@ async function main(argv, env) {
     // answer cannot be read.
     if (action === 'recordEpcNeed') {
       try {
+        // Simulated directly after the registration, ImageEpcRefused(hash,
+        // 1) is an answer from the state before it, and is made again.
+        const refusedOne = `ImageEpcRefused(${env.IPFS_HASH || ''}, 1)`;
         const told = await recordEpcNeed(imageRegistry.provider, registryAddress,
           env.IPFS_HASH || '', epcUnitsOfSetting(env[EPC_SETTING]),
-          (method, ...args) => imageRegistry.write(method, ...args));
+          (method, ...args) => untilCurrent(() => imageRegistry.write(method, ...args), (e) => e.message.endsWith(refusedOne)));
         if (told) console.log(told);
       } catch (e) {
         console.error(`Error: ${e.message}`);
@@ -322,35 +331,38 @@ async function main(argv, env) {
         }
         const value = registryKeySet.keySetValue(road, key, record);
         if (value instanceof Error) throw value;
-        const done = await registryKeySet.writeKeySet(imageRegistry.provider, registryAddress, env.IPFS_HASH || '', value,
+        const hash = env.IPFS_HASH || '';
+        const done = await registryKeySet.writeKeySet(imageRegistry.provider, registryAddress, hash, value,
           (method, ...args) => imageRegistry.write(method, ...args));
-        console.log(`The suite-2 key set of ${env.IPFS_HASH} is ${done} (keyVersion ${value.readUInt32BE(6)}).`);
+        console.log(`The suite-2 key set of ${hash} is ${done} (keyVersion ${value.readUInt32BE(6)}).`);
+        // Read back until it is the value written (a replica behind answers
+        // the state before the write), then held to the readers' checks.
+        console.log(await waitForKeySet(() => registryKeySet.heldKeySet(imageRegistry.provider, registryAddress, hash), hash, value,
+          { digest: (bytes) => crypto.createHash('sha256').update(bytes).digest('hex') }));
+        const refusal = await registryKeySet.readerRefusal(imageRegistry.provider, registryAddress, row.validatorRegistry, road, hash, value);
+        if (refusal !== null) {
+          console.error(`Error: The image's suite-2 key set fails ${refusal}: the image takes no order`);
+          process.exit(1);
+        }
+        console.log('The image\'s suite-2 key set passes the readers\' checks.');
       } catch (e) {
         console.error(`Error: the suite-2 key set is not written: ${e.message}`);
         process.exit(1);
       }
       process.exit(0);
     }
-    // Exits 1 where the newest certified entry of the securelock name
-    // PROJECT_NAME holds a suite-2 key set: a publish that writes none
-    // writes no certificate under such a name.
-    if (action === 'checkKeySetName') {
-      try {
-        if (await registryKeySet.newestEntryHoldsKeySet(imageRegistry.provider, registryAddress, projectName)) {
-          console.error(`Error: the newest entry of ${projectName} holds a suite-2 key set, and this publish writes none: no certificate is written.`);
-          process.exit(1);
-        }
-      } catch (e) {
-        console.error(`Could not read the key set of ${projectName}'s newest entry: ${e.reason || e.message}`);
-        process.exit(1);
-      }
+    // Prints true where the image IPFS_HASH holds its certificate, else
+    // false.
+    if (action === 'certified') {
+      const details = await imageRegistry.contract.imageDetails(env.IPFS_HASH || '');
+      console.log(String(Boolean(details.certPublicKey)));
       process.exit(0);
     }
-    // Write the extracted certificate of a registered image.
+    // Write the certificate SECURELOCK_CERTIFICATE (its PEM block) of the
+    // registered image IPFS_HASH.
     if (action === 'setImageCert') {
       try {
-        const cert = fs.readFileSync('./registry/certificate.securelock.crt', 'utf8');
-        await imageRegistry.setImageCert(env.IPFS_HASH || '', cert);
+        await imageRegistry.setImageCert(env.IPFS_HASH || '', env.SECURELOCK_CERTIFICATE || '');
       } catch (e) {
         console.error(`Could not register the certificate: ${e.reason || e.message}`);
         process.exit(1);

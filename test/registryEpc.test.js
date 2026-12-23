@@ -147,7 +147,8 @@ test('both image_registry.js copies are one file, whose recordEpcNeed (imageRegi
   const src = fs.readFileSync(path.join(__dirname, '..', 'imageRegistry.js'), 'utf8');
   const action = src.slice(src.indexOf("if (action === 'recordEpcNeed')"), src.indexOf("if (action === 'writeKeySet')"));
   assert.ok(action.includes("env.IPFS_HASH || '', epcUnitsOfSetting(env[EPC_SETTING]),"));
-  assert.ok(action.includes("(method, ...args) => imageRegistry.write(method, ...args));"));
+  assert.ok(action.includes("(method, ...args) => untilCurrent(() => imageRegistry.write(method, ...args), (e) => e.message.endsWith(refusedOne)));"));
+  assert.ok(action.includes('const refusedOne = `ImageEpcRefused(${env.IPFS_HASH || \'\'}, 1)`;'));
   assert.ok(/\} catch \(e\) \{\n\s*console\.error\(`Error: \$\{e\.message\}`\);\n\s*process\.exit\(1\);/.test(action));
 });
 

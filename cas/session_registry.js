@@ -24,6 +24,7 @@ const axios = require('axios');
 const { ethers } = require('ethers');
 const { isRevert, revertReason } = require('../revert.js');
 const fees = require('../fees.js');
+const { untilCurrent } = require('../registration.js');
 
 // The forms of a SessionRegistry's `rules`, numbered as its RULES_FORM()
 // numbers them.
@@ -216,21 +217,24 @@ async function latestRecord(reg, name) {
 
 // Send `method(...args)` to the registry of `row`. It is simulated first, so
 // a call the registry refuses stops with the registry's reason (`refused`
-// names the call), then sent with its gas estimate plus 30% (a
+// names the call; a refusal `stale(message)` tells answered from the state
+// before a mined send is made again, `retry` the clock and sleep), then sent with its gas estimate plus 30% (a
 // registration's cost grows with the length of the name) at the row's fee
 // (fees.js sendFee). The wallet signs for the chain its RPC serves (ethers
 // takes no chainId override on a contract call), so an RPC serving another
 // chain than the row's is refused before anything is sent.
-async function send(reg, row, refused, method, ...args) {
+async function send(reg, row, refused, method, args, stale = () => false, retry = {}) {
   const { chainId: served } = await reg.provider.getNetwork();
   if (served !== row.chainId) {
     throw new Error(`SessionRegistry: the RPC serves chain ${served}, not ${row.chainId}`);
   }
-  try {
-    await reg.callStatic[method](...args);
-  } catch (e) {
-    throw new Error(`SessionRegistry refuses ${refused}: ${revertReason(e, reg.interface)}`);
-  }
+  await untilCurrent(async () => {
+    try {
+      await reg.callStatic[method](...args);
+    } catch (e) {
+      throw new Error(`SessionRegistry refuses ${refused}: ${revertReason(e, reg.interface)}`);
+    }
+  }, (e) => stale(e.message), retry);
   const gas = await reg.estimateGas[method](...args);
   const tx = await reg[method](...args, { gasLimit: gas.mul(13).div(10), ...(await fees.sendFee(reg.provider, row)) });
   const rcpt = await tx.wait();
@@ -242,8 +246,11 @@ async function send(reg, row, refused, method, ...args) {
 // SessionRegistry of `row`, its rules in the row's rules form (1 or 2).
 // Returns {name, hash, cid, registered}: `registered` is false when the
 // chain already held these exact bytes as the name's latest version,
-// registered by this wallet.
-async function register(row, key, body, ipfsApiUrl, imageCid = '', ipfsToken = '') {
+// registered by this wallet. A simulation that answers the name's project
+// without an owner (NotImageNameOwner(project, 0x0, caller)) answers from
+// the state before the image's registration, and is made again
+// (registration.js untilCurrent, `retry` its clock and sleep).
+async function register(row, key, body, ipfsApiUrl, imageCid = '', ipfsToken = '', retry = {}) {
   const form = formOf(row.rulesForm);
   const { name, rules } = rulesOf(body.toString('utf8'), form);
   if (!name) throw new Error('the session body has no `name:`');
@@ -255,7 +262,8 @@ async function register(row, key, body, ipfsApiUrl, imageCid = '', ipfsToken = '
   if (latest && latest.hash === hash && latest.creator.toLowerCase() === (await reg.signer.getAddress()).toLowerCase()) {
     return { name, hash, cid, registered: false };
   }
-  await send(reg, row, name, 'register', hash, name, cid, imageCid, HASH_ALGO_SHA256, rules);
+  const unowned = new RegExp(`NotImageNameOwner\\([^,]*, ${ethers.constants.AddressZero}, `, 'i');
+  await send(reg, row, name, 'register', [hash, name, cid, imageCid, HASH_ALGO_SHA256, rules], (message) => unowned.test(message), retry);
   return { name, hash, cid, registered: true };
 }
 
@@ -297,7 +305,7 @@ async function linkImage(row, key, name, imageCid, waitMs = 600000) {
     await sleep(15000);
     latest = await latestRecord(reg, name);
   }
-  await send(reg, row, `the link of ${name}`, 'linkImage', latest.id, imageCid);
+  await send(reg, row, `the link of ${name}`, 'linkImage', [latest.id, imageCid]);
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

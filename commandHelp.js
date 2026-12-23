@@ -1,0 +1,35 @@
+'use strict';
+
+// The use of ecld-init, ecld-build and ecld-publish, printed for --help or
+// -h before anything is read from a chain or written to the project.
+const USAGE = {
+  'ecld-init': [
+    'Usage: ecld-init',
+    'Sets the project up in the current directory: its name, its template (Nodenithy, Pynithy), its network (a row of',
+    'this release\'s PoX 2.0 networks), its IPFS API, the Hello World template, saved state and the order\'s execution.',
+    'Run again, it keeps each file that stands and VERSION.',
+  ],
+  'ecld-build': [
+    'Usage: ecld-build',
+    'Checks the network against its PoX, counts VERSION on and builds the securelock with the network\'s trustedzone',
+    'into registry/, recording the build in .env.',
+  ],
+  'ecld-publish': [
+    'Usage: ecld-publish',
+    'Checks the network, the wallet\'s balance and the name\'s owner, then registers the build\'s image, its session,',
+    'its key set and its certificate on the network. A publish that stopped goes on where it stood when run again.',
+    'ECLD_PRIVATE_KEY (and ECLD_KEY_PASSWORD) give the key without a terminal; DEVELOPER_FEE the publisher\'s fee;',
+    'ECLD_ASSUME_YES (1, true or yes) answers the question of the extraction service; ECLD_REMOTE_CERT_EXTRACTION=always',
+    'uses it without a terminal.',
+  ],
+};
+
+// Prints the use of `command` and ends the process with status 0 where
+// `argv` asks for it.
+function exitOnHelp(command, argv) {
+  if (!argv.includes('--help') && !argv.includes('-h')) return;
+  console.log(USAGE[command].join('\n'));
+  process.exit(0);
+}
+
+module.exports = { USAGE, exitOnHelp };

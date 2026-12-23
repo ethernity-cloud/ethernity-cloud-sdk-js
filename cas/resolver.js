@@ -11,9 +11,10 @@
 // they run the compose, and a rerun of the same publish renders the same
 // compose while the validator set is unchanged.
 //
-// Multiaddrs advertise the ENCLAVE port; the REST port follows the pairing
-// convention rest = 9081 + (enclave - 19765). Enclave ports outside
-// [19765, 19965) fall back to REST 9081.
+// Multiaddrs advertise the ENCLAVE port; the REST port is the members' rule
+// for every enclave port, rest = 8081 + (enclave - 18765), and an endpoint
+// whose rule gives a port below 1 or above 65,535 has none and is passed
+// over.
 //
 // ECLD_CAS_ADDR=host:port overrides resolution.
 const axios = require('axios');
@@ -27,8 +28,8 @@ const REGISTRY_ABI = [
 ];
 const STORE_ABI = ['function multiaddrsOf(address) view returns (string[])'];
 
-const ENCLAVE_PORT_BASE = 19765;
-const REST_PORT_BASE = 9081;
+const ENCLAVE_PORT_BASE = 18765;
+const REST_PORT_BASE = 8081;
 
 // "/dns4|dns|ip4|ip6/HOST/tcp/PORT" -> {host, port}; anything else null.
 function parseMultiaddr(ma) {
@@ -37,14 +38,14 @@ function parseMultiaddr(ma) {
   if (!['dns4', 'dns6', 'dns', 'ip4', 'ip6'].includes(parts[0])) return null;
   const port = Number(parts[3]);
   if (!Number.isInteger(port)) return null;
-  return { host: parts[1], port };
+  return { protocol: parts[0], host: parts[1], port };
 }
 
+// The REST port of the enclave port `enclavePort`, or null where the rule
+// gives none.
 function restPortFor(enclavePort) {
-  if (enclavePort >= ENCLAVE_PORT_BASE && enclavePort < ENCLAVE_PORT_BASE + 200) {
-    return REST_PORT_BASE + (enclavePort - ENCLAVE_PORT_BASE);
-  }
-  return REST_PORT_BASE;
+  const rest = REST_PORT_BASE + (enclavePort - ENCLAVE_PORT_BASE);
+  return rest >= 1 && rest <= 65535 ? rest : null;
 }
 
 // The address the CAS REST port reports for itself, or null when it did not answer.
@@ -82,7 +83,7 @@ async function resolveCas(rpcUrl, registryAddress, probeTimeoutMs = 10000, start
   const offset = startAt === null ? Math.floor(Math.random() * set.total) : startAt % set.total;
   for (let step = 0; step < set.total; step++) {
     for (const { host, port } of await endpointsOf(set, (offset + step) % set.total)) {
-      if (await identityAnswers(host, restPortFor(port), probeTimeoutMs)) {
+      if (restPortFor(port) !== null && await identityAnswers(host, restPortFor(port), probeTimeoutMs)) {
         return `${host}:${port}`;
       }
     }
@@ -107,8 +108,10 @@ async function casAddressFor(rpcUrl, registryAddress) {
 }
 
 // The CAS the published compose names: ECLD_CAS_ADDR when set, else
-// "host:port" (the ENCLAVE port) of the first active validator in registry
-// order, unprobed. Throws when neither yields one.
+// "host:port" (the ENCLAVE port) of the first /dns4 or /ip4 endpoint of the
+// active validators in registry order, unprobed: the agent's compose takes a
+// host name or an IPv4 address alone. Throws when neither yields one, naming
+// the endpoints found.
 async function publishedCasAddress(rpcUrl, registryAddress) {
   const override = String(process.env.ECLD_CAS_ADDR || '').trim();
   if (override) return override;
@@ -116,11 +119,14 @@ async function publishedCasAddress(rpcUrl, registryAddress) {
     throw new Error('no ValidatorRegistry is known for this network and ECLD_CAS_ADDR is not set');
   }
   const set = await registry(rpcUrl, registryAddress);
+  const found = [];
   for (let index = 0; index < set.total; index++) {
-    const [first] = await endpointsOf(set, index);
-    if (first) return `${first.host}:${first.port}`;
+    for (const endpoint of await endpointsOf(set, index)) {
+      if (endpoint.protocol === 'dns4' || endpoint.protocol === 'ip4') return `${endpoint.host}:${endpoint.port}`;
+      found.push(`/${endpoint.protocol}/${endpoint.host}/tcp/${endpoint.port}`);
+    }
   }
-  throw new Error(`no active validator in ${registryAddress} publishes a usable endpoint`);
+  throw new Error(`no active validator in ${registryAddress} publishes a /dns4 or /ip4 endpoint (found ${found.length ? found.join(', ') : 'none'})`);
 }
 
 module.exports = { parseMultiaddr, restPortFor, identityAnswers, resolveCas, casAddressFor, publishedCasAddress };

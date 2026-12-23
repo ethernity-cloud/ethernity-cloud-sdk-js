@@ -10,8 +10,18 @@ const { ethers } = require('ethers');
 const casConfig = require('./cas/config.js');
 const fees = require('./fees.js');
 const { requireNetwork } = require('./poxCheck.js');
+const { exitOnHelp } = require('./commandHelp.js');
 
 const NAME_OWNER_ABI = ['function imageNameOwner(string imageName) view returns (address)'];
+const MAXIMUM_FEE_ABI = ['function maximumFee() view returns (uint8)'];
+
+// An interrupt, an end or a hang-up signal the publish receives, with a
+// terminal or without one, is passed to the run it started, which stops its
+// containers and exits through its own listeners (localKubo.js
+// exitOnInterrupt); the publish then ends with the run's status.
+const forwardSignals = (run) => {
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => run.kill(signal));
+};
 const { resolvePrivateKey, promptHidden, readEnvFile, KeyError } = require('./privateKey.js');
 
 // Function to write to .env file
@@ -52,6 +62,7 @@ async function prompt(question) {
 }
 
 (async () => {
+    exitOnHelp('ecld-publish', process.argv.slice(2));
     // The network is checked before anything else (poxCheck.js): a refused
     // network ends the publish before a key is asked for or read.
     const row = await requireNetwork(process.env);
@@ -95,14 +106,44 @@ async function prompt(question) {
     privateKey = await validated(privateKey);
     const wallet = new ethers.Wallet(privateKey.startsWith('0x') ? privateKey : `0x${privateKey}`);
     const provider = new ethers.providers.JsonRpcProvider({ url: row.rpcUrl, timeout: 30000 });
-    if (!PROJECT_NAME || !BLOCKCHAIN_NETWORK || !DEVELOPER_FEE) {
-        // The publisher's fee, in percent of each task's base price: PoX adds it
-        // to what the dApp user pays and pays it to the image's reward address.
-        const taskPercentage = await prompt('Your fee as the publisher of this image, in % of each task\'s base price, 0 to 15 (default 0): ') || '0';
-        writeEnv('DEVELOPER_FEE', taskPercentage);
+    // The publisher's fee, in percent of each task's base price: PoX adds it
+    // to what the dApp user pays and pays it to the image's reward address.
+    // Its bound is the registry's own, maximumFee(), read before anything is
+    // started. DEVELOPER_FEE unset or empty is asked on a terminal (an empty
+    // answer 0, another that is no whole number from 0 to the bound asked
+    // again) and is 0 without one; one that is set and is no such number
+    // ends the publish. The fee is written to .env and set in the
+    // environment of the run the publish starts.
+    let maximumFee;
+    try {
+        maximumFee = Number(await new ethers.Contract(row.imageRegistry, MAXIMUM_FEE_ABI, provider).maximumFee());
+    } catch (e) {
+        console.error(`Error: the image registry ${row.imageRegistry} could not be read: ${e.reason || e.message}`);
+        process.exit(1);
+    }
+    const feeOf = (text) => (/^[0-9]{1,3}$/.test(text) && Number(text) <= maximumFee ? String(Number(text)) : null);
+    let fee = DEVELOPER_FEE === undefined ? '' : String(DEVELOPER_FEE);
+    if (fee === '') {
+        if (isTTY) {
+            for (;;) {
+                const answer = (await prompt(`Your fee as the publisher of this image, in % of each task's base price, 0 to ${maximumFee} (default 0): `)).trim();
+                fee = answer === '' ? '0' : feeOf(answer);
+                if (fee !== null) break;
+                console.log(`${answer} is no whole number from 0 to ${maximumFee}.`);
+            }
+        } else {
+            fee = '0';
+            console.log('DEVELOPER_FEE is not set and there is no terminal to ask for it: the fee is 0.');
+        }
+    } else if (feeOf(fee) === null) {
+        console.error(`Error: DEVELOPER_FEE is '${fee}', no whole number from 0 to ${maximumFee}, the most the image registry ${row.imageRegistry} takes (maximumFee()).`);
+        process.exit(1);
     } else {
+        fee = feeOf(fee);
         console.log('Using PROJECT_NAME, BLOCKCHAIN_NETWORK, DEVELOPER_FEE from .env');
     }
+    writeEnv('DEVELOPER_FEE', fee);
+    process.env.DEVELOPER_FEE = fee;
 
     // The balance covers the publish's gas (fees.PUBLISH_GAS) at the fee
     // ceiling, before anything is sent; on an EIP-1559 row the fee per gas
@@ -152,6 +193,7 @@ async function prompt(question) {
             stdio: 'inherit'
         });
 
+        forwardSignals(run);
         run.on('exit', code => {
             console.log('Exit code:', code);
             process.exit(code);
@@ -163,6 +205,7 @@ async function prompt(question) {
             stdio: 'inherit'
         });
 
+        forwardSignals(run);
         run.on('exit', code => {
             console.log('Exit code:', code);
             process.exit(code);
