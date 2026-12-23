@@ -119,7 +119,7 @@ let _floor = NO_FLOOR;
 let _putOutput = null;
 let _attested = () => null;
 
-// LOCAL TESTING ONLY (esr_local). In the real enclave these stay null: the
+// LOCAL RUNS ONLY (esr_local). In the real enclave these stay null: the
 // trustedzone hands each record to the PoX and _contract() builds a real
 // ethers.Contract. The local ESR emulator overrides the "contract" with an
 // in-memory object and applies the records of each envelope itself, so
@@ -657,17 +657,19 @@ class StateRegistry {
   _signer() {
     // Reuse esr_wallet's derivation rather than repeating it here: two copies
     // would eventually disagree, and the address a client funds would stop
-    // matching the key that signs. The key stays inside this method.
+    // matching the key that signs. The key stays inside this method; the
+    // wallet signs and sends nothing.
     if (this._priv === null) {
       this._priv = esr_wallet._deriveWalletPrivateKey(_identityPriv);
     }
-    return new ethers.Wallet(this._priv, _provider);
+    return new ethers.Wallet(this._priv);
   }
 
-  _contract(signerOrProvider) {
-    // Local emulator: use the in-memory contract object instead of a real one.
+  // The registry the reads are made of: the local emulator's in-memory
+  // contract where one is installed, else the registry on the provider.
+  _contract() {
     if (_contractOverride) return _contractOverride;
-    return new ethers.Contract(_contractAddress, ESR_ABI, signerOrProvider || _provider);
+    return new ethers.Contract(_contractAddress, ESR_ABI, _provider);
   }
 
   /** The version the registry answers for `key`; 0 when never committed. */
