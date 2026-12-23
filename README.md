@@ -516,7 +516,9 @@ securelock writes carries the `.securelock` suffix).
   other name; `/app/<session>` with `ca.pem` and `cert.pem` and
   `/private/<session>` with `key.pem` and `SUITE2_KEY`, the files the CAS
   session places (`nodenithy/run/etny-securelock-test.yaml.tpl`), and no
-  other name. An added, removed or changed file, link or directory
+  other name; `test/fixedStart.test.js` fails where a securelock's header
+  and its session template (`nodenithy/run/` and `pynithy/run/`) name
+  different files. An added, removed or changed file, link or directory
   anywhere else is refused, as is an entry more than 64 names below `/`. The
   binary-fs holds no empty directory, so an empty directory of
   `src/serverless` is not in the image; a file that is neither a regular file

@@ -247,6 +247,47 @@ test('the excepted entries are /dev and /proc unread, /etc with the two host fil
   assert.ok(template.includes('this.suite2_seed_file = "/private/__ENCLAVE_NAME_SECURELOCK__/SUITE2_KEY";'));
 });
 
+// The files a securelock's CAS session template places (its injection
+// files), each a path with __ENCLAVE_NAME__ for the session's name.
+const placedBy = (template) => [...template.matchAll(/^\s+- path: (\S+)\s*$/gm)].map((m) => m[1]).sort();
+// The files a securelock's header admits in the session's directories,
+// /app/<session> and /private/<session> (FIXED_START_EXCEPT), each a path
+// with __ENCLAVE_NAME__ for the session's name.
+const admittedBy = (header) => exceptRecords(header, '__ENCLAVE_NAME__')
+  .filter(([kind, at]) => kind === 'N' && /^\/(app|private)\/__ENCLAVE_NAME__$/.test(at))
+  .flatMap(([, at, names]) => names.map((name) => `${at}/${name}`))
+  .sort();
+// Each securelock this package builds: its header and its CAS session template.
+const SECURELOCKS = [
+  ['nodenithy', HEADER, SESSION_TEMPLATE],
+  ['pynithy', path.join(MIRROR_FIXED_START, 'securelock.h'), path.join(ROOT, 'pynithy', 'run', 'etny-securelock-test.yaml.tpl')],
+];
+
+test('each securelock\'s header admits in the session\'s directories exactly the files its session template places', () => {
+  for (const [name, header, template] of SECURELOCKS) {
+    const placed = placedBy(lf(template));
+    assert.ok(placed.length > 0, `${name}: the template places files`);
+    assert.deepEqual(admittedBy(lf(header)), placed, name);
+  }
+});
+
+test('a header and a session template that differ by one file differ in the comparison', () => {
+  const [[, header, template], [, mirrorHeader, mirrorTemplate]] = SECURELOCKS;
+  const seed = ' "SUITE2_KEY\\0"';
+  const key = '- path: /private/__ENCLAVE_NAME__/key.pem';
+  const changed = (text, from, to) => {
+    assert.ok(text.includes(from), from);
+    return text.replace(from, to);
+  };
+  // A header without the seed the template places.
+  assert.notDeepEqual(admittedBy(changed(lf(header), seed, '')), placedBy(lf(template)));
+  // A template that places a file the header does not admit.
+  assert.notDeepEqual(admittedBy(lf(header)),
+    placedBy(changed(lf(template), key, `${key}\n       - path: /private/__ENCLAVE_NAME__/TAG_SECRET`)));
+  // The pynithy header with the seed, beside its template, which places none.
+  assert.notDeepEqual(admittedBy(changed(lf(mirrorHeader), '"key.pem\\0" }', `"key.pem\\0"${seed} }`)), placedBy(lf(mirrorTemplate)));
+});
+
 test('fixed-start/ holds the launcher, the two scripts and the securelock\'s header, and no list of paths', () => {
   assert.deepEqual(fs.readdirSync(FIXED_START).sort(), [...SHARED, 'securelock.h'].sort());
 });
