@@ -30,14 +30,20 @@ const CLOCK_HASH = require('ethers').ethers.utils.id('handover clock').slice(2);
 // The clock's plaintext of order `orderId` (handover.json clock.plaintext).
 const clockText = (orderId, { block = CLOCK_BLOCK, hash = CLOCK_HASH } = {}) => `{"order_id":${orderId},"block":${block},"hash":"${hash}"}`;
 
+// Node's path and require('module') with its one global folder, as the
+// image's fixed start gives them (fixed-start/securelock.h): the template's
+// first statements end the process with status 78 on any other values.
+const FIXED_START_EXEC_PATH = '/usr/local/bin/node';
+const FIXED_START_MODULE = Object.freeze({ globalPaths: Object.freeze(['/usr/local/lib/node']) });
+
 let templateClass = null;
 
 // The EtnySecureLock class of securelock.js.tmpl compiled off SGX: its
 // tokens rendered (chain 31337, the others empty), the statement that starts
 // its run left out, its modules required from src/ with cryptoStub in
-// etny_crypto's place and stand-ins of the store client and the
-// self-signing, under a process object of its own. StubApp takes its
-// markStart.
+// etny_crypto's place and stand-ins of the store client, the self-signing
+// and require('module'), under a process object of its own whose node is
+// the fixed start's. StubApp takes its markStart.
 function securelockTemplate() {
   if (templateClass !== null) return templateClass;
   let source = fs.readFileSync(path.join(SRC, 'securelock.js.tmpl'), 'utf8').replace(/\r\n/g, '\n');
@@ -47,10 +53,11 @@ function securelockTemplate() {
     './etny_crypto': cryptoStub,
     './swift_stream_service': class SwiftStreamService {},
     './self_sign': { generateCertFromMrEnclave() { throw new Error('no SGX report off the enclave'); } },
+    module: FIXED_START_MODULE,
   };
   const fromSrc = Module.createRequire(path.join(SRC, 'securelock.js'));
   const requireOf = (name) => (Object.prototype.hasOwnProperty.call(standIns, name) ? standIns[name] : fromSrc(name));
-  const proc = { env: {}, on() {}, stdout: {}, stderr: {}, exit() {} };
+  const proc = { env: {}, execPath: FIXED_START_EXEC_PATH, on() {}, stdout: {}, stderr: {}, exit() {} };
   const compiled = { exports: {} };
   new Function('require', 'module', 'exports', '__filename', '__dirname', 'process', source)(
     requireOf, compiled, compiled.exports, path.join(SRC, 'securelock.js'), SRC, proc);
@@ -188,4 +195,7 @@ async function settle(turns = 64) {
   for (let i = 0; i < turns; i += 1) await Promise.resolve();
 }
 
-module.exports = { SRC, CLOCK_BLOCK, CLOCK_HASH, clockText, cryptoStub, freshModules, p384KeyPair, StubApp, objectNames, settle };
+module.exports = {
+  SRC, CLOCK_BLOCK, CLOCK_HASH, FIXED_START_EXEC_PATH, FIXED_START_MODULE, clockText, cryptoStub, freshModules, p384KeyPair, StubApp,
+  objectNames, settle,
+};

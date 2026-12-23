@@ -25,7 +25,9 @@
 // for by helpers/securelock_app.js's cryptoStub, the hand-over's objects
 // are the securelock's ECH2 objects under keys of the test's own, the object
 // store is esr_local's MemSwift, SwiftStreamService a class that answers the
-// test's store.
+// test's store, and dotenv by an object without a function (the template
+// calls none of it), so a template that calls dotenv.config or dotenv.parse
+// does not load.
 'use strict';
 
 const test = require('node:test');
@@ -84,17 +86,22 @@ function loadTemplate({ store = null } = {}) {
 
   const storeOf = store || (() => new mods.esrLocal.MemSwift());
   const standIns = {
+    dotenv: Object.freeze({}),
     './etny_crypto': cryptoStub,
     './swift_stream_service': class SwiftStreamService {
       constructor() { return storeOf(); }
     },
     './self_sign': { generateCertFromMrEnclave() { throw new Error('no SGX report off the enclave'); } },
+    // The global folders and, below, node's path as the image's fixed start
+    // gives them: the template's first statements check both.
+    module: Object.freeze({ globalPaths: Object.freeze(['/usr/local/lib/node']) }),
   };
   const fromSrc = Module.createRequire(path.join(SRC, 'securelock.js'));
   const requireOf = (name) => (Object.prototype.hasOwnProperty.call(standIns, name) ? standIns[name] : fromSrc(name));
   const handlers = {};
   const proc = {
     env: {},
+    execPath: '/usr/local/bin/node',
     handlers,
     exitCode: undefined,
     on(event, fn) { handlers[event] = fn; return proc; },

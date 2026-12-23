@@ -38,6 +38,7 @@
     "execution.js",
     "localKubo.js",
     "localRegistry.js",
+    "serverlessEnvFiles.js",
     "revert.js",
     "registrySeeding.js",
     "registryEpc.js",

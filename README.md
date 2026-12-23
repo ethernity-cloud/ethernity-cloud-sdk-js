@@ -131,6 +131,11 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   npm run ecld-build
   ```
     the project will be built and the docker repository output will be stored in the `registry/` directory. This is the stage where the backend functions are added to the secure images.
+  Everything in `src/serverless` is published with the enclave image and
+  readable by anyone, so the build stops, before it copies or builds
+  anything, when the directory holds a file named `.env` or `.env.<anything>`
+  at any depth, and names each such file; a secret belongs in the task's
+  payload or input, which are encrypted for the enclave.
   The build also records in `.env` the securelock it pushed:
   `SECURELOCK_IMAGE_DIGEST`, the digest of the pushed image manifest, and
   `MRENCLAVE_SECURELOCK_SIGNED`, the enclave measurement it was signed with.
@@ -471,6 +476,67 @@ securelock writes carries the `.securelock` suffix).
   each network (`info.js`); on Polygon Amoy the securelocks commit to
   `0x1DC58496ed1cA66FD1E0b51fA28A9E7451970843`. The registry with
   `commitForBatch` enters the tables when the networks switch to it.
+- **The fixed start.** `nodenithy/build/securelock/fixed-start/fixed_start.c`
+  is linked into the extension the signer measures (`/lib/libbinary-fs.so`)
+  with the securelock's header `securelock.h`: the enclave's program is called
+  with the ENTRYPOINT's vector (`/usr/local/bin/node`, `--jitless` when the
+  build runs node jitless, `--disable-sigusr1`,
+  `--openssl-config=/etny-securelock/fixed-start/openssl.cnf`,
+  `/etny-securelock/securelock.js`; `nodeFlags.js` gives the flags, which are
+  also `.env`'s `SECURELOCK_NODE_FLAGS` and the CAS session's command, and
+  `renderSecurelockDockerfile` sets `FIXED_START_JITLESS` to match), in the
+  working directory `/`, and with the first entry of each of `ETNY_MODE`,
+  `ETNY_ORDER_ID`, `ETNY_CLIENT_CHALLENGE`, `ECAS_ATTEST_SESSION`,
+  `ECAS_ENCLAVE_NONCE`, `ECAS_CAS_QUOTE` and `ESR_CONTRACT_ADDRESS` its
+  start's environment holds, and nothing else; the arguments, the environment
+  and the working directory of the compose or of a CAS session reach neither
+  node nor the securelock. With `--disable-sigusr1` node installs no SIGUSR1
+  handler, so a signal of the host starts no inspector; `--openssl-config`
+  names an empty file of the image. A start that did not come through the
+  launcher ends with status 78. `securelock.js`'s first statements end the
+  process with status 78 unless `process.execPath` is `/usr/local/bin/node`
+  and `require('module').globalPaths` is `/usr/local/lib/node` alone, and
+  `sgx_report.js` names the addon beside it and by
+  `/etny-securelock/sgx_report.node`, never by a path relative to the working
+  directory. The file tree check covers the whole file system the enclave
+  sees. `scripts/binary-fs-build.sh` assembles the enclave's files in a new
+  directory, `/enclave-root` (the node of the stage, `/etny-securelock` with
+  the dApp's backend and the node_modules, and the empty OpenSSL
+  configuration), and makes the binary-fs of that directory whole;
+  `fixed-start/tree_digest.sh` writes its digest, which the link line
+  compiles into the measured extension with the session's name, and
+  `fixed-start/elf_needed.sh` lists the root's ELF files with the libraries
+  they need in the build's log. Before it calls node's main the launcher
+  reads the file system from `/` down and ends with status 78 (`the file tree
+  is not the image's at <path>`) unless every entry is one the digest covers
+  (a record per directory, per regular file with its size and SHA-256 and
+  per symbolic link with its target, in a fixed order; `fixed_start.c` and
+  `tree_digest.sh` state the records) or one the header excepts: `/dev` and
+  `/proc`, which are not read; `/etc` with `hosts` and `resolv.conf` and no
+  other name; `/app/<session>` with `ca.pem` and `cert.pem` and
+  `/private/<session>` with `key.pem` and `SUITE2_KEY`, the files the CAS
+  session places (`nodenithy/run/etny-securelock-test.yaml.tpl`), and no
+  other name. An added, removed or changed file, link or directory
+  anywhere else is refused, as is an entry more than 64 names below `/`. The
+  binary-fs holds no empty directory, so an empty directory of
+  `src/serverless` is not in the image; a file that is neither a regular file
+  nor a symbolic link, and a tree deeper than 64 names, fail the build. The
+  session's name is letters, digits, dots, dashes and underscores alone
+  (`renderSecurelockDockerfile` throws otherwise). The securelock reads no `.env`
+  file of its file system: `securelock.js` reads the `.env` object of its
+  store bucket alone, as the bytes the store holds, judged by its own rule
+  (`readEnv` with `readEnvFile`, which takes the keys of `NODE_ENV_ALLOWLIST`
+  that its environment does not set), so a file such as `/app/.env` is read
+  by nothing; `test/enclaveEnvFiles.test.js` fails on any use of dotenv or of
+  `process.loadEnvFile` in its sources, and on any use of dotenv in the
+  pynithy securelock's. No `.env` file is built into
+  a securelock image or printed into a build log: the trees the Dockerfiles
+  copy (`src/`, `scripts/`, `fixed-start/` of both securelocks) hold no file
+  named `.env` or `.env.<suffix>`, the Dockerfiles and the build scripts name
+  none, and the pynithy securelock installs no python-dotenv; the same test
+  fails otherwise. The pynithy securelock carries
+  the same three files (`fixed_start.c`, `tree_digest.sh`, `elf_needed.sh`)
+  with its own header (the mirror below).
 - **The pynithy mirror.** `pynithy/build/securelock` is a byte-for-byte copy
   of the Python SDK's securelock tree (`ethernity-cloud-sdk-py`,
   `ethernity_cloud_sdk_py/commands/pynithy/build/securelock`), never edited

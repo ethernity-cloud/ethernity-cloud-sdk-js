@@ -71,6 +71,7 @@ export const ECRunner = {
 const require = createRequire(import.meta.url);
 const casConfig = require('../cas/config.js');
 const localRegistry = require('../localRegistry.js');
+const serverlessEnvFiles = require('../serverlessEnvFiles.js');
 export const VALIDATOR_REGISTRY = casConfig.VALIDATOR_REGISTRY;
 
 // An -unsafe network runs an -unsafe trustedzone and nothing else, and an
@@ -86,10 +87,18 @@ if (unsafe !== String(process.env.TRUSTED_ZONE_IMAGE || '').endsWith('-unsafe'))
   process.exit(1);
 }
 
+// src/serverless goes whole into the securelock's image, which is published:
+// a .env file in it ends the build before anything is removed, copied or built.
+const envFiles = serverlessEnvFiles.find('./src/serverless');
+if (envFiles.length) {
+  serverlessEnvFiles.refusal(envFiles).forEach((line) => console.error(line));
+  process.exit(1);
+}
+
 // The securelock pipeline (build/securelock: Dockerfile.base.tpl, Dockerfile.tpl,
-// scripts/, src/) is ethernity-cloud-sdk-py's, kept identical to it, and so are
-// the images it builds on: a static SCONE python 3.14 the code is frozen for,
-// and the SCONE 6.0.7 LAS that runs beside it.
+// scripts/, fixed-start/, src/) is ethernity-cloud-sdk-py's, kept identical to
+// it, and so are the images it builds on: the SCONE python 3.14 the enclave
+// runs, and the SCONE 6.0.7 LAS that runs beside it.
 const SDK_REGISTRY = 'registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry';
 const BASE_IMAGE_REPO = `${SDK_REGISTRY}/sconecuratedimages/apps`;
 const BASE_IMAGE_TAG = 'python-3.14.6-alpine3.24-scone6.0.7';
@@ -216,6 +225,14 @@ if (ESR_ENABLED) {
 const signFlags =
   `--key=/enclave-key.pem --env --heap=${MEMORY_TO_ALLOCATE} ` +
   `--stack=4M --tcs=64 --dlopen=1 --extensions=/lib/libbinary-fs.so`;
+
+// The session's name is given to the launcher as a C string literal inside a
+// shell word (the link line's FIXED_START_SESSION) and names the directories
+// the session places its files in.
+if (!/^[A-Za-z0-9._-]+$/.test(ENCLAVE_NAME_SECURELOCK)) {
+  console.error(`ERROR: the securelock's session name ${JSON.stringify(ENCLAVE_NAME_SECURELOCK)} is not letters, digits, dots, dashes and underscores alone.`);
+  process.exit(1);
+}
 
 console.log('Building etny-securelock');
 fs.writeFileSync('Dockerfile', fs.readFileSync('Dockerfile.tpl', 'utf8')

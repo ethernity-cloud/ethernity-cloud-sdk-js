@@ -22,7 +22,7 @@ const path = require('path');
 const Module = require('module');
 const { ethers } = require('ethers');
 const { litvmCheckout, notHeld, shownAt } = require('./helpers/litvmCheckout');
-const { SRC, cryptoStub, freshModules } = require('./helpers/securelock_app');
+const { SRC, FIXED_START_EXEC_PATH, FIXED_START_MODULE, cryptoStub, freshModules } = require('./helpers/securelock_app');
 
 const RELEASE_ABI = 'abi/EthernityImplementationV2_2_0.json';
 const checkout = litvmCheckout();
@@ -140,10 +140,11 @@ function securelockOn(url) {
     './etny_crypto': cryptoStub,
     './swift_stream_service': class SwiftStreamService {},
     './self_sign': { generateCertFromMrEnclave() { throw new Error('no SGX report off the enclave'); } },
+    module: FIXED_START_MODULE,
   };
   const fromSrc = Module.createRequire(path.join(SRC, 'securelock.js'));
   const requireOf = (name) => (Object.prototype.hasOwnProperty.call(standIns, name) ? standIns[name] : fromSrc(name));
-  const proc = { env: {}, on() {}, stdout: {}, stderr: {}, exit() {} };
+  const proc = { env: {}, execPath: FIXED_START_EXEC_PATH, on() {}, stdout: {}, stderr: {}, exit() {} };
   const compiled = { exports: {} };
   new Function('require', 'module', 'exports', '__filename', '__dirname', 'process', source)(
     requireOf, compiled, compiled.exports, path.join(SRC, 'securelock.js'), SRC, proc);

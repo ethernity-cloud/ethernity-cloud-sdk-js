@@ -23,7 +23,7 @@ const fs = require('fs');
 const path = require('path');
 const Module = require('module');
 const { notHeld, specJson } = require('./helpers/litvmCheckout');
-const { cryptoStub, freshModules, settle } = require('./helpers/securelock_app');
+const { FIXED_START_EXEC_PATH, FIXED_START_MODULE, cryptoStub, freshModules, settle } = require('./helpers/securelock_app');
 const standin = require('./helpers/mlkem_standin');
 const { REGISTRY, VALIDATOR_REGISTRY, startKeySetChain } = require('./helpers/keySetChain');
 
@@ -121,11 +121,12 @@ function loadTemplate({ keySetAnswer, validatorRegistry = '', sgxReport = null }
     './swift_stream_service': class SwiftStreamService {},
     './self_sign': { generateCertFromMrEnclave() { throw new Error('no SGX report off the enclave'); } },
     './trustedzone_key_set': { trustedzoneKeySet: async (args) => { keySetCalls.push(args); return keySetAnswer; } },
+    module: FIXED_START_MODULE,
   };
   if (sgxReport) standIns['./sgx_report'] = sgxReport;
   const fromSrc = Module.createRequire(path.join(SRC, 'securelock.js'));
   const requireOf = (name) => (Object.prototype.hasOwnProperty.call(standIns, name) ? standIns[name] : fromSrc(name));
-  const proc = { env: {}, on() {}, stdout: {}, stderr: {}, exit() {} };
+  const proc = { env: {}, execPath: FIXED_START_EXEC_PATH, on() {}, stdout: {}, stderr: {}, exit() {} };
   const compiled = { exports: {} };
   new Function('require', 'module', 'exports', '__filename', '__dirname', 'process', source)(
     requireOf, compiled, compiled.exports, path.join(SRC, 'securelock.js'), SRC, proc);

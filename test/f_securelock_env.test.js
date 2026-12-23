@@ -37,7 +37,7 @@ const util = require('util');
 const Module = require('module');
 const { Readable } = require('stream');
 const realEthers = require('ethers');
-const { SRC, cryptoStub, freshModules } = require('./helpers/securelock_app');
+const { SRC, FIXED_START_EXEC_PATH, FIXED_START_MODULE, cryptoStub, freshModules } = require('./helpers/securelock_app');
 
 const TEMPLATE = path.join(SRC, 'securelock.js.tmpl');
 const BUCKET = 'etny-suite-v3';
@@ -187,8 +187,9 @@ function ethersStandIn(chain) {
 }
 
 // The template compiled off SGX over `store`, with `env` as its process
-// environment: its EtnySecureLock, main() (the statement that starts the
-// run) and app() (the enclave object main() constructed), the process it was
+// environment and node's path and global folder as the image's fixed start
+// gives them: its EtnySecureLock, main() (the statement that starts the run)
+// and app() (the enclave object main() constructed), the process it was
 // given, the chain calls its contracts recorded and the modules it asked
 // require for.
 function loadTemplate({ store = new Store(), env = {} } = {}) {
@@ -212,6 +213,7 @@ function loadTemplate({ store = new Store(), env = {} } = {}) {
       constructor() { return store; }
     },
     './self_sign': { generateCertFromMrEnclave() { throw new Error('no SGX report off the enclave'); } },
+    module: FIXED_START_MODULE,
   };
   const fromSrc = Module.createRequire(path.join(SRC, 'securelock.js'));
   const requireOf = (name) => {
@@ -220,6 +222,7 @@ function loadTemplate({ store = new Store(), env = {} } = {}) {
   };
   const proc = {
     env: { ...env },
+    execPath: FIXED_START_EXEC_PATH,
     handlers: {},
     exitCode: undefined,
     on(event, fn) { proc.handlers[event] = fn; return proc; },
