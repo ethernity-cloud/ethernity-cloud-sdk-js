@@ -762,9 +762,9 @@ test.describe('the run\'s calls and its exit statuses', { skip }, () => {
   const images = keySet && keySet.vectors.images;
   const PAYLOAD = 'ecld.result("ran " + ecld.input)';
   const INPUT = 'the input';
-  // task.securelock's plaintext of the order, the challenge and the caller
-  // of handover.json's vectors.
-  const TASK_TEXT = () => `{"order_id":${v.orderId},"challenge":"${v.enclaveChallenge}","caller":"${v.caller}","handover":3}`;
+  // task.securelock's plaintext of handover.json's vectors.task: the order,
+  // the challenge, the caller and the declared counts.
+  const TASK_TEXT = () => v.task.plaintext;
 
   // task.securelock sealed to the securelock's key of key-set.json.
   const taskEnvelope = (text = TASK_TEXT()) => s2.sealEnvelope({
@@ -857,7 +857,7 @@ test.describe('the run\'s calls and its exit statuses', { skip }, () => {
     const r = await runOrder({ store: swift });
     assert.equal(r.T.process.exitCode, undefined);
     for (const call of ['read .env', 'put cert.pem', `present ${s2.TASK_OBJECT}`, `read ${s2.TASK_OBJECT}`, `put ${s2.READY_OBJECT}`,
-      'present payload.etny.securelock', 'present input.txt.securelock', 'present session.config.securelock', 'read payload.etny.securelock', 'read input.txt.securelock',
+      'present payload.etny.securelock', 'present input.txt.securelock', 'read payload.etny.securelock', 'read input.txt.securelock',
       `read ${s2.CLOCK_OBJECT}`, `put ${s2.STARTED_OBJECT}`, 'put result.txt.securelock', 'put result_code.txt.securelock']) {
       assert.equal(attempts.get(call), 3, call);
     }

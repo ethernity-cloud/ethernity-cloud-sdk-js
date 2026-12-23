@@ -310,15 +310,6 @@ function canWrite(acl) {
   return c === normAddr(acl.owner) || aclMembers(acl, 'write').has(c);
 }
 
-// The fence's scope (RESERVATION-DESIGN.md section 2): a container whose ACL
-// names the task caller as owner or write member. An unowned container is
-// outside it.
-function fenceWritable(acl) {
-  const c = _taskCaller;
-  if (!acl || !c) return false;
-  return c === normAddr(acl.owner) || aclMembers(acl, 'write').has(c);
-}
-
 function newAcl(owner) {
   return { owner, read: [], write: [], public_read: false };
 }
@@ -523,11 +514,6 @@ function pointerCid(kind, digest, key) {
   }
 }
 
-/** The CID's text a StateCommitted log names. */
-function logCid(log) {
-  return cidOfPointer(log.args.kind, ethers.utils.arrayify(log.args.digest));
-}
-
 // Order-wide ledger of signed authorizations. ESR commits do NOT pay their own
 // gas (see contracts/esr/RELAY-DESIGN.md): the enclave only SIGNS each commit
 // (commitFor); the NODE relays it and pays, and does all gas accounting. The
@@ -543,28 +529,13 @@ let _taskNonces = {};
 // version, cid] as the chain shows them once the node's relay lands. A read
 // prefers it while the chain still shows an older version, so get() after
 // commit() returns the committed state and a second commit to the key builds
-// on the first. The fence sets it to each fenced key's landed state.
+// on the first.
 let _taskWrites = {};
 
 // Per-task memo of the NEXT relay nonce per key hash, so multiple commits to
 // the same key within one task sign sequential relay nonces even while the
 // node is still relaying the earlier ones.
 let _taskRelayNonces = {};
-
-// The fence's chain reads, the values of the Python securelock's ecld_state:
-// keysOf is paged by ENTRIES_PAGE keys and StateCommitted logs
-// are read in spans of at most LOG_RANGE_BLOCKS blocks, inclusive (the LitVM
-// LiteForge RPC hosted by Zeeve refuses a wider eth_getLogs range:
-// "eth_getLogs range exceeds 3000 blocks; split the range").
-const ENTRIES_PAGE = 500;
-const LOG_RANGE_BLOCKS = 3000;
-// The blocks a replica behind the chain's head may lack (PHASE-D-PLAN.md
-// section 12): the state as of the bound is read once the head is this far
-// past it, every read of it pinned to head minus this.
-const RPC_REPLICA_LAG_BLOCKS = 8;
-// How long the fence waits for one key's re-commit to land, polling every
-// STATE_STAGE_POLL_MS, before the fence fails.
-const FENCE_LANDING_WAIT_MS = 120000;
 
 class StateRegistry {
   constructor() {
@@ -875,11 +846,8 @@ class StateRegistry {
   }
 
   // Signs the commit and stages it, or holds it while a session step is open
-  // (beginStep). A fence re-commit (`fence`) is staged at once as
-  // esr.commit.<key16>.<relayNonce>.json whatever the step and outside the
-  // ledger: esr.authorizations.json holds the steps' records alone
-  // (spec/session-commits.json). Returns the signed authorization record.
-  async _sendCommit(keyHashHex, cid, expectedVersion, ownerAddr = null, nonce = 0, fence = false) {
+  // (beginStep). Returns the signed authorization record.
+  async _sendCommit(keyHashHex, cid, expectedVersion, ownerAddr = null, nonce = 0) {
     assertCommitsOpen();
     // The enclave never pays gas and does NO gas math: it SIGNS the commit
     // (commitFor) and stages the signed authorization for the node, which
@@ -931,11 +899,7 @@ class StateRegistry {
     };
 
     _taskRelayNonces[khHex] = Number(relayNonce) + 1;
-    if (fence) {
-      await _swift.putFileContent(
-        _bucket, commitFileName('esr.commit', auth), '',
-        Buffer.from(JSON.stringify(auth), 'utf8'));
-    } else if (_stepHeld !== null) {
+    if (_stepHeld !== null) {
       _stepHeld.push(auth);
     } else {
       _esrLedger.push(auth);
@@ -955,184 +919,6 @@ class StateRegistry {
 
     return auth;
   }
-
-  // Re-commits one key at the state of the bound: the container re-wrapped
-  // with the fence's own nonce (getNonce + 1) as a new CID the node pins,
-  // published as state.fence.<key16>.enc / .cid as the Python securelock
-  // publishes it, signed on the key's current version and relay nonce and
-  // staged at once. Re-signs on fresh values whenever another commit lands
-  // first (the staged signature then cannot land) until a StateCommitted
-  // after the bound names the fence's CID. Returns the landing record.
-  async _fenceKey(kh, acl, data, bound) {
-    const contract = this._contract();
-    const enclave = this.walletAddress;
-    const deadline = Date.now() + FENCE_LANDING_WAIT_MS;
-    let auth = null;
-    let cid = null;
-    for (;;) {
-      if (auth === null) {
-        // eslint-disable-next-line no-await-in-loop
-        const version = Number(await contract.getVersion(enclave, kh));
-        // eslint-disable-next-line no-await-in-loop
-        const nonce = Number(await contract.getNonce(enclave, kh)) + 1;
-        const stored = wrapStored(acl, data, _taskCaller, nonce);
-        const blob = encrypt(Buffer.from(JSON.stringify(stored), 'utf8'));
-        cid = unixfsCid(blob);
-        // eslint-disable-next-line no-await-in-loop
-        await this._publish(`fence.${kh.slice(2, 18)}`, blob, cid);
-        // The relay nonce the chain holds is the one the fence signs: nothing
-        // of this task has landed for the key.
-        delete _taskRelayNonces[kh];
-        // eslint-disable-next-line no-await-in-loop
-        auth = await this._sendCommit(kh, cid, version, normAddr(acl.owner), nonce, true);
-      }
-      // eslint-disable-next-line no-await-in-loop
-      const head = Number(await contract.provider.getBlockNumber());
-      // eslint-disable-next-line no-await-in-loop
-      const logs = await logsInRange(contract, contract.filters.StateCommitted(enclave, kh), bound + 1, head);
-      const landed = logs.find((log) => logCid(log) === cid);
-      if (landed) {
-        _taskNonces[kh] = auth.nonce;
-        _taskWrites[kh] = [acl, data, Number(landed.args.version), cid];
-        _taskRelayNonces[kh] = Number(auth.relayNonce) + 1;
-        return auth;
-      }
-      // eslint-disable-next-line no-await-in-loop
-      const version = Number(await contract.getVersion(enclave, kh));
-      // eslint-disable-next-line no-await-in-loop
-      const relayNonce = Number(await contract.relayNonce(enclave, kh));
-      if (version !== auth.expectedVersion || relayNonce !== auth.relayNonce) {
-        auth = null;
-        // eslint-disable-next-line no-continue
-        continue;
-      }
-      if (Date.now() >= deadline) {
-        throw new Error(`fence: the re-commit of key ${kh} did not land within ${FENCE_LANDING_WAIT_MS / 1000} s`);
-      }
-      // eslint-disable-next-line no-await-in-loop
-      await new Promise((resolve) => { setTimeout(resolve, STATE_STAGE_POLL_MS); });
-    }
-  }
-}
-
-/**
- * The fence (RESERVATION-DESIGN.md section 2), on the trustedzone's signal
- * carrying `bound`: every key of this identity whose container as of the
- * bound names the task caller as owner or write member (the ACL read
- * without a permission check; an unowned container is outside the fence) is
- * re-committed at its state as of the bound, the data and ACL of the key's
- * last StateCommitted at or before the bound, its blob fetched as the node
- * staged it (state.<cid>.enc). A key whose every commit landed after the
- * bound had no state as of it and is left as it is. The state as of the
- * bound is read once the head is RPC_REPLICA_LAG_BLOCKS past it, at that
- * block. Returns the landing record of each key re-committed, in the
- * identity's key order (keysOf); nothing without a task caller.
- */
-async function fence(bound) {
-  const b = Number(bound);
-  if (!Number.isInteger(b) || b < 0) throw new Error(`fence: bound ${bound} is not a block number`);
-  if (!_taskCaller) return [];
-  const reg = new StateRegistry();
-  const contract = reg._contract();
-  const enclave = reg.walletAddress;
-  const readAt = await settledBlock(contract, b);
-  const atBound = await commitsAtOrBefore(contract, enclave, b, readAt);
-  const fenced = [];
-  for (const [kh, last] of atBound) {
-    // eslint-disable-next-line no-await-in-loop
-    const blob = await reg._fetch(kh.slice(2), last.cid);
-    const stored = JSON.parse(decrypt(blob).toString('utf8'));
-    const [acl, data] = unwrapStored(stored);
-    if (!fenceWritable(acl)) continue;
-    // eslint-disable-next-line no-await-in-loop
-    fenced.push(await reg._fenceKey(kh, acl, data, b));
-  }
-  return fenced;
-}
-
-// The StateCommitted logs of `filter` in [from, to], as queryFilter answers
-// them, read forward in spans of at most LOG_RANGE_BLOCKS blocks.
-async function logsInRange(contract, filter, from, to) {
-  const logs = [];
-  for (let lo = from; lo <= to; lo += LOG_RANGE_BLOCKS) {
-    const hi = Math.min(lo + LOG_RANGE_BLOCKS - 1, to);
-    // eslint-disable-next-line no-await-in-loop
-    logs.push(...await contract.queryFilter(filter, lo, hi));
-  }
-  return logs;
-}
-
-// The first block at or after `bound` that is RPC_REPLICA_LAG_BLOCKS behind
-// the head, polled every STATE_STAGE_POLL_MS until the head is that far past
-// the bound: the block every read of the state as of the bound is pinned to,
-// so a replica behind the head answers the logs and the versions alike.
-async function settledBlock(contract, bound) {
-  for (;;) {
-    // eslint-disable-next-line no-await-in-loop
-    const head = Number(await contract.provider.getBlockNumber());
-    if (head - RPC_REPLICA_LAG_BLOCKS >= bound) return head - RPC_REPLICA_LAG_BLOCKS;
-    // eslint-disable-next-line no-await-in-loop
-    await new Promise((resolve) => { setTimeout(resolve, STATE_STAGE_POLL_MS); });
-  }
-}
-
-// The identity's keys, by hash, in their first-commit order, with their
-// version as of `readAt` (the number of commits landed to each by then):
-// keysOf(enclave) in pages of ENTRIES_PAGE keys, then getVersion of each,
-// every read at `readAt`.
-async function identityKeys(contract, enclave, readAt) {
-  const keys = new Map();
-  for (let start = 0; ; start += ENTRIES_PAGE) {
-    // Positional: an ethers Result names no member `keys`, an Array method.
-    // eslint-disable-next-line no-await-in-loop
-    const [page, total] = await contract.keysOf(enclave, start, ENTRIES_PAGE, { blockTag: readAt });
-    for (const kh of page) {
-      // eslint-disable-next-line no-await-in-loop
-      keys.set(String(kh).toLowerCase(), Number(await contract.getVersion(enclave, kh, { blockTag: readAt })));
-    }
-    if (page.length === 0 || start + page.length >= Number(total)) break;
-  }
-  return keys;
-}
-
-// The last StateCommitted at or before `bound` of every key of the identity
-// that has one, as Map(keyHash -> { cid, version, block }) in the identity's
-// key order (first commit first), every read at block `readAt`. The
-// commits in (bound, readAt] are counted first, so a key whose version at
-// readAt equals that count has no state as of the bound and is not looked
-// for; the others are read from the bound backwards in LOG_RANGE_BLOCKS
-// spans until each is found.
-async function commitsAtOrBefore(contract, enclave, bound, readAt) {
-  const after = new Map();
-  for (const log of await logsInRange(contract, contract.filters.StateCommitted(enclave), bound + 1, readAt)) {
-    const kh = String(log.args.key).toLowerCase();
-    after.set(kh, (after.get(kh) || 0) + 1);
-  }
-  const keys = await identityKeys(contract, enclave, readAt);
-  const need = new Set();
-  for (const [kh, version] of keys) {
-    if (version - (after.get(kh) || 0) > 0) need.add(kh);
-  }
-  const found = new Map();
-  let to = bound;
-  while (need.size > 0) {
-    const from = Math.max(0, to - LOG_RANGE_BLOCKS + 1);
-    // eslint-disable-next-line no-await-in-loop
-    const logs = await logsInRange(contract, contract.filters.StateCommitted(enclave), from, to);
-    for (let i = logs.length - 1; i >= 0; i -= 1) {
-      const kh = String(logs[i].args.key).toLowerCase();
-      if (!need.has(kh)) continue;
-      found.set(kh, { cid: logCid(logs[i]), version: Number(logs[i].args.version), block: logs[i].blockNumber });
-      need.delete(kh);
-    }
-    if (from === 0) break;
-    to = from - 1;
-  }
-  const ordered = new Map();
-  for (const kh of keys.keys()) {
-    if (found.has(kh)) ordered.set(kh, found.get(kh));
-  }
-  return ordered;
 }
 
 /** Owner-only ACL mutation; an unowned key is claimed first (owner = caller). */
@@ -1242,7 +1028,6 @@ module.exports = {
   flushStepCommits,
   closeCommits,
   commitFileName,
-  fence,
   StatePermissionError,
   StateNonceError,
   StateLimitError,

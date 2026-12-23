@@ -254,7 +254,7 @@ test('the template answers the hand-over and starts the probe before the payload
   // A plain task's program: the checksums, the state registry, the mark,
   // the busy flag, then the program.
   const run = (re) => { const i = exec.search(re); assert.ok(i >= 0, String(re)); return i; };
-  assert.ok(run(/await this\.validateClientPayload\(/) < run(/this\.configureStateRegistry\(\)/));
+  assert.ok(run(/this\.validateClientPayload\(/) < run(/this\.configureStateRegistry\(\)/));
   assert.ok(run(/this\.configureStateRegistry\(\)/) < run(/await this\.markStart\(\)/));
   assert.ok(run(/await this\.markStart\(\)/) < run(/this\.probe\.busyStart\('T'\)/));
   assert.ok(run(/this\.probe\.busyStart\('T'\)/) < run(/await executeTask\(/));

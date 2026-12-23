@@ -37,8 +37,17 @@ const STARTED_OBJECT = 'run.started.securelock';
 // in this order with no white space, order_id and block plain decimals with
 // no leading zero, hash 64 lower-case hex digits.
 const CLOCK_FORM = /^\{"order_id":(0|[1-9][0-9]*),"block":(0|[1-9][0-9]*),"hash":"([0-9a-f]{64})"\}$/;
-// The largest order_id and block of a clock: 2^53 - 1.
+// The largest order_id and block of a clock, and the largest number of a
+// config: 2^53 - 1.
 const CLOCK_NUMBER_MAX = BigInt(Number.MAX_SAFE_INTEGER);
+// The plaintext of session.config.securelock (handover.json
+// objects.plaintexts.config): its three members in this order with no white
+// space, each a plain decimal with no leading zero.
+const CONFIG_FORM = /^\{"order_id":(0|[1-9][0-9]*),"close_after_seconds":(0|[1-9][0-9]*),"max_messages":(0|[1-9][0-9]*)\}$/;
+// The members of task.securelock's plaintext in their order (handover.json
+// task.rule), and the most commits and new keys a purchase declares.
+const TASK_KEYS = Object.freeze(['order_id', 'challenge', 'caller', 'handover', 'commits', 'new_keys']);
+const DECLARED_MAX = 256;
 
 // "<label>" || 0x00, the labels of suite 2 (proof-tags.json labels).
 const label = (text) => Buffer.concat([Buffer.from(text, 'ascii'), Buffer.from([0])]);
@@ -121,10 +130,12 @@ const directionKeysOf = (readyContext) => ({
     kb: hpke.exportSecret(readyContext, BACK_EXPORT, DIRECTION_KEY_BYTES),
 });
 
-// The plaintext of task.securelock, its four members in their order with no
-// white space: {"order_id":<n>,"challenge":"<the enclave challenge>",
-// "caller":"0x<40 lower-case hex>","handover":3}. Answers { orderId,
-// challenge, caller } where the text is that form with order_id `orderId`,
+// The plaintext of task.securelock, its six members in their order with no
+// white space (TASK_KEYS): {"order_id":<n>,"challenge":"<the enclave
+// challenge>","caller":"0x<40 lower-case hex>","handover":3,"commits":<c>,
+// "new_keys":<k>}, c and k the commits and new keys the purchase declares,
+// whole numbers of 0 to DECLARED_MAX. Answers { orderId, challenge, caller,
+// commits, newKeys } where the text is that form with order_id `orderId`,
 // and null otherwise.
 function readTaskPlaintext(plaintext, orderId) {
     let value;
@@ -137,13 +148,27 @@ function readTaskPlaintext(plaintext, orderId) {
     }
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
     const keys = Object.keys(value);
-    if (keys.length !== 4 || keys[0] !== 'order_id' || keys[1] !== 'challenge' || keys[2] !== 'caller' || keys[3] !== 'handover') return null;
+    if (keys.length !== TASK_KEYS.length || keys.some((key, i) => key !== TASK_KEYS[i])) return null;
     if (!Number.isSafeInteger(value.order_id) || BigInt(value.order_id) !== BigInt(orderId)) return null;
     if (typeof value.challenge !== 'string' || value.challenge === '') return null;
     if (typeof value.caller !== 'string' || !/^0x[0-9a-f]{40}$/.test(value.caller)) return null;
     if (value.handover !== 3) return null;
+    for (const count of [value.commits, value.new_keys]) {
+        if (!Number.isInteger(count) || count < 0 || count > DECLARED_MAX) return null;
+    }
     if (JSON.stringify(value) !== text) return null;
-    return { orderId: value.order_id, challenge: value.challenge, caller: value.caller };
+    return { orderId: value.order_id, challenge: value.challenge, caller: value.caller, commits: value.commits, newKeys: value.new_keys };
+}
+
+// The plaintext of session.config.securelock (CONFIG_FORM), each number at
+// most 2^53 - 1. Answers { orderId, closeAfterSeconds, maxMessages } where
+// the bytes are that form with order_id `orderId`, and null otherwise.
+function readConfigPlaintext(plaintext, orderId) {
+    const match = CONFIG_FORM.exec(plaintext.toString('latin1'));
+    if (match === null) return null;
+    const [order, closeAfter, maxMessages] = match.slice(1).map((digits) => BigInt(digits));
+    if ([order, closeAfter, maxMessages].some((n) => n > CLOCK_NUMBER_MAX) || order !== BigInt(orderId)) return null;
+    return { orderId: Number(order), closeAfterSeconds: Number(closeAfter), maxMessages: Number(maxMessages) };
 }
 
 // The plaintext of the clock, {"order_id":<n>,"block":<n>,"hash":"<64
@@ -260,8 +285,11 @@ module.exports = {
     pskOf,
     pskIdOf,
     directionKeysOf,
+    TASK_KEYS,
+    DECLARED_MAX,
     readTaskPlaintext,
     readClockPlaintext,
+    readConfigPlaintext,
     sealObject,
     readObject,
     HandoverChannel,

@@ -58,7 +58,7 @@ function setup() {
     swift, bucket: BUCKET, orderId: FIXTURE.orderId, challenge: 'k7p2x9qv4m1zr8t3hw6n', caller: CALLER,
     trustedzone: p384KeyPair(), securelock: p384KeyPair(),
   });
-  const session = new sessionExec.SecureLockSession(app, { order_id: FIXTURE.orderId, close_after_seconds: 3600, input_cutoff_seconds: 3600 });
+  const session = new sessionExec.SecureLockSession(app, { orderId: FIXTURE.orderId, closeAfterSeconds: 3600, maxMessages: 256 });
   return { ...mods, swift, contract, chainRelayNonce, app, session, registry: new ecldState.StateRegistry() };
 }
 
@@ -158,7 +158,7 @@ test('a session step without a state registry carries wallet null and empty list
   const app = new StubApp({
     swift, bucket: BUCKET, orderId: 7, challenge: 'c', caller: null, trustedzone: p384KeyPair(), securelock: p384KeyPair(),
   });
-  const session = new sessionExec.SecureLockSession(app, { order_id: 7 });
+  const session = new sessionExec.SecureLockSession(app, { orderId: 7, closeAfterSeconds: 0, maxMessages: 256 });
   ecldState.beginStep();
   await session.emit(0, 0, 'plain');
   assert.equal(await app.opened('session.output.0.securelock'), '{"ack":0,"code":0,"data":"plain","commits":[],"esr":{"wallet":null,"commits":[]}}');

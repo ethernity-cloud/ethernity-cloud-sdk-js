@@ -60,12 +60,13 @@ test.describe('suite-2 primitives of the nodenithy securelock', { skip }, () => 
     }
   });
 
-  test('handover.json task: the securelock opens task.securelock with its seed, its plaintext the four members, its info, PSK and psk_id the vector\'s', () => {
+  test('handover.json task: the securelock opens task.securelock with its seed, its plaintext the six members, its info, PSK and psk_id the vector\'s', () => {
     const task = hex(v.task.envelope);
     const opened = s2.openEnvelope(task, at({ kind: s2.KIND_TASK, orderId: v.orderId, seed: seedOf('securelock') }));
     assert.equal(opened.why, null);
     assert.equal(opened.plaintext.toString('utf8'), v.task.plaintext);
-    assert.deepEqual(s2.readTaskPlaintext(opened.plaintext, v.orderId), { orderId: v.orderId, challenge: v.enclaveChallenge, caller: v.caller });
+    assert.deepEqual(s2.readTaskPlaintext(opened.plaintext, v.orderId), { orderId: v.orderId, challenge: v.enclaveChallenge, caller: v.caller, commits: 3, newKeys: 1 });
+    assert.deepEqual(Object.keys(JSON.parse(v.task.plaintext)), [...s2.TASK_KEYS]);
     assert.equal(zeroX(s2.sealInfo({ chainId: v.chainId, pox: v.pox, header: task.subarray(0, 31) })), v.task.info);
     assert.equal(zeroX(s2.pskOf(opened.context)), v.task.psk);
     assert.equal(zeroX(s2.pskIdOf(task)), v.task.pskId);
@@ -205,19 +206,27 @@ test.describe('suite-2 primitives of the nodenithy securelock', { skip }, () => 
     assert.equal(Object.keys(outcome).length, v.refusals.length);
   });
 
-  test('task.securelock\'s plaintext: another order, another member order, white space, an upper-case caller and another hand-over version are refused', () => {
+  test('task.securelock\'s plaintext: another order, another member order, white space, an upper-case caller, another hand-over version, the four members of before and counts outside 0 to 256 are refused; counts of 0 and 256 are kept', () => {
     const good = Buffer.from(v.task.plaintext, 'utf8');
     assert.notEqual(s2.readTaskPlaintext(good, v.orderId), null);
     assert.equal(s2.readTaskPlaintext(good, v.orderId + 1), null);
+    const counts = (commits, newKeys) => v.task.plaintext.replace('"commits":3', `"commits":${commits}`).replace('"new_keys":1', `"new_keys":${newKeys}`);
     for (const text of [
       v.task.plaintext.replace('"handover":3', '"handover":2'),
       v.task.plaintext.replace(v.caller, v.caller.toUpperCase().replace('0X', '0x')),
       v.task.plaintext.replace(',"caller"', ', "caller"'),
-      `{"challenge":"${v.enclaveChallenge}","order_id":${v.orderId},"caller":"${v.caller}","handover":3}`,
+      `{"challenge":"${v.enclaveChallenge}","order_id":${v.orderId},"caller":"${v.caller}","handover":3,"commits":3,"new_keys":1}`,
       v.task.plaintext.replace(`"challenge":"${v.enclaveChallenge}"`, '"challenge":""'),
+      `{"order_id":${v.orderId},"challenge":"${v.enclaveChallenge}","caller":"${v.caller}","handover":3}`,
+      v.task.plaintext.replace(',"new_keys":1', ''),
+      v.task.plaintext.replace('"commits":3,"new_keys":1', '"new_keys":1,"commits":3'),
+      v.task.plaintext.replace('}', ',"reserved":true}'),
+      counts(257, 1), counts(3, 257), counts(-1, 1), counts('3.5', 1), counts('"3"', 1), counts('3.0', 1), counts('null', 1),
     ]) {
       assert.equal(s2.readTaskPlaintext(Buffer.from(text, 'utf8'), v.orderId), null, text);
     }
+    assert.deepEqual([s2.readTaskPlaintext(Buffer.from(counts(0, 0), 'utf8'), v.orderId).commits, s2.readTaskPlaintext(Buffer.from(counts(256, 256), 'utf8'), v.orderId).newKeys], [0, 256]);
+    assert.equal(s2.DECLARED_MAX, 256);
   });
 
   test('hybrid_kem.js: an encapsulation to a key with an off-curve point, a coefficient of 3,329 or with randomness whose scalar is 0 throws; fresh randomness gives a scalar', () => {

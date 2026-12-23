@@ -141,7 +141,7 @@ function assertNothingOf(lines, secrets, what) {
 // metadata their checksums, the task binding task.securelock's. stage()
 // puts a session object as the trustedzone stages it; back() opens the
 // securelock's back object under Kb as the trustedzone does.
-function order({ payload, input = INPUT, store = null } = {}) {
+function order({ payload, input = INPUT, store = null, session = false } = {}) {
   const L = loadTemplate({ store });
   const swift = new L.mods.esrLocal.MemSwift();
   const sl = p384KeyPair();
@@ -156,6 +156,7 @@ function order({ payload, input = INPUT, store = null } = {}) {
     image_metadata: 'v3:QmSecurelock:etny-suite-trustedzone',
     payload_metadata_obj: { has_checksum: true, checksum: sha256(payload) },
     input_metadata_obj: { has_checksum: true, checksum: sha256(input), ipfs_hash: 'QmInput' },
+    session,
   };
   const put = (name, bytes) => { swift._store.set(`${BUCKET}/${name}`, Buffer.from(bytes)); };
   const get = (name) => swift._store.get(`${BUCKET}/${name}`);
@@ -336,11 +337,11 @@ test('a run that fails and a failure report that fails are logged by class', asy
 const SESSION_PAYLOAD = `'${PAYLOAD}';
 ecld.onInput = async (data) => 'reply to ' + data + ': ${SESSION_OUTPUT}';
 'context'`;
-const SESSION_CONFIG = JSON.stringify({ order_id: ORDER_ID, close_after_seconds: 3600, input_cutoff_seconds: 3000, max_messages: 256 });
+const SESSION_CONFIG = JSON.stringify({ order_id: ORDER_ID, close_after_seconds: 3600, max_messages: 256 });
 
 test('a session: its input, its output and its summary are not written; the summary is logged as the result\'s code, length and SHA-256', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
-  const o = order({ payload: SESSION_PAYLOAD });
+  const o = order({ payload: SESSION_PAYLOAD, session: true });
   o.stage('session.config', SESSION_CONFIG);
   o.stage('session.input.0', SESSION_INPUT);
   const { value, lines } = await written(async () => {
@@ -363,7 +364,7 @@ test('a session: its input, its output and its summary are not written; the summ
 
 test('a session input the store puts in the place of session.control is not written', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
-  const o = order({ payload: SESSION_PAYLOAD });
+  const o = order({ payload: SESSION_PAYLOAD, session: true });
   o.stage('session.config', SESSION_CONFIG);
   o.stage('session.input.0', SESSION_INPUT);
   o.copy('session.input.0', 'session.control');
@@ -383,16 +384,16 @@ test('a session input the store puts in the place of session.control is not writ
 test('a session input the store puts in the place of session.config is not written', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
   const { TaskStatus } = require(path.join(SRC, 'task_status.js'));
-  const o = order({ payload: SESSION_PAYLOAD });
+  const o = order({ payload: SESSION_PAYLOAD, session: true });
   o.stage('session.input.0', SESSION_INPUT);
   o.copy('session.input.0', 'session.config');
   const { value, lines } = await written(() => o.app.execute());
   assertNothingOf(lines, [...SECRETS, SESSION_INPUT, SESSION_OUTPUT], 'a session input as the config');
-  assert.equal(value, true);
-  assert.equal(o.app.task_code, TaskStatus.SYSTEM_ERROR);
-  assert.equal(o.app.task_result, 'SESSION EXECUTOR ERROR: session config does not open under the hand-over\'s key');
+  assert.equal(value, false);
+  assert.equal(o.app.task_code, TaskStatus.SIGNATURE_ERROR);
+  assert.equal(o.app.task_result, 'INVALID CONFIG SIGNATURE');
   assert.ok(lines.includes('session.config.securelock does not open under the hand-over\'s key (name)'));
-  assert.ok(lines.includes('session executor failed: Error'));
+  assert.equal(o.get('run.started.securelock'), undefined, 'no mark');
 });
 
 test('errorClass and resultDigest', () => {

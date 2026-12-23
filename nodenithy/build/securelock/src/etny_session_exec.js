@@ -2,10 +2,11 @@
 /*
  * Interactive session executor for the securelock enclave (JS).
  *
- * Runs when the trustedzone staged 'session.config.securelock'. Once the
- * securelock marked the program's start (markStart: run.started, ahead of
- * session.ready), the payload runs once to create its context; a handler it
- * registered:
+ * Runs on an order whose request's input string opens a session, with the
+ * config the securelock read from 'session.config.securelock'
+ * (app.sessionConfig). Once the securelock marked the program's start
+ * (markStart: run.started, ahead of session.ready), the payload runs once to
+ * create its context; a handler it registered:
  *
  *     ___etny_on_input___ = async (data) => { ...; return "reply"; }
  *
@@ -16,11 +17,12 @@
  *
  * The TIMEOUT GUARD makes the running period ending a COMPLETION, not a
  * failure: armed from the attested close_after_seconds delta on the local
- * monotonic clock, it stops pulling inputs at the cutoff, bounds a hung
+ * monotonic clock, it stops pulling inputs at the close point, bounds a hung
  * async handler with a grace race, and finalizes through the ordinary
  * result path with task code SUCCESS and a session summary (reason
- * RUNNING_PERIOD_COMPLETE / CLOSED / MESSAGE_CAP). Only a guard that never
- * returns is a genuine fault, refunded via the operator-fault flow.
+ * RUNNING_PERIOD_COMPLETE / CLOSED / MESSAGE_CAP). The session keeps no
+ * input cutoff of its own. Before each input is given to the handler the
+ * newest clock object is taken (app.takeClock).
  *
  * A step's ESR commits are held (ecld_state.beginStep) and staged with the
  * step's output as session.commit.<n>.<key16>.<relayNonce>.json, named in
@@ -31,13 +33,7 @@
  * held commits discarded, and the securelock exits without a result. The
  * registry is closed to commits (ecld_state.closeCommits) when a step is cut
  * and when the session ends, so a handler still running writes nothing
- * more. On a reserved order the trustedzone writes session.fence before
- * session.input.0 (spec/session-fence.json) and marks session.config
- * reserved: the session waits for the fence, bounded by READY_WINDOW, and
- * ends the task without it; without the mark it waits for the fence, or
- * for the first input or a control without one, before reading its first
- * input; a fence with a bound re-commits the identity's keys at their
- * state as of it (ecld_state.fence) first.
+ * more.
  */
 
 const etny_exec = require('./etny_exec');
@@ -46,13 +42,6 @@ const { errorClass } = require('./log_text');
 
 const HANDLER_GRACE_MS = 30000;
 const TICK_MS = 2000;
-// How long the session waits for session.fence before its first input
-// (session-fence.json timing.readyWindowSeconds); session.input.0 or a
-// control present without it ends the wait, the order being unreserved.
-const READY_WINDOW_SECONDS = 180;
-const FENCE_BASE = 'session.fence';
-const FENCE_KEYS = ['order_id', 'bound', 'kind'];
-const FENCE_KINDS = new Set(['toBlock', 'resultBlock', 'none']);
 const CONTROLS = new Set(['close', 'transfer']);
 
 // What runSession returns when the transfer control stopped the session:
@@ -63,40 +52,14 @@ function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
 /* THE HAND-OVER (pox-smart-contract-litvm spec handover.json): every object
    between the two enclaves is an ECH2 object, the session's forward objects
-   (session.config, session.fence, session.input.<n>, session.control) read
-   under Kf with app.readFromTrustedzone, its back objects (session.ready,
-   session.output.<n>) sealed under Kb with app.pushForTrustedzone. Each
-   object names its store name and carries the counter of its direction, so
-   an object captured from another order, another run or another sequence
-   position does not open; no signature is carried between the enclaves. */
-
-/* The fence signal. Returns the parsed signal, false when the object is
-   absent; throws when it does not open or its plaintext is malformed. */
-async function readFence(app) {
-    if (!(await app.present(FENCE_BASE + '.securelock'))) return false;
-    const data = await app.readFromTrustedzone(FENCE_BASE);
-    if (data === null || data === false) throw new Error(`${FENCE_BASE} does not open under the hand-over's key`);
-    return parseFence(data, app.task_binding.order_id);
-}
-
-/* {"order_id":<n>,"bound":<block>,"kind":"toBlock"|"resultBlock"|"none"}:
-   exactly these keys in this order, the order id this task's, the bound a
-   block number, 0 with kind none and only then. */
-function parseFence(json, orderId) {
-    const value = JSON.parse(json);
-    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('session.fence is not an object');
-    const keys = Object.keys(value);
-    if (keys.length !== FENCE_KEYS.length || keys.some((k, i) => k !== FENCE_KEYS[i])) {
-        throw new Error('session.fence does not have exactly the keys order_id, bound, kind in that order');
-    }
-    if (!Number.isInteger(value.order_id) || value.order_id !== Number(orderId)) {
-        throw new Error(`session.fence names order ${value.order_id}, not ${orderId}`);
-    }
-    if (!Number.isInteger(value.bound) || value.bound < 0) throw new Error('session.fence bound is not a block number');
-    if (!FENCE_KINDS.has(value.kind)) throw new Error(`session.fence kind ${value.kind} is not toBlock, resultBlock or none`);
-    if ((value.bound === 0) !== (value.kind === 'none')) throw new Error('session.fence bound 0 goes with kind none alone');
-    return { order_id: value.order_id, bound: value.bound, kind: value.kind };
-}
+   (session.input.<n>, session.control, task.clock) read under Kf with
+   app.readFromTrustedzone and app.takeClock, its back objects
+   (session.ready, session.output.<n>) sealed under Kb with
+   app.pushForTrustedzone, each read and put made again until the store
+   answers. Each object names its store name and carries the counter of its
+   direction, so an object captured from another order, another run or
+   another sequence position does not open; no signature is carried between
+   the enclaves. */
 
 function render(value) {
     if (value === null || value === undefined) return '';
@@ -109,19 +72,13 @@ function stateModule() {
 }
 
 class SecureLockSession {
+    // The session of `app` under `config`, its session config
+    // (s2.readConfigPlaintext: the seconds to the close point, counted from
+    // now, and the most messages it takes).
     constructor(app, config) {
         this.app = app;
-        this.orderId = Number(config.order_id);
-        this.maxMessages = Number(config.max_messages || 256);
-        // Written true by the trustedzone of a reserved order (caller.securelock
-        // resolved to a holder), as the Python securelock reads it: the fence
-        // is then awaited whatever else is staged and the task ends without
-        // it. Absent from an older trustedzone's config, the fence is told
-        // from the write order alone (awaitFence).
-        this.reserved = config.reserved === true;
-        const started = Date.now();
-        this.closeAt = started + Number(config.close_after_seconds || 0) * 1000;
-        this.cutoffAt = started + Number(config.input_cutoff_seconds || 0) * 1000;
+        this.maxMessages = config.maxMessages;
+        this.closeAt = Date.now() + config.closeAfterSeconds * 1000;
         this.seen = 0;
         this.processed = 0;
         this.emitted = 0;
@@ -285,46 +242,6 @@ class SecureLockSession {
         return this.app.present(name);
     }
 
-    /* Before the first input: waits for session.fence for READY_WINDOW at
-       most (session-fence.json timing). On an order the config marks
-       reserved the fence is awaited whatever else is staged, and false is
-       returned when it did not come in time. Otherwise session.input.0 or a
-       control present without a fence ends the wait: the trustedzone writes
-       the fence before session.input.0 on every reserved order, so an input
-       without one means an unreserved order. A fence present is verified
-       and, with a bound, applied. */
-    async awaitFence() {
-        const deadline = Math.min(Date.now() + READY_WINDOW_SECONDS * 1000, this.closeAt);
-        const fenceObject = FENCE_BASE + '.securelock';
-        for (;;) {
-            if (await this.present(fenceObject)) break;
-            if (!this.reserved
-                    && (await this.present('session.input.0.securelock') || await this.controlRequested() !== null)) {
-                // The fence is looked for once more: the trustedzone writes it
-                // right before the input.
-                if (await this.present(fenceObject)) break;
-                return true;
-            }
-            if (Date.now() >= deadline) return !this.reserved;
-            await sleep(TICK_MS);
-        }
-        const signal = await readFence(this.app);
-        if (signal === false) throw new Error(`${FENCE_BASE} vanished from the bucket`);
-        console.log(`session: fence ${signal.kind} at ${signal.bound}`);
-        if (signal.kind !== 'none') await this.applyFence(signal.bound);
-        return true;
-    }
-
-    async applyFence(bound) {
-        const ecld_state = stateModule();
-        if (!ecld_state.ledgerAttestation().wallet) {
-            console.log('session: fence with no state registry configured; nothing to fence');
-            return;
-        }
-        const fenced = await ecld_state.fence(bound);
-        console.log(`session: fenced ${fenced.length} key(s) as of block ${bound}`);
-    }
-
     async run(payloadData, inputData) {
         const ecld_state = stateModule();
         // Commits of the payload's initial run are held for the first
@@ -336,28 +253,17 @@ class SecureLockSession {
             await this.closeHeld();
             return setupFailure;
         }
-        // READINESS HANDSHAKE: tell the trustedzone this securelock speaks
-        // the session protocol AND whether the payload defined an input
-        // handler. A pre-session securelock never writes this (the
-        // trustedzone answers every input with an explicit error), and a
-        // handler-less payload is announced by the trustedzone as a
-        // code-5 error row on the DP-request metadata side before any input
-        // is even sent.
-        try {
-            const ready = JSON.stringify({
-                ready: true,
-                handler: typeof etny_exec.resolveSessionHandler(this.scope) === 'function',
-            });
-            await this.app.pushForTrustedzone(ready, 'session.ready');
-        } catch (e) {
-            console.error('session: could not publish readiness:', e && e.message ? e.message : e);
-        }
-        if (!(await this.awaitFence())) {
-            console.error(`session: no fence signal within ${READY_WINDOW_SECONDS} s; ending the task`);
-            await this.closeHeld();
-            return [Number(TaskStatus.SYSTEM_ERROR),
-                `SESSION FENCE ERROR: session.fence not staged within ${READY_WINDOW_SECONDS} s`];
-        }
+        // READINESS HANDSHAKE: session.ready.securelock tells the trustedzone
+        // whether the payload defined an input handler (handover.json
+        // objects.plaintexts.ready): compact JSON {"ready":true,"handler":
+        // <true or false>}, sealed once and put until the store takes it. A
+        // handler-less payload is announced by the trustedzone as a code-5
+        // error row.
+        const ready = JSON.stringify({
+            ready: true,
+            handler: typeof etny_exec.resolveSessionHandler(this.scope) === 'function',
+        });
+        await this.app.pushForTrustedzone(ready, 'session.ready');
         let nextSeq = 0;
         for (;;) {
             const now = Date.now();
@@ -372,18 +278,14 @@ class SecureLockSession {
             if (nextSeq >= this.maxMessages) { this.reason = 'MESSAGE_CAP'; break; }
             const obj = `session.input.${nextSeq}.securelock`;
             if (!(await this.present(obj))) { await sleep(TICK_MS); continue; }
-            if (now >= this.cutoffAt) {
-                // Delivered past the cutoff: the trustedzone answers these
-                // with late notices; we only stop consuming.
-                this.reason = 'RUNNING_PERIOD_COMPLETE';
-                break;
-            }
             const data = await this.app.readFromTrustedzone(`session.input.${nextSeq}`);
             if (data === null || data === false) {
                 console.log(`session: input ${nextSeq} not verifiable yet; retrying`);
                 await sleep(TICK_MS);
                 continue;
             }
+            // The trustedzone writes the clock again before each input.
+            await this.app.takeClock();
             this.seen += 1;
             const outcome = await this.handle(nextSeq, String(data));
             if (outcome === TRANSFERRED) return TRANSFERRED;
@@ -437,19 +339,17 @@ class SecureLockSession {
     }
 }
 
-/* Entry point used by securelock.execute(). Returns TRANSFERRED when the
+/* Entry point used by securelock.execute(), `config` the session's config
+   the securelock read (app.sessionConfig). Returns TRANSFERRED when the
    transfer control ended the session; any unexpected failure degrades to an
    ordinary task error, never a hang. */
-async function runSession(app, payloadData, inputData) {
+async function runSession(app, config, payloadData, inputData) {
     let session = null;
     try {
-        const raw = await app.readFromTrustedzone('session.config');
-        if (raw === null || raw === false) throw new Error('session config does not open under the hand-over\'s key');
-        session = new SecureLockSession(app, JSON.parse(String(raw)));
+        session = new SecureLockSession(app, config);
         return await session.run(payloadData, inputData);
     } catch (e) {
-        // Logged by class: the parse error of a session.config that is not
-        // JSON quotes its text.
+        // Logged by class: the error can quote the payload's data.
         console.error('session executor failed:', errorClass(e));
         if (session !== null) {
             try {
@@ -466,9 +366,6 @@ async function runSession(app, payloadData, inputData) {
 module.exports = {
     runSession,
     SecureLockSession,
-    readFence,
-    parseFence,
     TRANSFERRED,
-    READY_WINDOW_SECONDS,
     TICK_MS,
 };

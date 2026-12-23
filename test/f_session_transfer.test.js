@@ -1,5 +1,4 @@
-// The transfer control and the fence signal in the nodenithy securelock's
-// session executor (PHASE-D-PLAN.md WS-F.3, the securelock side of F.4): a
+// The transfer control in the nodenithy securelock's session executor: a
 // transfer on session.control mid-step stops the step, stages no output, no
 // commit file and no result, discards the held records and closes the
 // registry, so a commit the cut handler issues afterwards is refused; a
@@ -7,34 +6,23 @@
 // the summary result and closes the registry, so a handler hung past the
 // close writes nothing more; a control that does not open under Kf is
 // ignored; the held commits of a session that fails before any output are
-// staged as a plain task's (A25); before its first input the session waits
-// for session.fence, bounded by READY_WINDOW: on an order the config marks
-// reserved whatever else is staged, ending the task without it; otherwise
-// until session.input.0 or a control is present without one (the
-// trustedzone writes the fence before the input on every reserved order);
-// a fence with a bound is applied; a fence that does not open ends the
-// session; the fence reader takes the plaintexts of pox-smart-contract-litvm
-// spec/session-fence.json at SOURCE_COMMIT (test/helpers/litvmCheckout.js;
-// that test skips where no checkout holds the commit). The session marks
-// the program's start once, before the payload's first run and before
-// session.ready, with the securelock's own markStart; a clock that is not in
-// the store ends it as a payload that fails to load. Every object between
-// the enclaves is an ECH2 object of the hand-over
-// (test/helpers/securelock_app.js). The chain and the bucket are
-// esr_local's stand-ins, the clock node:test's.
+// staged as a plain task's. The session marks the program's start once,
+// before the payload's first run and before session.ready, with the
+// securelock's own markStart; a clock that is not in the store ends it as a
+// payload that fails to load. Every object between the enclaves is an ECH2
+// object of the hand-over (test/helpers/securelock_app.js). The chain and the
+// bucket are esr_local's stand-ins, the clock node:test's.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('crypto');
 const path = require('path');
 const { SRC, clockText, freshModules, p384KeyPair, StubApp, settle } = require('./helpers/securelock_app');
 const SUITE2 = require(path.join(SRC, 'suite2_handover.js'));
-const { notHeld, specJson } = require('./helpers/litvmCheckout');
 
 const BUCKET = 'ecld-local';
 const CALLER = '0x5d4e1b3cf4ad01a7c7a9c1f6a2d4e8b9c0f1a2b3';
 const ORDER_ID = 4101;
 const CHALLENGE = 'k7p2x9qv4m1zr8t3hw6n';
-const FENCE = specJson('session-fence.json');
 
 // A session payload: the handler commits once per input and, on 'slow',
 // holds the step for five seconds.
@@ -67,10 +55,11 @@ const COMMITTING_BOOT_PAYLOAD = `
 ecld.onInput = async (data) => 'done ' + data;
 (async () => { await ecld.state.commit('boot', () => ({ ready: true })); })()`;
 
-// The session's config staged under Kf, then, unless `clock` is false, the
-// trustedzone's clock, which the securelock's mark echoes before the
-// payload's first run.
-async function setup(t, { maxMessages = 256, closeAfterSeconds = 3600, inputCutoffSeconds = 3000, reserved = false, clock = true } = {}) {
+// The session's config as the securelock read it (s2.readConfigPlaintext)
+// and, unless `clock` is false, the trustedzone's clock staged under Kf,
+// which the securelock's mark echoes before the payload's first run.
+// run(payload) is the session's run of `payload` with an empty input.
+async function setup(t, { maxMessages = 256, closeAfterSeconds = 3600, clock = true } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
   const mods = freshModules();
   const { ecldState, esrLocal } = mods;
@@ -81,11 +70,10 @@ async function setup(t, { maxMessages = 256, closeAfterSeconds = 3600, inputCuto
     swift, bucket: BUCKET, orderId: ORDER_ID, challenge: CHALLENGE, caller: CALLER,
     trustedzone: p384KeyPair(), securelock: p384KeyPair(),
   });
-  const config = { order_id: ORDER_ID, close_after_seconds: closeAfterSeconds, input_cutoff_seconds: inputCutoffSeconds, max_messages: maxMessages };
-  if (reserved) config.reserved = true;
-  await app.stageFromTrustedzone(JSON.stringify(config), 'session.config');
+  const config = { orderId: ORDER_ID, closeAfterSeconds, maxMessages };
   if (clock) await app.stageClock();
-  return { ...mods, swift, contract, pending, app };
+  const run = (payload) => mods.sessionExec.runSession(app, config, payload, '');
+  return { ...mods, swift, contract, pending, app, run };
 }
 
 const outputs = (names) => names.filter((n) => /^session\.output\.\d+\.securelock$/.test(n));
@@ -104,9 +92,9 @@ async function assertClosed(ecldState) {
 }
 
 test('a transfer staged mid-step stops the step: no output, no commit file, no result, the held records discarded, the registry closed', async (t) => {
-  const { ecldState, sessionExec, app } = await setup(t);
+  const { ecldState, sessionExec, app, run } = await setup(t);
   await app.stageFromTrustedzone('slow', 'session.input.0');
-  const result = sessionExec.runSession(app, PAYLOAD, '');
+  const result = run(PAYLOAD);
   await settle();
   let names = await app.names();
   assert.ok(names.includes('session.ready.securelock'));
@@ -124,7 +112,7 @@ test('a transfer staged mid-step stops the step: no output, no commit file, no r
 });
 
 test('the session marks its start once, before the payload\'s first run and before session.ready: the clock\'s bytes under Kb at counter 0', async (t) => {
-  const { sessionExec, app } = await setup(t, { maxMessages: 1 });
+  const { app, run } = await setup(t, { maxMessages: 1 });
   await app.stageFromTrustedzone('fast', 'session.input.0');
   const puts = [];
   const put = app.swiftStreamService.putFileContent.bind(app.swiftStreamService);
@@ -134,7 +122,7 @@ test('the session marks its start once, before the payload\'s first run and befo
   };
   globalThis.ecldTestEvents = puts;
   try {
-    const [code] = await sessionExec.runSession(app, `ecldTestEvents.push('program'); ${PAYLOAD}`, '');
+    const [code] = await run(`ecldTestEvents.push('program'); ${PAYLOAD}`);
     assert.equal(code, 0);
   } finally {
     delete globalThis.ecldTestEvents;
@@ -144,12 +132,14 @@ test('the session marks its start once, before the payload\'s first run and befo
   const bytes = await app.swiftStreamService.getFileContentBytes(BUCKET, 'run.started.securelock');
   const mark = SUITE2.readObject(bytes, { key: app.kb, direction: SUITE2.BACK, name: 'run.started.securelock', last: null });
   assert.deepEqual([mark.counter, mark.plaintext.toString('utf8')], [0n, clockText(ORDER_ID)]);
+  // session.ready is the compact {"ready":true,"handler":true}.
+  assert.equal(await app.opened('session.ready.securelock'), '{"ready":true,"handler":true}');
 });
 
 test('a session whose clock is not in the store ends as a payload that fails to load: code 20 over INVALID CLOCK SIGNATURE, nothing run, no mark and no session.ready', async (t) => {
-  const { sessionExec, app } = await setup(t, { clock: false });
+  const { app, run } = await setup(t, { clock: false });
   await app.stageFromTrustedzone('fast', 'session.input.0');
-  const [code, message] = await sessionExec.runSession(app, `throw new Error('the program ran')`, '');
+  const [code, message] = await run(`throw new Error('the program ran')`);
   assert.deepEqual([code, message], [20, 'INVALID CLOCK SIGNATURE']);
   const names = await app.names();
   assert.ok(!names.includes('run.started.securelock'));
@@ -158,9 +148,9 @@ test('a session whose clock is not in the store ends as a payload that fails to 
 });
 
 test('a commit the cut handler issues after the transfer is refused and nothing more is staged', async (t) => {
-  const { ecldState, sessionExec, app } = await setup(t);
+  const { ecldState, sessionExec, app, run } = await setup(t);
   await app.stageFromTrustedzone('x', 'session.input.0');
-  const result = sessionExec.runSession(app, lateCommitPayload(5000), '');
+  const result = run(lateCommitPayload(5000));
   await settle();
   const before = await app.names();
   await app.stageFromTrustedzone('transfer', 'session.control');
@@ -176,9 +166,9 @@ test('a commit the cut handler issues after the transfer is refused and nothing 
 });
 
 test('a transfer between inputs ends the session the same way', async (t) => {
-  const { ecldState, sessionExec, app } = await setup(t);
+  const { ecldState, sessionExec, app, run } = await setup(t);
   await app.stageFromTrustedzone('transfer', 'session.control');
-  const result = sessionExec.runSession(app, PAYLOAD, '');
+  const result = run(PAYLOAD);
   await settle();
   assert.equal(await result, sessionExec.TRANSFERRED);
   const names = await app.names();
@@ -188,9 +178,9 @@ test('a transfer between inputs ends the session the same way', async (t) => {
 });
 
 test('a close after a finished step keeps the summary result, the step\'s commit staged with its output, the registry closed', async (t) => {
-  const { ecldState, sessionExec, TaskStatus, app } = await setup(t);
+  const { ecldState, TaskStatus, app, run } = await setup(t);
   await app.stageFromTrustedzone('fast', 'session.input.0');
-  const result = sessionExec.runSession(app, PAYLOAD, '');
+  const result = run(PAYLOAD);
   await settle();
   let names = await app.names();
   assert.deepEqual(outputs(names), ['session.output.0.securelock']);
@@ -215,9 +205,9 @@ test('a close after a finished step keeps the summary result, the step\'s commit
 });
 
 test('a handler hung past the close leaves its input unprocessed; its commit after the session ended is refused', async (t) => {
-  const { ecldState, sessionExec, TaskStatus, app } = await setup(t, { closeAfterSeconds: 40, inputCutoffSeconds: 30 });
+  const { ecldState, TaskStatus, app, run } = await setup(t, { closeAfterSeconds: 40 });
   await app.stageFromTrustedzone('x', 'session.input.0');
-  const result = sessionExec.runSession(app, lateCommitPayload(60000), '');
+  const result = run(lateCommitPayload(60000));
   await settle();
   await ticks(t, 21);
   const [code, summary] = await result;
@@ -232,10 +222,10 @@ test('a handler hung past the close leaves its input unprocessed; its commit aft
 });
 
 test('a control that does not open under Kf is ignored', async (t) => {
-  const { sessionExec, TaskStatus, app } = await setup(t, { maxMessages: 1 });
+  const { TaskStatus, app, run } = await setup(t, { maxMessages: 1 });
   await app.stageFromTrustedzone('transfer', 'session.control', { key: crypto.randomBytes(32) });
   await app.stageFromTrustedzone('fast', 'session.input.0');
-  const result = sessionExec.runSession(app, PAYLOAD, '');
+  const result = run(PAYLOAD);
   await settle();
   const [code, summary] = await result;
   assert.equal(code, TaskStatus.SUCCESS);
@@ -244,8 +234,8 @@ test('a control that does not open under Kf is ignored', async (t) => {
 });
 
 test('a failing initial run that committed stages its commits as a plain task does', async (t) => {
-  const { ecldState, sessionExec, TaskStatus, app } = await setup(t);
-  const [code, message] = await sessionExec.runSession(app, FAILING_BOOT_PAYLOAD, '');
+  const { ecldState, TaskStatus, app, run } = await setup(t);
+  const [code, message] = await run(FAILING_BOOT_PAYLOAD);
   assert.equal(code, TaskStatus.BASE_EXCEPTION);
   assert.match(message, /boot failed/);
   const names = await app.names();
@@ -258,144 +248,13 @@ test('a failing initial run that committed stages its commits as a plain task do
 });
 
 test('a session the executor fails before any output stages the held commits', async (t) => {
-  const { ecldState, sessionExec, TaskStatus, app } = await setup(t);
-  await stageFence(app, { order_id: ORDER_ID, bound: 5, kind: 'none' });
-  const [code, message] = await sessionExec.runSession(app, COMMITTING_BOOT_PAYLOAD, '');
+  const { ecldState, TaskStatus, app, run } = await setup(t);
+  await app.stageFromTrustedzone('fast', 'session.input.0');
+  app.takeClock = async () => { throw new Error('the clock is not read'); };
+  const [code, message] = await run(COMMITTING_BOOT_PAYLOAD);
   assert.equal(code, TaskStatus.SYSTEM_ERROR);
-  assert.match(message, /bound 0 goes with kind none alone/);
+  assert.equal(message, 'SESSION EXECUTOR ERROR: the clock is not read');
   assert.equal(commitFiles(await app.names()).length, 2);
   assert.equal(ecldState.ledgerAttestation().commits.length, 1);
   await assertClosed(ecldState);
-});
-
-test('with neither fence nor input the session waits READY_WINDOW, then serves an input staged without a fence', async (t) => {
-  const { sessionExec, TaskStatus, app } = await setup(t, { maxMessages: 1 });
-  const result = sessionExec.runSession(app, PAYLOAD, '');
-  await settle();
-  await ticks(t, 91);
-  assert.deepEqual(outputs(await app.names()), []);
-  await app.stageFromTrustedzone('fast', 'session.input.0');
-  await ticks(t, 2);
-  const [code, summary] = await result;
-  assert.equal(code, TaskStatus.SUCCESS);
-  assert.equal(JSON.parse(summary).reason, 'MESSAGE_CAP');
-  assert.deepEqual(outputs(await app.names()), ['session.output.0.securelock']);
-});
-
-async function stageFence(app, signal) {
-  await app.stageFromTrustedzone(JSON.stringify(signal), 'session.fence');
-}
-
-test('an order the config marks reserved waits for the fence whatever else is staged and ends the task when the window passes without it', async (t) => {
-  const { ecldState, sessionExec, TaskStatus, app } = await setup(t, { reserved: true });
-  await app.stageFromTrustedzone('fast', 'session.input.0');
-  const result = sessionExec.runSession(app, COMMITTING_BOOT_PAYLOAD, '');
-  await settle();
-  await ticks(t, 80);
-  assert.deepEqual(outputs(await app.names()), [], 'no input read before the fence');
-  await ticks(t, 11);
-  const [code, message] = await result;
-  assert.equal(code, TaskStatus.SYSTEM_ERROR);
-  assert.match(message, /SESSION FENCE ERROR: session\.fence not staged within 180 s/);
-  const names = await app.names();
-  assert.deepEqual(outputs(names), []);
-  // The boot commit is staged as a plain task's (A25) and the registry closed.
-  assert.equal(commitFiles(names).length, 2);
-  await assertClosed(ecldState);
-});
-
-test('an order the config marks reserved reads its first input once the fence is staged after it', async (t) => {
-  const { ecldState, sessionExec, app } = await setup(t, { reserved: true, maxMessages: 1 });
-  const fence = t.mock.method(ecldState, 'fence', async () => []);
-  await app.stageFromTrustedzone('fast', 'session.input.0');
-  const result = sessionExec.runSession(app, PAYLOAD, '');
-  await settle();
-  await ticks(t, 3);
-  assert.deepEqual(outputs(await app.names()), []);
-  await stageFence(app, { order_id: ORDER_ID, bound: 52646961, kind: 'resultBlock' });
-  await ticks(t, 2);
-  const [code] = await result;
-  assert.equal(code, 0);
-  assert.deepEqual(fence.mock.calls[0].arguments, [52646961]);
-  assert.deepEqual(outputs(await app.names()), ['session.output.0.securelock']);
-});
-
-test('the fence staged before the first input is applied: kind none fences nothing and the input follows', async (t) => {
-  const { ecldState, sessionExec, app } = await setup(t, { maxMessages: 1 });
-  const fence = t.mock.method(ecldState, 'fence');
-  const result = sessionExec.runSession(app, PAYLOAD, '');
-  await settle();
-  await ticks(t, 1);
-  await stageFence(app, { order_id: ORDER_ID, bound: 0, kind: 'none' });
-  await ticks(t, 1);
-  assert.deepEqual(outputs(await app.names()), []);
-  await app.stageFromTrustedzone('fast', 'session.input.0');
-  await ticks(t, 2);
-  const [code] = await result;
-  assert.equal(code, 0);
-  assert.equal(fence.mock.callCount(), 0);
-  assert.deepEqual(outputs(await app.names()), ['session.output.0.securelock']);
-});
-
-test('a fence with a bound re-commits the registry before the first input', async (t) => {
-  const { ecldState, sessionExec, app } = await setup(t, { maxMessages: 1 });
-  const fence = t.mock.method(ecldState, 'fence', async () => []);
-  await stageFence(app, { order_id: ORDER_ID, bound: 52646961, kind: 'toBlock' });
-  await app.stageFromTrustedzone('fast', 'session.input.0');
-  const result = sessionExec.runSession(app, PAYLOAD, '');
-  await settle();
-  const [code] = await result;
-  assert.equal(code, 0);
-  assert.equal(fence.mock.callCount(), 1);
-  assert.deepEqual(fence.mock.calls[0].arguments, [52646961]);
-  assert.deepEqual(outputs(await app.names()), ['session.output.0.securelock']);
-});
-
-test('a fence that does not open under Kf ends the session with an executor error at once', async (t) => {
-  const { sessionExec, TaskStatus, app } = await setup(t);
-  await app.stageFromTrustedzone(JSON.stringify({ order_id: ORDER_ID, bound: 0, kind: 'none' }), 'session.fence', { key: crypto.randomBytes(32) });
-  const result = sessionExec.runSession(app, PAYLOAD, '');
-  await settle();
-  const [code, message] = await result;
-  assert.equal(code, TaskStatus.SYSTEM_ERROR);
-  assert.match(message, /SESSION EXECUTOR ERROR: session\.fence does not open under the hand-over's key/);
-  assert.deepEqual(outputs(await app.names()), []);
-});
-
-test('a malformed fence ends the session with an executor error', async (t) => {
-  const { sessionExec, TaskStatus, app } = await setup(t);
-  await stageFence(app, { order_id: ORDER_ID, bound: 5, kind: 'none' });
-  const result = sessionExec.runSession(app, PAYLOAD, '');
-  await settle();
-  const [code, message] = await result;
-  assert.equal(code, TaskStatus.SYSTEM_ERROR);
-  assert.match(message, /bound 0 goes with kind none alone/);
-});
-
-test('the fence reader takes each plaintext of session-fence.json as the ECH2 forward object session.fence.securelock, once', { skip: FENCE === null && notHeld() }, async () => {
-  const { sessionExec, esrLocal } = freshModules();
-  for (const name of ['toBlock', 'resultBlock', 'none']) {
-    const example = FENCE.examples[name];
-    const swift = new esrLocal.MemSwift(null);
-    const app = new StubApp({ swift, bucket: BUCKET, orderId: example.orderId, challenge: CHALLENGE, caller: CALLER, securelock: p384KeyPair() });
-    assert.equal(await sessionExec.readFence(app), false, 'absent');
-    await app.stageFromTrustedzone(example.plaintext, 'session.fence');
-    assert.deepEqual(await sessionExec.readFence(app), { order_id: example.orderId, bound: example.bound, kind: example.kind });
-    await assert.rejects(sessionExec.readFence(app), /does not open/, 'the same object is not taken twice');
-  }
-  assert.equal(FENCE.objects.nodenithy.fence, 'session.fence.securelock');
-  assert.equal(sessionExec.READY_WINDOW_SECONDS, FENCE.timing.readyWindowSeconds);
-});
-
-test('parseFence refuses any other key set, type or kind', () => {
-  const { sessionExec } = freshModules();
-  const { parseFence } = sessionExec;
-  assert.deepEqual(parseFence('{"order_id":4101,"bound":7,"kind":"resultBlock"}', 4101), { order_id: 4101, bound: 7, kind: 'resultBlock' });
-  assert.throws(() => parseFence('{"bound":7,"order_id":4101,"kind":"toBlock"}', 4101), /exactly the keys/);
-  assert.throws(() => parseFence('{"order_id":4101,"bound":7,"kind":"toBlock","x":1}', 4101), /exactly the keys/);
-  assert.throws(() => parseFence('{"order_id":4100,"bound":7,"kind":"toBlock"}', 4101), /names order 4100/);
-  assert.throws(() => parseFence('{"order_id":4101,"bound":"7","kind":"toBlock"}', 4101), /not a block number/);
-  assert.throws(() => parseFence('{"order_id":4101,"bound":7,"kind":"later"}', 4101), /kind later/);
-  assert.throws(() => parseFence('{"order_id":4101,"bound":0,"kind":"toBlock"}', 4101), /bound 0 goes with kind none alone/);
-  assert.throws(() => parseFence('[]', 4101), /not an object/);
 });

@@ -21,7 +21,7 @@ const http = require('http');
 const path = require('path');
 const Module = require('module');
 const { ethers } = require('ethers');
-const { litvmCheckout, notHeld, shownAt } = require('./helpers/litvmCheckout');
+const { litvmCheckout, notHeld, shownAt, specJson } = require('./helpers/litvmCheckout');
 const { SRC, FIXED_START_EXEC_PATH, FIXED_START_MODULE, cryptoStub, freshModules } = require('./helpers/securelock_app');
 
 const RELEASE_ABI = 'abi/EthernityImplementationV2_2_0.json';
@@ -37,8 +37,11 @@ const OWNER = '0x5B38Da6a701c568545dCfcB03FcB875f56beddC4';
 const NODE = '0xAb8483F64d9C6d1EcF9b849Ae677dD3315835cb2';
 const DO_REQ = 12;
 const CREATED_BLOCK = 30001100;
-const STRINGS = ['v3:QmSecurelock:etny-suite-trustedzone:v3:sha256', 'v4:QmPayload:aa11', 'v4s:QmInput:bb22', NODE];
-const OTHER = ['v3:QmOther:etny-other-trustedzone:v3:sha256', 'v4:QmOtherPayload:cc33', 'v4:QmOtherInput:dd44', NODE];
+// Checksums of the request strings: 64 hex digits.
+const SUM_A = 'aa11'.repeat(16);
+const SUM_B = 'bb22'.repeat(16);
+const STRINGS = ['v3:QmSecurelock:etny-suite-trustedzone:v3:sha256', `v4:QmPayload:${SUM_A}`, `v4s:QmInput:${SUM_B}`, NODE];
+const OTHER = ['v3:QmOther:etny-other-trustedzone:v3:sha256', `v4:QmOtherPayload:${'cc33'.repeat(16)}`, `v4:QmOtherInput:${'dd44'.repeat(16)}`, NODE];
 const hexOf = (n) => `0x${n.toString(16)}`;
 
 // The release's PoX at POX over JSON-RPC: eth_blockNumber answers the
@@ -213,8 +216,9 @@ test.describe('the order\'s request on a PoX 2.0 network', { skip }, () => {
       assert.equal(String(m.do_req_id), String(DO_REQ));
       assert.deepEqual([m.image_metadata, m.payload_metadata, m.input_metadata, m.node_address], STRINGS);
       assert.equal(app.trustedZoneName(), 'etny-suite-trustedzone');
-      assert.deepEqual([m.payload_metadata_obj.ipfs_hash, m.payload_metadata_obj.checksum], ['QmPayload', 'aa11']);
-      assert.deepEqual([m.input_metadata_obj.ipfs_hash, m.input_metadata_obj.checksum], ['QmInput', 'bb22']);
+      assert.deepEqual([m.payload_metadata_obj.ipfs_hash, m.payload_metadata_obj.checksum], ['QmPayload', SUM_A]);
+      assert.deepEqual([m.input_metadata_obj.ipfs_hash, m.input_metadata_obj.checksum], ['QmInput', SUM_B]);
+      assert.equal(m.session, true, 'a v4s: input string opens a session');
     } finally {
       await pox.close();
     }
@@ -267,27 +271,61 @@ test.describe('the order\'s request on a PoX 2.0 network', { skip }, () => {
   });
 });
 
-test('the strings of suite 2: a payload and an input v4:<hash>:<checksum>, an input v4s: that opens a session, an empty or 0 checksum as none; every other form refused', () => {
+test('the strings of suite 2: a payload and an input v4:<hash>:<checksum>, an input v4s: that opens a session; a checksum the whole third field of 64 hex digits, 0x before them or not, held lower-cased; every other text no checksum; every other form refused', () => {
   const take = (payload, input) => new models.DOReqMetadata([OWNER, STRINGS[0], payload, input, NODE], DO_REQ);
   const read = (meta) => [meta.version, meta.ipfs_hash, meta.checksum, meta.has_checksum];
-  let m = take('v4:QmPayload:aa11', 'v4:QmInput:bb22');
-  assert.deepEqual(read(m.payload_metadata_obj), ['v4', 'QmPayload', 'aa11', true]);
-  assert.deepEqual(read(m.input_metadata_obj), ['v4', 'QmInput', 'bb22', true]);
-  m = take('v4:QmPayload:aa11', 'v4s:QmInput:bb22');
-  assert.deepEqual(read(m.input_metadata_obj), ['v4s', 'QmInput', 'bb22', true]);
-  m = take('v4:QmPayload:', 'v4s::0');
-  assert.deepEqual(read(m.payload_metadata_obj), ['v4', 'QmPayload', null, false]);
-  assert.deepEqual(read(m.input_metadata_obj), ['v4s', '', null, false]);
-  m = take('v4:QmPayload:0', 'v4::');
-  assert.deepEqual(read(m.payload_metadata_obj), ['v4', 'QmPayload', null, false]);
-  assert.deepEqual(read(m.input_metadata_obj), ['v4', '', null, false]);
+  let m = take(`v4:QmPayload:${SUM_A}`, `v4:QmInput:${SUM_B}`);
+  assert.deepEqual(read(m.payload_metadata_obj), ['v4', 'QmPayload', SUM_A, true]);
+  assert.deepEqual(read(m.input_metadata_obj), ['v4', 'QmInput', SUM_B, true]);
+  assert.equal(m.session, false);
+  m = take(`v4:QmPayload:0x${SUM_A.toUpperCase()}`, `v4s:QmInput:${SUM_B.toUpperCase()}`);
+  assert.deepEqual(read(m.payload_metadata_obj), ['v4', 'QmPayload', SUM_A, true]);
+  assert.deepEqual(read(m.input_metadata_obj), ['v4s', 'QmInput', SUM_B, true]);
+  assert.equal(m.session, true);
+  for (const field of ['', '0', 'aa11', ` ${SUM_A}`, `${SUM_A} `, `0X${SUM_A}`, SUM_A.slice(1), `${SUM_A}a`, `${SUM_A.slice(1)}g`, `0x0x${SUM_A}`]) {
+    const meta = take(`v4:QmPayload:${field}`, 'v4::').payload_metadata_obj;
+    assert.deepEqual([meta.checksum, meta.has_checksum], [null, false], JSON.stringify(field));
+  }
+  assert.deepEqual(read(take('v4:QmPayload', 'v4:').payload_metadata_obj), ['v4', 'QmPayload', null, false]);
   // A payload string the suite prefix names suite 2 with `s:`, as the
   // trustedzone's metadataOf takes it.
-  assert.deepEqual(read(take('v4s:QmPayload:aa11', 'v4:QmInput:bb22').payload_metadata_obj), ['v4s', 'QmPayload', 'aa11', true]);
+  assert.deepEqual(read(take(`v4s:QmPayload:${SUM_A}`, `v4:QmInput:${SUM_B}`).payload_metadata_obj), ['v4s', 'QmPayload', SUM_A, true]);
   for (const other of ['v3:QmPayload:aa11', 'v3s::aa11', 'v2:QmPayload:aa11', 'v1:QmPayload:aa11', 'QmPayload', 'v5:QmPayload:aa11', 'V4:QmPayload:aa11', ' v4:QmPayload:aa11', 'v4', 'v4-:QmPayload:aa11']) {
-    assert.throws(() => take(other, 'v4:QmInput:bb22'), /^Error: Invalid payload metadata type$/, other);
-    assert.throws(() => take('v4:QmPayload:aa11', other), /^Error: Invalid input metadata type$/, other);
+    assert.throws(() => take(other, `v4:QmInput:${SUM_B}`), /^Error: Invalid payload metadata type$/, other);
+    assert.throws(() => take(`v4:QmPayload:${SUM_A}`, other), /^Error: Invalid input metadata type$/, other);
   }
   assert.deepEqual(models.suiteOf('v4s:QmInput:bb22'), { suite: 2, session: true });
   assert.deepEqual(models.suiteOf('v3:QmInput:bb22'), { suite: 1, session: false });
+});
+
+const prefixes = specJson('reserved-prefixes.json');
+
+test('reserved-prefixes.json requestStrings: every vector\'s CID and checksum; the securelock ends each of the twelve cases as the trustedzone does, the payload\'s tests before the input\'s, over the plaintexts it is handed', { skip: prefixes === null ? notHeld() : false }, () => {
+  const strings = prefixes.requestStrings;
+  assert.match(strings.checksum, /64 hex digits of either case, 0x before them or not/);
+  for (const vector of strings.vectors) {
+    const meta = new models.Suite2Metadata(vector.string);
+    assert.deepEqual([meta.ipfs_hash, meta.checksum, meta.session], [vector.cid, vector.checksum, vector.string.startsWith('v4s:')], vector.name);
+  }
+  const plaintext = Object.fromEntries(strings.vectors.filter((v) => v.name === 'payload' || v.name === 'input').map((v) => [v.kind, v.plaintext]));
+  const cases = strings.cases.cases;
+  assert.equal(cases.length, 12);
+  const app = securelockOn('http://127.0.0.1:1');
+  for (const c of cases) {
+    app._metadata = new models.DOReqMetadata([OWNER, STRINGS[0], c.payload, c.input, NODE], DO_REQ);
+    // The trustedzone hands over the input's plaintext where the string
+    // names a file, and an empty one where it names none.
+    const input = app._metadata.input_metadata_obj.ipfs_hash ? Buffer.from(plaintext.input, 'utf8') : Buffer.alloc(0);
+    const end = app.checksumEnd(Buffer.from(plaintext.payload, 'utf8'), input);
+    if (Object.values(c.facts).every(Boolean)) {
+      assert.deepEqual(end, c.ends === null ? null : [c.ends.code, c.ends.text], c.name);
+      assert.deepEqual(app.validateClientPayload(Buffer.from(plaintext.payload, 'utf8'), input), end, c.name);
+    } else {
+      // An end of a fact the trustedzone reads before it hands anything over
+      // (the securelock image's key set, the payload's bytes of its CID): the
+      // securelock is handed nothing, and its own reading of the same
+      // strings runs nothing either.
+      assert.ok([32, 45].includes(c.ends.code) && end !== null, c.name);
+    }
+  }
 });

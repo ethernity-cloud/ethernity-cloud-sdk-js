@@ -51,15 +51,24 @@ class MetadataBase {
     }
 }
 
+// The checksum of a suite-2 string (pox-smart-contract-litvm spec
+// reserved-prefixes.json requestStrings.checksum): the string's third field
+// as it stands, nothing trimmed, where the whole field is 64 hex digits of
+// either case, 0x before them or not.
+const CHECKSUM_FORM = /^(?:0x)?([0-9a-fA-F]{64})$/;
+
 // A payload or input string of suite 2: `v4:<ipfs hash>:<checksum>`, or
-// `v4s:` and the same fields for an input that opens a session. An absent
-// checksum (an empty or "0" third field) is null.
+// `v4s:` and the same fields for an input that opens a session. The
+// checksum is the 64 digits of a third field of CHECKSUM_FORM, lower-cased;
+// any other text, a field that is not there among them, is none (null).
 class Suite2Metadata extends MetadataBase {
     constructor(metadata) {
-        super(metadata, metadata.split(":")[0]);
-        const c = (metadata.split(":")[2] || "").trim();
-        this._checksum = (c && c !== "0") ? c : null;
-        this._ipfs_hash = metadata.split(":")[1];
+        const fields = metadata.split(":");
+        super(metadata, fields[0]);
+        const form = fields.length > 2 ? CHECKSUM_FORM.exec(fields[2]) : null;
+        this._checksum = form === null ? null : form[1].toLowerCase();
+        this._ipfs_hash = fields[1];
+        this._session = suiteOf(metadata).session;
     }
 
     get ipfs_hash() {
@@ -68,6 +77,11 @@ class Suite2Metadata extends MetadataBase {
 
     get checksum() {
         return this._checksum;
+    }
+
+    // Whether the string opens a session (`v4s:`).
+    get session() {
+        return this._session;
     }
 }
 
@@ -141,12 +155,19 @@ class DOReqMetadata {
         return this._metadata3;
     }
 
+    // Whether the order is a session: told by the request's input string
+    // alone, which the node cannot change.
+    get session() {
+        return this._input_metadata_obj.session;
+    }
+
     get node_address() {
         return this._metadata4;
     }
 }
 
 module.exports = {
+    CHECKSUM_FORM,
     Order,
     MetadataBase,
     Suite2Metadata,

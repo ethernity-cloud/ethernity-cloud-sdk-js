@@ -56,7 +56,6 @@ process.on('unhandledRejection', (e) => {
 
 const contract_abi = require('./pox_abi');
 const image_registry_abi = require('./image_registry_abi');
-const {sha256} = require("./etny_crypto");
 const {generateCertFromMrEnclave} = require("./self_sign");
 const esr_wallet = require("./esr_wallet");
 
@@ -131,7 +130,6 @@ class EtnySecureLock {
     }
 
     setInitializers() {
-        this.is_valid_client_data = true;
         // The identity key's PEM and the certificate, held in memory from the
         // start on (holdKeys): on a CAS-provisioned build read from the
         // session's injection files, key_file emptied once read; on a
@@ -161,10 +159,15 @@ class EtnySecureLock {
         // The block the first answer of the order's facts was read at; every
         // later read of them names a block not below it (factRead).
         this.facts_block = null;
-        // The hand-over (answerHandover): the task binding of task.securelock
-        // and the channel of the two directions' keys, held in memory alone.
+        // The hand-over (answerHandover): the task binding of task.securelock,
+        // the commits and new keys its purchase declares, and the channel of
+        // the two directions' keys, held in memory alone.
         this.task_binding = null;
+        this.task_declared = null;
         this.channel = null;
+        // The newest clock object taken, { block, hash } (markStart,
+        // takeClock).
+        this.clock = null;
         // The heartbeat probe (answerHandover) and whether the transfer
         // control ended the session (execute).
         this.probe = null;
@@ -834,62 +837,56 @@ class EtnySecureLock {
         }, what);
     }
 
-    // v4 checksum validation: the DO-request is submitted on-chain by the owner,
-    // so the metadata checksum is already authenticated by the transaction sender;
-    // we only confirm the file content hashes to that recorded checksum. An
-    // empty input (no CID) is checked against its recorded checksum when there
-    // is one (the runners record the checksum of the empty string) and is the
-    // empty string when there is none; an input that names a CID must carry a
-    // checksum. Data that could not be read or decrypted (false) is reported,
-    // not hashed. Kept identical across securelock / trustedzone / validator so
-    // all three agree.
-    async validateClientPayload(payload_data, input_data) {
-        if (typeof payload_data !== 'string') {
-            this.task_code = TaskStatus.PAYLOAD_CHECKSUM_ERROR;
-            this.task_result = 'PAYLOAD NOT AVAILABLE';
-            this.is_valid_client_data = false;
-            return;
-        }
-        if (typeof input_data !== 'string') {
-            this.task_code = TaskStatus.INPUT_CHECKSUM_ERROR;
-            this.task_result = 'INPUT NOT AVAILABLE';
-            this.is_valid_client_data = false;
-            return;
-        }
+    // The end of the request's checksums over the plaintexts handed over
+    // (pox-smart-contract-litvm spec reserved-prefixes.json
+    // requestStrings.ends), the payload's tests before the input's, as
+    // [code, text], null where both hold: a payload string without a
+    // checksum (6), a payload whose SHA-256 is not its checksum (6), an input
+    // string that names a file and carries no checksum (7), an input whose
+    // SHA-256 is not its checksum (7). An input string that names no file is
+    // held to the empty plaintext the trustedzone hands over, and ends
+    // nothing where it carries no checksum. The SHA-256 is over the
+    // plaintext's bytes as the object carries them; the checksum is
+    // models.js's (CHECKSUM_FORM).
+    checksumEnd(payloadBytes, inputBytes) {
+        const digest = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
         const pmeta = this._metadata.payload_metadata_obj;
-        if (pmeta.has_checksum) {
-            const expected = pmeta.checksum.toLowerCase().replace(/^0x/, '');
-            if (sha256(payload_data) !== expected) {
-                this.task_code = TaskStatus.PAYLOAD_CHECKSUM_ERROR;
-                this.task_result = 'PAYLOAD CHECKSUM DOESN\'T MATCH';
-                this.is_valid_client_data = false;
-                return;
-            }
-        } else {
-            // payload is required and must carry a checksum
-            this.task_code = TaskStatus.PAYLOAD_CHECKSUM_ERROR;
-            this.task_result = 'PAYLOAD CHECKSUM DOESN\'T EXIST';
-            this.is_valid_client_data = false;
-            return;
-        }
-
+        if (!pmeta.has_checksum) return [TaskStatus.PAYLOAD_CHECKSUM_ERROR, 'PAYLOAD CHECKSUM DOESN\'T EXIST'];
+        if (digest(payloadBytes) !== pmeta.checksum) return [TaskStatus.PAYLOAD_CHECKSUM_ERROR, 'PAYLOAD CHECKSUM DOESN\'T MATCH'];
         const imeta = this._metadata.input_metadata_obj;
-        if (imeta.has_checksum) {
-            const expected = imeta.checksum.toLowerCase().replace(/^0x/, '');
-            if (sha256(input_data) !== expected) {
-                this.task_code = TaskStatus.INPUT_CHECKSUM_ERROR;
-                this.task_result = 'INPUT CHECKSUM DOESN\'T MATCH';
-                this.is_valid_client_data = false;
-            }
-        } else if (imeta.ipfs_hash) {
-            this.task_code = TaskStatus.INPUT_CHECKSUM_ERROR;
-            this.task_result = 'INPUT CHECKSUM DOESN\'T EXIST';
-            this.is_valid_client_data = false;
-        } else if (input_data !== '') {
-            this.task_code = TaskStatus.INPUT_CHECKSUM_ERROR;
-            this.task_result = 'INPUT CHECKSUM DOESN\'T MATCH';
-            this.is_valid_client_data = false;
-        }
+        if (!imeta.has_checksum) return imeta.ipfs_hash ? [TaskStatus.INPUT_CHECKSUM_ERROR, 'INPUT CHECKSUM DOESN\'T EXIST'] : null;
+        if (digest(inputBytes) !== imeta.checksum) return [TaskStatus.INPUT_CHECKSUM_ERROR, 'INPUT CHECKSUM DOESN\'T MATCH'];
+        return null;
+    }
+
+    // The end of the payload and the input handed over, as [code, text],
+    // null where they run: their checksums (checksumEnd), then their bytes
+    // held to be UTF-8, the payload's before the input's (6 over
+    // PAYLOAD_NOT_TEXT, 7 over INPUT_NOT_TEXT).
+    validateClientPayload(payloadBytes, inputBytes) {
+        const end = this.checksumEnd(payloadBytes, inputBytes);
+        if (end !== null) return end;
+        if (!isUtf8(payloadBytes)) return [TaskStatus.PAYLOAD_CHECKSUM_ERROR, EtnySecureLock.PAYLOAD_NOT_TEXT];
+        if (!isUtf8(inputBytes)) return [TaskStatus.INPUT_CHECKSUM_ERROR, EtnySecureLock.INPUT_NOT_TEXT];
+        return null;
+    }
+
+    // The texts of a payload and an input whose bytes are not UTF-8 (spec
+    // suite2-envelope.json binding.ends.texts).
+    static PAYLOAD_NOT_TEXT = 'PAYLOAD DOES NOT DECRYPT TO UTF-8 TEXT';
+    static INPUT_NOT_TEXT = 'INPUT DOES NOT DECRYPT TO UTF-8 TEXT';
+
+    // The session's config (handover.json objects.plaintexts.config): the
+    // forward object session.config.securelock opened under Kf, its
+    // plaintext held to the config's form for this order
+    // (s2.readConfigPlaintext); null where the store holds none, it does not
+    // open or it is outside its form, each logged.
+    async sessionConfig() {
+        const bytes = await this.forwardBytes('session.config');
+        if (bytes === null) console.log('the store holds no session.config.securelock');
+        const config = bytes === null || bytes === false ? null : s2.readConfigPlaintext(bytes, this.order_id);
+        if (bytes !== null && bytes !== false && config === null) console.log('session.config.securelock is not of the config\'s form');
+        return config;
     }
 
     wait(timeout) {
@@ -983,9 +980,24 @@ class EtnySecureLock {
             console.log(`${s2.CLOCK_OBJECT} is not read (${read.why || 'plaintext'}): no mark is written and nothing is run`);
             return [TaskStatus.SIGNATURE_ERROR, 'INVALID CLOCK SIGNATURE'];
         }
+        this.clock = clock;
         await this.putUntilTaken(s2.STARTED_OBJECT, this.channel.back(s2.STARTED_OBJECT, read.plaintext));
         console.log(`Program start marked at block ${clock.block}`);
         return null;
+    }
+
+    // The newest clock object (handover.json clock.later): the trustedzone
+    // writes task.clock.securelock again under its next counter before each
+    // session input. The object the store holds under the name is taken where
+    // it opens above the last counter taken and is of the clock's form for
+    // this order; one that does not pass is not taken and is no fault. The
+    // read is made again until the store answers.
+    async takeClock() {
+        const bytes = await this.storedBytes(s2.CLOCK_OBJECT);
+        if (bytes === null) return;
+        const read = this.channel.readForward(s2.CLOCK_OBJECT, bytes);
+        const clock = read.why === null ? s2.readClockPlaintext(read.plaintext, this.order_id) : null;
+        if (clock !== null) this.clock = clock;
     }
 
     // The trustedzone's name, field 2 of the order's image string (field 1
@@ -1196,8 +1208,9 @@ class EtnySecureLock {
     // readers.securelock), before the payload wait:
     //   1. task.securelock, read as its bytes once it is there (waited for
     //      with no end of its own), opened as an envelope of kind 0x05 for
-    //      this order under the securelock's own seed; its plaintext the four
-    //      members with order_id this order and handover 3;
+    //      this order under the securelock's own seed; its plaintext the six
+    //      members with order_id this order, handover 3 and the declared
+    //      commits and new keys, which are kept with the binding;
     //   2. the trustedzone's key set: the order's request names the
     //      trustedzone, whose newest v3 entry's value passes K1 to K7 (K1 to
     //      K5 on a build that bakes no ValidatorRegistry);
@@ -1250,6 +1263,7 @@ class EtnySecureLock {
             return false;
         }
         this.task_binding = { order_id: binding.orderId, challenge: binding.challenge };
+        this.task_declared = { commits: binding.commits, newKeys: binding.newKeys };
         this.task_caller = binding.caller;
         const probe = new SecurelockProbe({
             swiftStreamService: this.swiftStreamService,
@@ -1283,16 +1297,16 @@ class EtnySecureLock {
         // SIGNATURE_ERROR, as an object whose signature does not verify is
         // in the hand-over of suite 1. An object the store answers absent
         // once its presence was seen is a failure of the securelock's own.
-        const payload_data = await this.readFromTrustedzone('payload.etny');
-        if (payload_data === null) throw new Error(`the store holds no ${this.payload}`);
-        if (payload_data === false) {
+        const payloadBytes = await this.forwardBytes('payload.etny');
+        if (payloadBytes === null) throw new Error(`the store holds no ${this.payload}`);
+        if (payloadBytes === false) {
             this.task_code = TaskStatus.SIGNATURE_ERROR;
             this.task_result = 'INVALID PAYLOAD SIGNATURE';
             return false;
         }
-        const input_data = await this.readFromTrustedzone('input.txt');
-        if (input_data === null) throw new Error(`the store holds no ${this.input}`);
-        if (input_data === false) {
+        const inputBytes = await this.forwardBytes('input.txt');
+        if (inputBytes === null) throw new Error(`the store holds no ${this.input}`);
+        if (inputBytes === false) {
             this.task_code = TaskStatus.SIGNATURE_ERROR;
             this.task_result = 'INVALID INPUT SIGNATURE';
             return false;
@@ -1300,28 +1314,43 @@ class EtnySecureLock {
         console.log('Trustedzone hand-over objects opened under the hand-over key');
 
         console.log('Validating client payload and input...');
-        await this.validateClientPayload(payload_data, input_data);
-
-        if (this.is_valid_client_data) {
-            console.log('Client payload and input are valid');
-        } else {
+        const refused = this.validateClientPayload(payloadBytes, inputBytes);
+        if (refused !== null) {
             console.log('Client payload and input are NOT valid');
+            [this.task_code, this.task_result] = refused;
             return false;
+        }
+        console.log('Client payload and input are valid');
+        const payload_data = payloadBytes.toString('utf8');
+        const input_data = inputBytes.toString('utf8');
+
+        // A session is told by the request's input string alone (v4s:): its
+        // config is read after the payload and the input opened and their
+        // checksums held, before the clock; absent, not opening or outside
+        // its form it ends the task under 20, nothing run, no mark. A plain
+        // task reads no config.
+        let config = null;
+        if (this._metadata.session) {
+            config = await this.sessionConfig();
+            if (config === null) {
+                this.task_code = TaskStatus.SIGNATURE_ERROR;
+                this.task_result = 'INVALID CONFIG SIGNATURE';
+                return false;
+            }
         }
 
         // The attested task caller is task.securelock's caller
         // (answerHandover).
         this.configureStateRegistry();
 
-        // Interactive session: the trustedzone stages session.config when the
-        // request asked for one; the executor marks the program's start
+        // Interactive session: the executor marks the program's start
         // (markStart) before the payload's first run, keeps the payload
         // context alive, streams inputs/outputs, and finalizes with a SUCCESS
         // summary when the running period completes (see etny_session_exec).
         let task_result;
-        if (await this.present('session.config.securelock')) {
+        if (config !== null) {
             console.log('Interactive session mode');
-            task_result = await runSession(this, payload_data, input_data);
+            task_result = await runSession(this, config, payload_data, input_data);
             if (task_result === TRANSFERRED) {
                 // The transfer control stopped the session: nothing more is
                 // written, the securelock exits without a result.
@@ -1331,9 +1360,9 @@ class EtnySecureLock {
         } else {
             // The program runs only once its start is marked; a clock that
             // is not read ends the task as a payload that does not open.
-            const refused = await this.markStart();
-            if (refused !== null) {
-                [this.task_code, this.task_result] = refused;
+            const markEnd = await this.markStart();
+            if (markEnd !== null) {
+                [this.task_code, this.task_result] = markEnd;
                 return false;
             }
             if (this.probe) this.probe.busyStart('T');

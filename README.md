@@ -405,9 +405,25 @@ with the runner that accepts them.
 This section describes what a securelock built by `ecld-build` of this line
 writes to the order's bucket beside the result, and what it does on the
 trustedzone's controls (pox-smart-contract-litvm `spec/heartbeat.json`,
-`spec/session-commits.json`, `spec/session-fence.json`; every object the JS
+`spec/handover.json`, `spec/session-commits.json`; every object the JS
 securelock writes carries the `.securelock` suffix).
 
+- **The start.** The securelock reads its key files
+  (`/private/<session>/key.pem` and `/private/<session>/SUITE2_KEY`) once,
+  first, and empties each at once; the identity key, the certificate and the
+  seed are held in memory, and the securelock writes no file. It prints the
+  certificate after `PUBLIC_KEY:`, the line `SUITE2_KEY:0051:` and the ESR
+  wallet's address before it reads the bucket's `.env`; on a network with no
+  store (the certificate harvest) the start ends there with status 0. Every
+  read and every put of the store and every read of the chain is made again a
+  second after an attempt that got no answer, until it answers; the store's
+  answer that it holds no such object is the one absence. On a build that
+  bakes a ValidatorRegistry the CAS that provisioned the enclave is checked
+  before the order is read: its reads are tried three times five seconds
+  apart and its challenge asked of each of its endpoints once; a refusing
+  answer (a debug-signed CAS among them) ends the process with status 0, a
+  check that got no answer with status 1, both before anything is written.
+  From the ready object on, every end of the securelock's own is status 0.
 - **The hand-over of suite 2.** Every order of a PoX 2.0 network is of suite 2
   (pox-smart-contract-litvm `spec/handover.json`, `spec/key-set.json`). The
   securelock holds its suite-2 seed, the decapsulation key of its
@@ -415,33 +431,41 @@ securelock writes carries the `.securelock` suffix).
   `hybrid-kem-seed` (injected into `/private/<session>/SUITE2_KEY`), or, on a
   self-signing `-unsafe` build, the seed `sgx_report.node` derives from its
   measurement. It reads the order, opens `task.securelock` (an envelope of
-  kind 0x05 sealed to its key, holding the order, the enclave challenge and the
-  task caller), reads the trustedzone's key set from the Image Registry and
-  checks it (K1 to K7: the value's form, the key, the session name and the
-  members' record of its SHA-256; K1 to K5 on a build that bakes no
-  ValidatorRegistry), and writes `securelock.ready.securelock`, an envelope of
-  kind 0x06 sealed to the trustedzone's key under the pre-shared key of
-  `task.securelock`. Every later object is an `ECH2` object under one of the two
-  keys exported from the ready object: the clock (`task.clock.securelock`, the
-  order, a block's number and its hash, written directly before the payload),
-  the payload, the input and the session's config, fence, inputs and control
+  kind 0x05 sealed to its key, holding the order, the enclave challenge, the
+  task caller and the commits and new keys the purchase declares), reads the
+  trustedzone's key set from the Image Registry and checks it (K1 to K7: the
+  value's form, the key, the session name and the members' record of its
+  SHA-256; K1 to K5 on a build that bakes no ValidatorRegistry), and writes
+  `securelock.ready.securelock`, an envelope of kind 0x06 sealed to the
+  trustedzone's key under the pre-shared key of `task.securelock`. Every later
+  object is an `ECH2` object under one of the two keys exported from the ready
+  object: the clock (`task.clock.securelock`, the order, a block's number and
+  its hash, written directly before the payload and again before each session
+  input), the payload, the input and the session's config, inputs and control
   from the trustedzone; the mark (`run.started.securelock`), the session's
-  ready and outputs, the result and its code to the trustedzone. The
-  securelock waits for `task.securelock`, the payload and the input once a
-  second with no end of its own (the node agent stops the run of an order that
-  ended). Once the payload and the input opened, their checksums held and, on
-  a session, the config opened, it reads the clock, writes its bytes back as
-  the mark, its first object to the trustedzone, and starts the program (a
-  session's first run, ahead of `session.ready`) only once the store took the
-  mark, putting the same bytes again every second until it does. No signature
-  is carried between the enclaves; an object that does not open is refused
-  (code 20 for the payload, the input and the clock, also for a clock that is
-  absent or not of its form), and without a hand-over the securelock runs
-  nothing and writes nothing. An end before the program writes no mark, so its
-  result and code are the first two objects to the trustedzone. The
-  trustedzone seals the result to the customer. A securelock of your own that
-  runs its program and writes no mark gets no result of code 0 adopted by the
-  trustedzone (pox-smart-contract-litvm `spec/handover.json` `started.without`).
+  ready and outputs, the result and its code to the trustedzone. Each object
+  to the trustedzone is sealed once and put with the same bytes until the
+  store takes it. The securelock waits for `task.securelock`, the payload and
+  the input once a second with no end of its own (the node agent stops the run
+  of an order that ended). The payload's and the input's checksums are the
+  request strings' third fields of 64 hex digits (`0x` before them or not):
+  a payload without one ends 6, an input string that names a file without one
+  ends 7, a plaintext whose SHA-256 is another ends 6 or 7, and a payload or
+  an input that is no UTF-8 ends 6 or 7 after them. An order is a session
+  where the request's input string begins `v4s:`; its config
+  (`{"order_id":<n>,"close_after_seconds":<s>,"max_messages":<n>}`) is read
+  next, and a plain task reads none. Then it reads the clock, writes its bytes
+  back as the mark, its first object to the trustedzone, and starts the
+  program (a session's first run, ahead of `session.ready`) only once the
+  store took the mark. No signature is carried between the enclaves; an
+  object that does not open is refused (code 20 for the payload, the input,
+  the config and the clock, also for a config or a clock that is absent or
+  not of its form), and without a hand-over the securelock runs nothing and
+  writes nothing. An end before the program writes no mark, so its result and
+  code are the first two objects to the trustedzone. The trustedzone seals the
+  result to the customer. A securelock of your own that runs its program and
+  writes no mark gets no result of code 0 adopted by the trustedzone
+  (pox-smart-contract-litvm `spec/handover.json` `started.without`).
 - **Ready and heartbeat.** The plaintext of `securelock.ready.securelock`
   carries the per-order key the heartbeat is encrypted under; the securelock
   then overwrites `securelock.heartbeat.securelock`
@@ -458,7 +482,7 @@ securelock writes carries the `.securelock` suffix).
   signed authorization records with the securelock's ESR wallet (`esr`); the
   trustedzone stages the names beside the row's proof as
   `session.output.<seq>.commits`, and the node relays a named commit once that
-  `etny-so` row's receipt is in. A plain task's commits and the fence's are
+  `etny-so` row's receipt is in. A plain task's commits are
   `esr.commit.<key16>.<relayNonce>.json`, relayed as they appear.
 - **The `transfer` stop.** In the last two minutes of a reserved order's
   window the trustedzone may write the `transfer` control on
@@ -466,12 +490,6 @@ securelock writes carries the `.securelock` suffix).
   exits without a result, discarding the step's held commits. The step is
   replayed by the successor order as one of its first inputs, so a step may
   run twice; a commit is applied once, by its per-key nonce.
-- **The fence.** On a reserved order (the task caller resolved to a
-  reservation holder) the trustedzone writes `session.fence.securelock` before
-  `session.input.0`, carrying the bound (the window's `toBlock`, the
-  predecessor's result block, or kind `none`): the state module re-commits every
-  key the holder may write at its state as of the bound before the first input
-  is read. An unreserved order has no fence object and no wait.
 - **ESR instances.** `ecld-info network` prints the Enclave State Registry of
   each network (`info.js`); on Polygon Amoy the securelocks commit to
   `0x1DC58496ed1cA66FD1E0b51fA28A9E7451970843`. The registry with

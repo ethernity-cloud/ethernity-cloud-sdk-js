@@ -165,6 +165,10 @@ class StubApp {
     return securelockTemplate().prototype.markStart.call(this);
   }
 
+  async takeClock() {
+    return securelockTemplate().prototype.takeClock.call(this);
+  }
+
   // The securelock's pause between two tries, as securelock.js waits.
   wait(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
