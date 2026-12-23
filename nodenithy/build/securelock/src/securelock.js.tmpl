@@ -40,6 +40,7 @@ const answered = require("./answered");
 const bounded_http = require("./bounded_http");
 const call_revert = require("./call_revert");
 const chain_rpc = require("./chain_rpc");
+const {resultBytes} = require("./result_format");
 
 // An error a network socket emits after its request's caller has moved on
 // (a connection the server closed, ECONNRESET) reaches no handler of the
@@ -917,13 +918,13 @@ class EtnySecureLock {
     }
 
     // The text `data` written for the trustedzone as the ECH2 back object
-    // <baseName>.securelock under Kb, sealed once (HandoverChannel.back) and
-    // put until the store takes it. A `data` that is no string throws a
-    // TypeError.
+    // <baseName>.securelock under Kb, as the bytes a text leaves the
+    // securelock as (result_format.resultBytes: UTF-8, a lone surrogate as its
+    // backslash escape, a value that is no string its string form), sealed
+    // once (HandoverChannel.back) and put until the store takes it.
     async pushForTrustedzone(data, baseName) {
         const name = `${baseName}.securelock`;
-        if (typeof data !== 'string') throw new TypeError(`${name} is text`);
-        await this.putUntilTaken(name, this.channel.back(name, Buffer.from(data, 'utf8')));
+        await this.putUntilTaken(name, this.channel.back(name, resultBytes(data)));
         console.log(`${name} sealed for the trustedzone and saved`);
     }
 
@@ -1402,7 +1403,11 @@ class EtnySecureLock {
         } catch (e) {
             console.error('ESR ledger re-stamp skipped:', e && e.message ? e.message : e);
         }
-        this.task_result = attachTaskAttestation(this.task_result, ledgerAttestation, this.task_binding);
+        // A result is what ecld.result makes, code 0 alone: the program's
+        // failure carries no binding, whatever its text.
+        if (Number(this.task_code) === TaskStatus.SUCCESS) {
+            this.task_result = attachTaskAttestation(this.task_result, ledgerAttestation, this.task_binding);
+        }
         // The code, and the result as the length and the SHA-256 of the text
         // the trustedzone receives; the result is encrypted for the
         // trustedzone and the data owner and is not logged.

@@ -61,11 +61,6 @@ function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
    another sequence position does not open; no signature is carried between
    the enclaves. */
 
-function render(value) {
-    if (value === null || value === undefined) return '';
-    return typeof value === 'string' ? value : JSON.stringify(value);
-}
-
 function stateModule() {
     // eslint-disable-next-line global-require
     return require('./ecld_state');
@@ -97,8 +92,11 @@ class SecureLockSession {
     }
 
     /* The payload's first run, which creates its context, once the start is
-       marked (app.markStart): a clock that is not read ends the session as
-       a payload that fails to load, with the code and the text markStart
+       marked (app.markStart): a run of the payload as a task's
+       (etny_exec.executeTask, its ends a task's, a backend that did not load
+       and an empty required configuration value among them) in the
+       session's scope. A clock that is not read ends the session as a
+       payload that fails to load, with the code and the text markStart
        answers and no session.ready. */
     async initialRun(payloadData, inputData) {
         const refused = await this.app.markStart();
@@ -110,7 +108,7 @@ class SecureLockSession {
         let code;
         let result;
         try {
-            [code, result] = await etny_exec.exec(payloadData, inputData, this.scope);
+            [code, result] = await etny_exec.executeTask(payloadData, inputData, this.scope);
         } finally {
             this.idle();
         }
@@ -122,13 +120,14 @@ class SecureLockSession {
         return null;
     }
 
-    /* Runs the handler on one input. Returns [code, output], null for a
-       handler that hung past its grace, or TRANSFERRED when the transfer
-       control arrived while the handler ran: the step in hand is abandoned,
-       its held commits discarded and the registry closed to commits. A
-       synchronous handler cannot be interrupted; the control is seen when it
-       yields. busy stays 1 on an outcome until its envelope is staged
-       (run), and when the step was cut until the idle tail. */
+    /* Runs the handler on one input. Returns [code, output], the step's end
+       as a task of the same program would end (etny_exec.programEnd), null
+       for a handler that hung past its grace, or TRANSFERRED when the
+       transfer control arrived while the handler ran: the step in hand is
+       abandoned, its held commits discarded and the registry closed to
+       commits. A synchronous handler cannot be interrupted; the control is
+       seen when it yields. busy stays 1 on an outcome until its envelope is
+       staged (run), and when the step was cut until the idle tail. */
     async handle(seq, data) {
         const handler = etny_exec.resolveSessionHandler(this.scope);
         if (typeof handler !== 'function') {
@@ -143,29 +142,21 @@ class SecureLockSession {
         const budget = Math.max(HANDLER_GRACE_MS, this.closeAt - Date.now());
         const startedAt = Date.now();
         this.busy();
-        const work = (async () => {
-            return [Number(TaskStatus.SUCCESS), render(await handler(data))];
-        })();
+        const work = etny_exec.programEnd(() => handler(data), true);
         let outcome;
         for (;;) {
             const remaining = Math.max(0, startedAt + budget - Date.now());
             const tick = sleep(Math.min(TICK_MS, remaining)).then(() => 'TICK');
-            try {
-                outcome = await Promise.race([work, tick]);
-            } catch (e) {
-                return [Number(TaskStatus.SYSTEM_ERROR), `SESSION HANDLER ERROR: ${e && e.message ? e.message : e}`];
-            }
+            outcome = await Promise.race([work, tick]);
             if (outcome !== 'TICK') break;
             if (await this.controlRequested() === 'transfer') {
                 console.log(`session: transfer control while input ${seq} ran; stopping the step`);
-                work.catch(() => {});
                 stateModule().discardStepCommits();
                 stateModule().closeCommits();
                 return TRANSFERRED;
             }
             if (Date.now() >= startedAt + budget) {
                 console.log(`session: handler hung on input ${seq}; abandoning`);
-                work.catch(() => {});
                 this.unprocessed.push(seq);
                 // The abandoned step is never emitted: its commits leave with
                 // it. The budget is the session's remaining time, so the

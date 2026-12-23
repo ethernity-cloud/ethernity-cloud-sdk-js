@@ -1,20 +1,16 @@
-const fs = require('fs');
-const path = require('path');
 const { TaskStatus } = require('./task_status');
 const { errorClass } = require('./log_text');
 
 // Load EVERY export of ./serverless/backend into the payload's scope. The
 // backend is copied next to this file by ecld-build (and staged the same way
 // by ecld-test locally), so one code path serves both the enclave and local
-// testing. Previously only a function literally named `hello` was reachable
-// (hardcoded destructure); any other exported function threw ReferenceError.
-// A missing backend leaves only ___etny_result___ in scope, which is the
-// stock-enclave behaviour.
+// testing. A missing backend leaves only the result API in scope, which is
+// the stock-enclave behaviour.
 let backendFunctions = {};
-// If the backend fails to load, remember WHY. A silently-swallowed failure
-// (missing npm module, bad require inside backend.js) makes every task die
-// later with a misleading "X is not defined". Only a genuinely absent backend
-// stays silent — that is the stock-enclave configuration.
+// If the backend fails to load, remember WHY: a missing npm module or a bad
+// require inside backend.js is told as BACKEND IMPORT ERROR (28) instead of
+// every task dying later with "X is not defined". Only a genuinely absent
+// backend stays silent -- that is the stock-enclave configuration.
 let backendImportError = null;
 try {
     backendFunctions = { ...require('./serverless/backend') };
@@ -35,7 +31,8 @@ try {
  * Automatic encoding for task results (single code path for all results):
  * JSON-serializable values ride as JSON, strings as text, bytes-like as
  * base64. Anything else is JSON-stringified with a String() fallback -- a
- * task result never fails on encoding.
+ * task result never fails on encoding. NaN and the infinities are null, as
+ * JSON.stringify writes them.
  */
 function encodeResultData(data) {
     if (Buffer.isBuffer(data) || data instanceof Uint8Array) {
@@ -58,6 +55,20 @@ function encodeResultData(data) {
 }
 
 /**
+ * The end of a program that ecld.result makes, the one end that is a
+ * result: `text` the result's text, `value` the data it was made of. A value
+ * of a class of its own, no Error: a value or an error of any other class,
+ * an array of 0 and a string or an error whose args[0][0] is 0 among them, is
+ * no result.
+ */
+class ProgramResult {
+    constructor(text, value) {
+        this.text = text;
+        this.value = value;
+    }
+}
+
+/**
  * Return a task result (THE way to end a task).
  *
  * Builds the structured result envelope:
@@ -71,7 +82,8 @@ function encodeResultData(data) {
  *   only -- to attach an untouched key, use the async esrFetch helper).
  *
  * ESR attachment is best-effort: an ESR-disabled build (or any attachment
- * error) yields esr: null, never a failed task.
+ * error) yields esr: null, never a failed task. In a session's input
+ * handler ecld.result(x) answers what `return x` answers.
  */
 function ecldResult(data = null, { state = true, keys = null } = {}) {
     const [type, encoded] = encodeResultData(data);
@@ -85,10 +97,10 @@ function ecldResult(data = null, { state = true, keys = null } = {}) {
             envelope.esr = null;
         }
     }
-    return [0, JSON.stringify(envelope)];
+    return new ProgramResult(JSON.stringify(envelope), data);
 }
 
-/** Legacy alias: same builder, ESR attachment off -- today's behavior. */
+/** Legacy alias: same builder, ESR attachment off. */
 function ___etny_result___(data) {
     return ecldResult(data, { state: false });
 }
@@ -96,18 +108,18 @@ function ___etny_result___(data) {
 /**
  * Standard state-fetch task body: awaits the reads (populating the task
  * ledger), then attaches them. The runner's cache-gated read submits this on
- * a cache miss: `await esrFetch('profile-7')`.
+ * a cache miss: `await esrFetch('profile-7')`. What a read throws (a key the
+ * caller may not read, a read of the chain or of the store that fails, a
+ * build without the state registry) is thrown: the program's failure.
  */
 async function esrFetch(...keys) {
-    try {
-        // eslint-disable-next-line global-require
-        const { StateRegistry } = require('./ecld_state');
-        const reg = new StateRegistry();
-        for (const k of keys) {
-            // eslint-disable-next-line no-await-in-loop
-            await reg.get(k);
-        }
-    } catch (e) { /* ESR-disabled build: esr stays null */ }
+    // eslint-disable-next-line global-require
+    const { StateRegistry } = require('./ecld_state');
+    const reg = new StateRegistry();
+    for (const k of keys) {
+        // eslint-disable-next-line no-await-in-loop
+        await reg.get(k);
+    }
     return ecldResult(null, { keys: keys.length ? keys : null });
 }
 
@@ -122,7 +134,14 @@ function emptyRequiredConfig() {
     );
 }
 
-async function executeTask(payload, input) {
+/**
+ * [code, text] of a run of the payload, a task's or a session's first, in
+ * `globals`, the session's scope, or a task's own (sessionBaseScope) where
+ * null. A required config value that is empty ends it under CONFIG_ERROR,
+ * and a backend that did not load under IMPORT_ERROR, before the payload
+ * runs.
+ */
+async function executeTask(payload, input, globals = null) {
     const missing = emptyRequiredConfig();
     if (missing.length) {
         return [
@@ -143,8 +162,7 @@ async function executeTask(payload, input) {
             ' image dependencies, or a bad require() inside backend.js.'
         ];
     }
-    const scope = sessionBaseScope();
-    return exec(payload, input, scope);
+    return exec(payload, input, globals === null ? sessionBaseScope() : globals);
 }
 
 // The eval scope every payload run receives. Public so the session executor
@@ -229,82 +247,129 @@ function resolveSessionHandler(scope) {
     return typeof legacy === 'function' ? legacy : null;
 }
 
+/**
+ * [code, text] of the run of the payload `payload` with `input` in `globals`
+ * (programEnd): `input` as ___etny_data_set___ and ecld.input where it is not
+ * empty, every backend function and the result API by bare name through
+ * `with`; PAYLOAD_NOT_DEFINED where there is no payload. An async payload's
+ * value is awaited.
+ */
 async function exec(payload, input, globals = null) {
+    if (!payload) {
+        return [TaskStatus.PAYLOAD_NOT_DEFINED, 'Could not find the source file to execute'];
+    }
+    const scope = globals || {};
+    if (input && input !== "") {
+        scope['___etny_data_set___'] = input;   // legacy name
+        if (scope.ecld) scope.ecld.input = input;   // ecld.input
+    }
+    return programEnd(() => {
+        with (scope) {
+            return eval(payload);
+        }
+    });
+}
+
+/**
+ * A step's answer of the value its handler returned or ended with
+ * (ecld.result): the empty text for null and undefined, a string as it
+ * stands, any other value its JSON (NaN and the infinities null, a BigInt its
+ * decimal), a value JSON has no form for its string form.
+ */
+function render(value) {
+    if (value === null || value === undefined) return '';
+    if (typeof value === 'string') return value;
+    let text;
     try {
-        if (payload && payload !== "") {
-            const scope = globals || {};
-            if (input && input !== "") {
-                scope['___etny_data_set___'] = input;   // legacy name
-                if (scope.ecld) scope.ecld.input = input;   // ecld.input
-            }
-            // `with` exposes every backend function and ___etny_data_set___ to
-            // the payload by bare name — matching how payloads are written
-            // (e.g. `processData(___etny_data_set___)`).
-            with (scope) {
-                // ESR reads/commits are async, so a state-using payload
-                // (`esrIncrement()`, `await reg.commit(...)`) evaluates to a
-                // Promise. Await it so the finished value -- not the pending
-                // Promise -- is what gets wrapped. Non-async payloads await to
-                // themselves, so this is transparent for plain results.
-                const value = await eval(payload);
-                // A payload that called ecldResult/___etny_result___ itself
-                // already holds the finished [0, envelopeJson] tuple -- pass
-                // it through instead of wrapping the result a second time.
-                if (Array.isArray(value) && value.length === 2 &&
-                    value[0] === 0 && typeof value[1] === 'string') {
-                    return value;
-                }
-                return ___etny_result___(value);
-            }
-        } else {
-            return [TaskStatus.PAYLOAD_NOT_DEFINED, 'Could not find the source file to execute'];
-        }
-
-        // return [TaskStatus.SUCCESS, 'TASK EXECUTED SUCCESSFULLY'];
-    } catch (error) {
-        // A task returns its result by RETURNING (via ___etny_result___), not by
-        // throwing, so anything caught here is a genuine failure. In every branch
-        // deliver the FULL stack trace to the data owner AS THE RESULT (visible in
-        // their runner output) and never crash the enclave -- always return a
-        // normal [code, data] tuple so the trustedzone stops waiting. Honor the
-        // embedded-result SUCCESS (code 0) case first.
-        try {
-            if (error && error.args && error.args[0] && error.args[0][0] === 0) {
-                return [TaskStatus.SUCCESS, error.args[0][1]];
-            }
-        } catch (e) { /* fall through to failure reporting */ }
-
-        // A duplicate-suppressed commit (StateNonceError) gets its own task
-        // code so the dApp can distinguish "already applied" from a failure.
-        if (error && error.constructor && error.constructor.name === 'StateNonceError') {
-            return [TaskStatus.ESR_NONCE_VIOLATION, 'ESR_NONCE_VIOLATION: ' + error.message];
-        }
-        // Over the per-run commit cap (MAX_COMMITS_PER_TASK, 256): the
-        // over-limit commit was NOT applied; the earlier commits stand and
-        // will be relayed.
-        if (error && error.constructor && error.constructor.name === 'StateLimitError') {
-            return [TaskStatus.ESR_COMMIT_LIMIT_EXCEEDED, 'ESR_COMMIT_LIMIT_EXCEEDED: ' + error.message];
-        }
-        const detail = (error && (error.stack || error.message)) || String(error);
-        // The log names the error's class alone: its message and stack can
-        // quote the payload, the input and what they computed.
-        console.error(`Error in payload execution: ${errorClass(error)}`);
-
-        if (error instanceof ReferenceError) {
-            return [TaskStatus.SYSTEM_ERROR, 'SYSTEM_ERROR (ReferenceError): ' + detail];
-        } else if (error instanceof EvalError) {
-            return [TaskStatus.KEY_ERROR, 'KEY_ERROR (EvalError): ' + detail];
-        } else if (error instanceof SyntaxError) {
-            return [TaskStatus.SYNTAX_WARNING, 'SYNTAX_WARNING (SyntaxError): ' + detail];
-        } else {
-            return [TaskStatus.BASE_EXCEPTION, 'BASE_EXCEPTION: ' + detail];
-        }
+        text = JSON.stringify(value, (key, v) => (typeof v === 'bigint' ? String(v) : v));
+    } catch (e) {
+        text = undefined;
+    }
+    if (text !== undefined) return text;
+    try {
+        return String(value);
+    } catch (e) {
+        return errorClass(value);
     }
 }
 
+/**
+ * [code, text] of the end of call(), a run of the program: the one function
+ * of a task's run and of a session's first run (exec) and of a session's step
+ * (`step`). A result is what ecld.result makes alone (ProgramResult), the
+ * value call() resolves to or throws: code 0 and its text; a step's text is
+ * the answer `render` gives of its value, the answer a return of that value
+ * gives. Any other value call() resolves to is a task's result of that value
+ * (___etny_result___) and a step's answer of it. Every other error is the
+ * program's failure (failure).
+ */
+async function programEnd(call, step = false) {
+    let value;
+    try {
+        value = await call();
+    } catch (error) {
+        if (!(error instanceof ProgramResult)) return failure(error);
+        value = error;
+    }
+    if (value instanceof ProgramResult) return [TaskStatus.SUCCESS, step ? render(value.value) : value.text];
+    return [TaskStatus.SUCCESS, step ? render(value) : ___etny_result___(value).text];
+}
+
+// The text an error carries: its stack or its message, its string form where
+// it holds neither, its class where that throws.
+function described(error) {
+    try {
+        return (error && (error.stack || error.message)) || String(error);
+    } catch (e) {
+        return errorClass(error);
+    }
+}
+
+// The text of an error's message, its string form where it holds none.
+function ownText(error) {
+    try {
+        return error && error.message !== undefined ? String(error.message) : String(error);
+    } catch (e) {
+        return errorClass(error);
+    }
+}
+
+/**
+ * [code, text] of the program's failure `error`, an error that is no result,
+ * under the code of its class: StateNonceError ESR_NONCE_VIOLATION and
+ * StateLimitError ESR_COMMIT_LIMIT_EXCEEDED, told by their class's name so
+ * that a build without the state registry needs no require, over their
+ * messages; ReferenceError SYSTEM_ERROR, EvalError KEY_ERROR, SyntaxError
+ * SYNTAX_WARNING, every other BASE_EXCEPTION, each over its stack. The log
+ * names the error's class alone: its message and stack can quote the
+ * payload, the input and what they computed.
+ */
+function failure(error) {
+    const name = errorClass(error);
+    if (name === 'StateNonceError') {
+        return [TaskStatus.ESR_NONCE_VIOLATION, 'ESR_NONCE_VIOLATION: ' + ownText(error)];
+    }
+    if (name === 'StateLimitError') {
+        return [TaskStatus.ESR_COMMIT_LIMIT_EXCEEDED, 'ESR_COMMIT_LIMIT_EXCEEDED: ' + ownText(error)];
+    }
+    const detail = described(error);
+    console.error(`Error in payload execution: ${name}`);
+    if (error instanceof ReferenceError) {
+        return [TaskStatus.SYSTEM_ERROR, 'SYSTEM_ERROR (ReferenceError): ' + detail];
+    } else if (error instanceof EvalError) {
+        return [TaskStatus.KEY_ERROR, 'KEY_ERROR (EvalError): ' + detail];
+    } else if (error instanceof SyntaxError) {
+        return [TaskStatus.SYNTAX_WARNING, 'SYNTAX_WARNING (SyntaxError): ' + detail];
+    }
+    return [TaskStatus.BASE_EXCEPTION, 'BASE_EXCEPTION: ' + detail];
+}
+
 module.exports = {
+    ProgramResult,
     executeTask,
     exec,
+    programEnd,
+    render,
     sessionBaseScope,
     resolveSessionHandler
 };

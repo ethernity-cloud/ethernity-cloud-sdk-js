@@ -256,7 +256,7 @@ test('a plain task that succeeds: its payload, input and result are not written;
   assertNothingOf(lines, [CLOCK_HASH], 'the mark');
 });
 
-test('a result that is not text: the encryption\'s error, which quotes it, is logged by class; a result String() does not convert is logged as not text', async () => {
+test('a thrown value that is no result, one of a code 0 and a number among them, is the program\'s failure: logged by class, its text the result, sealed', async () => {
   const NUMBER = '7310925418063';
   const o = order({ payload: `'${PAYLOAD}'; throw { args: [[0, ${NUMBER}]] }` });
   const { value, lines } = await written(async () => {
@@ -264,19 +264,23 @@ test('a result that is not text: the encryption\'s error, which quotes it, is lo
     await o.app.saveResult();
     return executed;
   });
-  assertNothingOf(lines, [...SECRETS, NUMBER], 'a result that is not text');
+  assertNothingOf(lines, [...SECRETS, NUMBER], 'a thrown object');
   assert.equal(value, true);
-  assert.equal(o.app.task_code, 0);
-  assert.equal(o.app.task_result, Number(NUMBER));
-  assert.equal(o.get('result.txt.securelock'), undefined, 'the result is not sealed');
-  assert.ok(lines.includes(resultLine(0, NUMBER)));
-  assert.ok(lines.includes('Save result failed: TypeError'));
+  assert.equal(o.app.task_code, 4);
+  assert.equal(o.app.task_result, 'BASE_EXCEPTION: [object Object]');
+  assert.equal(o.back('result.txt.securelock'), o.app.task_result);
+  assert.ok(lines.includes('Error in payload execution: Object'));
 
-  const bare = order({ payload: `'${PAYLOAD}'; throw { args: [[0, Object.create(null)]] }` });
-  const second = await written(() => bare.app.execute());
-  assertNothingOf(second.lines, SECRETS, 'a result String() does not convert');
+  const bare = order({ payload: `'${PAYLOAD}'; throw Object.create(null)` });
+  const second = await written(async () => {
+    const executed = await bare.app.execute();
+    await bare.app.saveResult();
+    return executed;
+  });
+  assertNothingOf(second.lines, SECRETS, 'a thrown value String() does not convert');
   assert.equal(second.value, true);
-  assert.ok(second.lines.includes('TASK RESULT: code 0, not text'));
+  assert.deepEqual([bare.app.task_code, bare.app.task_result], [4, 'BASE_EXCEPTION: object']);
+  assert.equal(bare.back('result.txt.securelock'), 'BASE_EXCEPTION: object');
 });
 
 test('a payload that throws an error quoting its input, and one that does not parse: the error is logged by class, its message and stack are the result', async () => {

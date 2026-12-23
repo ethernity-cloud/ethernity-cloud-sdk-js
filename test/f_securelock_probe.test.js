@@ -263,7 +263,7 @@ test('the template answers the hand-over and starts the probe before the payload
   const initial = session.slice(session.indexOf('async initialRun('), session.indexOf('async handle('));
   const first = (re) => { const i = initial.search(re); assert.ok(i >= 0, String(re)); return i; };
   assert.ok(first(/await this\.app\.markStart\(\)/) < first(/this\.busy\(\)/));
-  assert.ok(first(/this\.busy\(\)/) < first(/etny_exec\.exec\(/));
+  assert.ok(first(/this\.busy\(\)/) < first(/etny_exec\.executeTask\(/));
   // The waits have no end of their own.
   assert.match(tmpl, /async waitForObjectInBucket\(objectName\) \{/);
   // The hand-over: the order, task.securelock, the trustedzone's key set,

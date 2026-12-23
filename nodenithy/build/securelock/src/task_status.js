@@ -27,6 +27,11 @@ class TaskStatus {
     // run -- the per-run cap that bounds relayed transactions and the result
     // size. dApp-side fault: NO refund.
     static ESR_COMMIT_LIMIT_EXCEEDED = 38;
+    // A save the program does not handle whose step's envelope, its objects
+    // and its data would pass the bound of what the trustedzone takes in
+    // (pox-smart-contract-litvm spec session-commits.json faults.bound), or a
+    // step whose data passes it: CONTENT_TOO_LARGE, of the client's class.
+    static CONTENT_TOO_LARGE = 61;
                                         // suppressed, state unchanged (StateNonceError).
                                         // the task's submitter (the in-enclave ownership check was
                                         // bypassed). Set by the securelock on a detected forged
