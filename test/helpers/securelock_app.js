@@ -6,8 +6,9 @@
 // securelock's state the executor reads (bucket, order, binding, caller,
 // probe) and the hand-over's two directions' keys: the executor's objects
 // travel as the securelock's ECH2 objects (suite2_handover.js
-// HandoverChannel, the same push and pull securelock.js uses), its mark of
-// the program's start is securelock.js's own markStart, and the
+// HandoverChannel, the same push and pull securelock.js uses), its outputs
+// are securelock.js's own putOutput, its mark of the program's start is
+// securelock.js's own markStart, and the
 // trustedzone's side stages its forward objects under Kf (the clock first)
 // and opens the back objects under Kb, in esr_local's MemSwift.
 'use strict';
@@ -128,6 +129,7 @@ class StubApp {
     this.channel = new s2.HandoverChannel({ kf: this.kf, kb: this.kb });
     this.forwardCounter = 0;
     this.probe = null;
+    this.outputs = 0;
   }
 
   // The securelock's calls of the store, its put for the trustedzone, its
@@ -151,6 +153,10 @@ class StubApp {
 
   async pushForTrustedzone(data, baseName) {
     return securelockTemplate().prototype.pushForTrustedzone.call(this, data, baseName);
+  }
+
+  async putOutput(text) {
+    return securelockTemplate().prototype.putOutput.call(this, text);
   }
 
   async forwardBytes(baseName) {

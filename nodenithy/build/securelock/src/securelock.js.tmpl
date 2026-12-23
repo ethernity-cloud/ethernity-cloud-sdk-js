@@ -41,6 +41,7 @@ const bounded_http = require("./bounded_http");
 const call_revert = require("./call_revert");
 const chain_rpc = require("./chain_rpc");
 const {resultBytes} = require("./result_format");
+const ecld_state = require("./ecld_state");
 
 // An error a network socket emits after its request's caller has moved on
 // (a connection the server closed, ECONNRESET) reaches no handler of the
@@ -169,6 +170,8 @@ class EtnySecureLock {
         // The newest clock object taken, { block, hash } (markStart,
         // takeClock).
         this.clock = null;
+        // The envelopes of outputs put so far (putOutput).
+        this.outputs = 0;
         // The heartbeat probe (answerHandover) and whether the transfer
         // control ended the session (execute).
         this.probe = null;
@@ -1172,11 +1175,22 @@ class EtnySecureLock {
         }
     }
 
+    // An envelope of an output (etny_session_exec, ecld_state), sealed under
+    // Kb and put until taken as the run's next session.output.<n>, n from 0
+    // in the order the run writes them.
+    async putOutput(text) {
+        const n = this.outputs;
+        this.outputs += 1;
+        await this.pushForTrustedzone(text, `session.output.${n}`);
+    }
+
     // Make StateRegistry usable from payload code, if ESR is enabled.
     //
     // Wires ecld_state to this enclave's identity key, the SwiftStream client
     // and bucket the node shares with us, the registry address baked in at build
-    // time, and the provider. Payload code then just does:
+    // time, the provider, the order's chain id, id and declared counts from
+    // task.securelock, the newest clock's block as the floor of its reads, and
+    // the securelock's own calls and outputs. Payload code then just does:
     //
     //     const {StateRegistry} = require('./ecld_state');
     //     await new StateRegistry().commit('key', s => ...);
@@ -1189,14 +1203,23 @@ class EtnySecureLock {
         const contractAddress = String(process.env.ESR_CONTRACT_ADDRESS || "").trim();
         if (!contractAddress) return;
         try {
-            const ecld_state = require("./ecld_state");
+            const caller = this.task_caller || null;
             ecld_state.configure({
                 identityPriv: this.identity_private_key_pem,
                 swiftStreamService: this.swiftStreamService,
                 bucket: this.etny_bucket,
                 contractAddress: contractAddress,
                 provider: this.w3,
-                caller: this.task_caller || null,
+                caller,
+                chainId: this.chain_id,
+                orderId: this.order_id,
+                declared: this.task_declared,
+                session: Boolean(this._metadata && this._metadata.session),
+                answer: (call, what) => this.answer(call, what),
+                wait: (ms) => this.wait(ms),
+                floor: () => (this.clock ? Number(this.clock.block) : 0),
+                putOutput: (text) => this.putOutput(text),
+                attested: () => caller,
             });
             console.log(`StateRegistry ready (ESR ${contractAddress})`);
         } catch (e) {
@@ -1376,37 +1399,24 @@ class EtnySecureLock {
         this.task_code = task_result[0];
         this.task_result = task_result[1];
 
-        // Post-payload: re-assert the attested caller across the ESR ledger from
-        // THIS securelock's private copy (this.task_caller), captured before the
-        // payload ran and never handed to the payload. Corrects any callerUsed
-        // the payload may have forged (so the trustedzone reads the truth) and
-        // fails the task locally if a forgery is detected. Defence in depth;
-        // the trustedzone (separate enclave) and the CID-bound caller remain the
-        // authoritative layers. The re-stamped ledger and the task binding are
-        // then carried inside the result envelope saveResult() seals under
-        // Kb, so the trustedzone reads them from the sealed object rather
-        // than from the node's storage.
-        let ledgerAttestation = null;
-        try {
-            const ecld_state = require("./ecld_state");
-            if (typeof ecld_state.restampLedgerCaller === 'function') {
-                const tampered = await ecld_state.restampLedgerCaller(this.task_caller || null);
-                if (tampered) {
-                    console.error('ESR ledger caller was tampered with by the payload -- failing the task (SECURITY_VIOLATION).');
-                    this.task_code = TaskStatus.SECURITY_VIOLATION;
-                    this.task_result = 'SECURITY_VIOLATION: the task attempted to forge the state commit caller. The attested submitter was re-asserted and the task was terminated.';
-                }
+        // Before the result: the queue of saves empty, every save envelope
+        // taken by the store, the registry closed (ecld_state.finish; the
+        // session executor finished it at its end). A record whose callerUsed
+        // was not the attested caller, task.securelock's caller held by this
+        // securelock and never handed to the payload, was restamped as its
+        // envelope was made and ends the task under 35.
+        if (config === null) {
+            const { tampered } = await ecld_state.finish();
+            if (tampered) {
+                console.error('ESR record caller was tampered with by the payload -- failing the task (SECURITY_VIOLATION).');
+                this.task_code = TaskStatus.SECURITY_VIOLATION;
+                this.task_result = 'SECURITY_VIOLATION: the task attempted to forge the state commit caller. The attested submitter was re-asserted and the task was terminated.';
             }
-            if (typeof ecld_state.ledgerAttestation === 'function') {
-                ledgerAttestation = ecld_state.ledgerAttestation();
-            }
-        } catch (e) {
-            console.error('ESR ledger re-stamp skipped:', e && e.message ? e.message : e);
         }
         // A result is what ecld.result makes, code 0 alone: the program's
         // failure carries no binding, whatever its text.
         if (Number(this.task_code) === TaskStatus.SUCCESS) {
-            this.task_result = attachTaskAttestation(this.task_result, ledgerAttestation, this.task_binding);
+            this.task_result = attachTaskAttestation(this.task_result, this.task_binding);
         }
         // The code, and the result as the length and the SHA-256 of the text
         // the trustedzone receives; the result is encrypted for the
@@ -1418,30 +1428,20 @@ class EtnySecureLock {
 
 }
 
-// Attests this securelock's view of the task inside the result envelope
-// saveResult() seals under Kb. esr.wallet is the enclave's ESR address
-// and esr.commits the signed authorization records it staged (the same
-// objects staged to esr.authorizations.json), taken AFTER restampLedgerCaller
-// so they carry the attested caller; the payload's own entries are kept.
-// order_id and challenge are the task binding the trustedzone forwarded, so a
-// client can check the decrypted result against the on-chain result record.
-// Only an ecld envelope can carry them; any other result (legacy plain text,
-// or the SECURITY_VIOLATION text) is returned unchanged, as is an envelope
-// when there is nothing to attest.
-function attachTaskAttestation(taskResult, attestation, binding) {
-    const hasLedger = !!(attestation && attestation.wallet);
-    if (!hasLedger && !binding) return taskResult;
+// The task binding the trustedzone forwarded, order_id and challenge, set in
+// the result envelope saveResult() seals under Kb, so a client can check the
+// decrypted result against the on-chain result record. Only an ecld envelope
+// carries them; any other result (plain text, or the SECURITY_VIOLATION text)
+// is returned unchanged, as is every result without a binding. The result
+// carries no record of a save: what it holds of states is the program's own
+// text (spec/session-commits.json envelope.rules).
+function attachTaskAttestation(taskResult, binding) {
+    if (!binding) return taskResult;
     let envelope;
     try { envelope = JSON.parse(String(taskResult)); } catch (e) { return taskResult; }
     if (!envelope || typeof envelope !== 'object' || envelope.ecld !== 1) return taskResult;
-    if (hasLedger) {
-        const entries = envelope.esr && Array.isArray(envelope.esr.entries) ? envelope.esr.entries : [];
-        envelope.esr = { wallet: attestation.wallet, entries, commits: attestation.commits };
-    }
-    if (binding) {
-        envelope.order_id = binding.order_id;
-        envelope.challenge = binding.challenge;
-    }
+    envelope.order_id = binding.order_id;
+    envelope.challenge = binding.challenge;
     return JSON.stringify(envelope);
 }
 

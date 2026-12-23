@@ -100,10 +100,11 @@ const IMAGE_REGISTRY_ABI = [
 ];
 
 // The EnclaveStateRegistry's ABI the securelock carries (pox-smart-contract-litvm
-// abi/EnclaveStateRegistry.json at c7e8f4a9, byte for byte); the registry
+// abi/EnclaveStateRegistry.json at 33153c03, byte for byte); the registry
 // holds a CID as its pointer (kind, digest), which esr_pointer turns into the
-// CID's text. The idempotency nonce is PUBLIC on-chain data, recorded next to
-// the version and enforced strictly in-order per (enclave, key).
+// CID's text. A save under the idempotency number n is made where n - 1 is
+// the version getState answers for (enclave, key), PUBLIC on-chain data
+// (spec/session-commits.json idempotency).
 const ESR_ABI = require('./nodenithy/build/securelock/src/esr_abi.json');
 const { cidOfPointer } = require('./nodenithy/build/securelock/src/esr_pointer.js');
 
@@ -231,8 +232,6 @@ async function sectionEsr(prov, net, enclaveWallet, eventsN) {
         version: l.args.version.toNumber(),
         cid: pointerCid(l.args.kind, l.args.digest),
         seq: l.args.sequence.toNumber(),
-        // PUBLIC per-key nonce (advances by 1 on every commit).
-        nonce: l.args.nonce.toNumber(),
         block: l.blockNumber,
       }));
     } catch (e) {
@@ -299,13 +298,14 @@ async function esrQuery(prov, name, net, args) {
     return { enclave: args.enclave, key: args.key, version: v };
   }
   if (sub === 'nonce') {
-    const n = (await c.getNonce(ethers.utils.getAddress(args.enclave), keyHash(args.key))).toNumber();
+    const state = await c.getState(ethers.utils.getAddress(args.enclave), keyHash(args.key));
+    const n = state.version.toNumber();
     return {
       enclave: args.enclave, key: args.key, nonce: n,
-      note: 'per-key nonce, PUBLIC data (free eth_call); advances by 1 on '
-        + 'every commit, 0 = key never committed. For exactly-once, pass '
-        + 'EXACTLY nonce + 1 to commit(); an omitted nonce is auto-assigned '
-        + 'the next value by the registry',
+      note: 'the version the registry holds for the key, PUBLIC data (free '
+        + 'eth_call of getState); 0 = key never committed. For exactly-once, '
+        + 'pass EXACTLY nonce + 1 to commit(): a save under the number n is '
+        + 'made where n - 1 is the version, and refused under any other',
     };
   }
   if (sub === 'state') {
@@ -317,8 +317,6 @@ async function esrQuery(prov, name, net, args) {
     return {
       network: name, enclave: args.enclave, key: args.key, key_hash: kh,
       exists, version: state.version.toNumber(),
-      // PUBLIC per-key nonce; 0 = key never committed.
-      nonce: (await c.getNonce(enclave, kh)).toNumber(),
       cid, pointer_kind: Number(state.kind), cid_valid: cid !== null,
       committed_block: state.committedBlock.toNumber(),
       note: 'cid points at ENCRYPTED state; only the enclave can decrypt it',
@@ -398,7 +396,7 @@ function printFull(info) {
     if ('enclave_keys' in e) console.log(`  keys:         ${e.enclave_keys} (this enclave)`);
     if (e.recent_commits) {
       console.log(`  recent state commits for this enclave: ${e.recent_commits.length}`);
-      e.recent_commits.forEach((c) => console.log(`    v${c.version}  seq ${c.seq}  nonce ${c.nonce}  ${c.key_hash}  ${c.cid}  (block ${c.block})`));
+      e.recent_commits.forEach((c) => console.log(`    v${c.version}  seq ${c.seq}  ${c.key_hash}  ${c.cid}  (block ${c.block})`));
     } else if (e.recent_commits_note) console.log(`  ${e.recent_commits_note}`);
     else if (e.recent_commits_error) console.log(`  (could not read commits: ${e.recent_commits_error})`);
   }

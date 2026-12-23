@@ -24,16 +24,18 @@
  * input cutoff of its own. Before each input is given to the handler the
  * newest clock object is taken (app.takeClock).
  *
- * A step's ESR commits are held (ecld_state.beginStep) and staged with the
- * step's output as session.commit.<n>.<key16>.<relayNonce>.json, named in
- * the output's envelope {ack, code, data, commits, esr: {wallet,
- * commits}} with their signed records (spec/session-commits.json). The
- * trustedzone writes one control on session.control: 'close' ends the
- * session after the step in hand, 'transfer' stops the step in hand, its
- * held commits discarded, and the securelock exits without a result. The
- * registry is closed to commits (ecld_state.closeCommits) when a step is cut
- * and when the session ends, so a handler still running writes nothing
- * more.
+ * A step's saves are the step's (ecld_state.beginStep): their signed records
+ * and state objects leave in the step's output envelope {ack, code, data,
+ * esr: {wallet, commits, objects}} (spec/session-commits.json,
+ * ecld_state.stepEnvelope). A save made while no step is in hand, in the
+ * first run or by work the program left running between two steps, leaves
+ * at once in a save envelope of ack -1. Every envelope is the run's next
+ * session.output.<n> (app.putOutput). The trustedzone writes one control on
+ * session.control: 'close' ends the session after the step in hand,
+ * 'transfer' stops the step in hand, its records dropped, and the
+ * securelock exits without a result. The registry is closed to saves
+ * (ecld_state.closeCommits, ecld_state.finish) when a step is cut and when
+ * the session ends, so a handler still running signs nothing more.
  */
 
 const etny_exec = require('./etny_exec');
@@ -124,10 +126,10 @@ class SecureLockSession {
        as a task of the same program would end (etny_exec.programEnd), null
        for a handler that hung past its grace, or TRANSFERRED when the
        transfer control arrived while the handler ran: the step in hand is
-       abandoned, its held commits discarded and the registry closed to
-       commits. A synchronous handler cannot be interrupted; the control is
-       seen when it yields. busy stays 1 on an outcome until its envelope is
-       staged (run), and when the step was cut until the idle tail. */
+       abandoned, its records dropped and the registry closed to saves. A
+       synchronous handler cannot be interrupted; the control is seen when it
+       yields. busy stays 1 on an outcome until its envelope is put (run), and
+       when the step was cut until the idle tail. */
     async handle(seq, data) {
         const handler = etny_exec.resolveSessionHandler(this.scope);
         if (typeof handler !== 'function') {
@@ -142,6 +144,7 @@ class SecureLockSession {
         const budget = Math.max(HANDLER_GRACE_MS, this.closeAt - Date.now());
         const startedAt = Date.now();
         this.busy();
+        stateModule().beginStep(seq);
         const work = etny_exec.programEnd(() => handler(data), true);
         let outcome;
         for (;;) {
@@ -151,60 +154,33 @@ class SecureLockSession {
             if (outcome !== 'TICK') break;
             if (await this.controlRequested() === 'transfer') {
                 console.log(`session: transfer control while input ${seq} ran; stopping the step`);
-                stateModule().discardStepCommits();
+                stateModule().discardStep();
                 stateModule().closeCommits();
                 return TRANSFERRED;
             }
             if (Date.now() >= startedAt + budget) {
                 console.log(`session: handler hung on input ${seq}; abandoning`);
                 this.unprocessed.push(seq);
-                // The abandoned step is never emitted: its commits leave with
+                // The abandoned step is never emitted: its records leave with
                 // it. The budget is the session's remaining time, so the
                 // session ends on the next turn and closes the registry.
-                stateModule().discardStepCommits();
-                stateModule().beginStep();
+                stateModule().discardStep();
                 return null;
             }
         }
         return outcome;
     }
 
-    /* Output n of the session: the step's held commits staged as
-       session.commit.<n>.<key16>.<relayNonce>.json in commit order, each the
-       record's JSON, esr.authorizations.json rewritten as every staged step's
-       records, then the sealed envelope {ack, code, data, commits, esr:
-       {wallet, commits}}; wallet null with no commits when ESR is not
-       configured. A record whose callerUsed the payload forged makes the
-       output a SECURITY_VIOLATION, as the Python securelock's _emit does.
-       The next step opens once the envelope is staged. */
+    /* The output of the step that answered input `ackSeq`: its envelope
+       {ack, code, data, esr: {wallet, commits, objects}} with the step's
+       records and state objects (ecld_state.stepEnvelope: a record whose
+       callerUsed the payload forged makes it a SECURITY_VIOLATION, a step
+       above the bound one of code 61), put as the run's next
+       session.output.<n> until the store takes it. */
     async emit(ackSeq, code, data) {
-        const n = this.emitted;
-        const ecld_state = stateModule();
-        const { records, tampered } = await ecld_state.takeStepCommits(this.app.task_caller || null);
-        if (tampered) {
-            code = TaskStatus.SECURITY_VIOLATION;
-            data = 'SECURITY_VIOLATION: the task attempted to forge the state ' +
-                'commit caller. The attested submitter was re-asserted.';
-        }
-        const names = [];
-        for (const auth of records) {
-            const name = ecld_state.commitFileName(`session.commit.${n}`, auth);
-            await this.app.swiftStreamService.putFileContent(
-                this.app.etny_bucket, name, '', Buffer.from(JSON.stringify(auth), 'utf8'));
-            names.push(name);
-        }
-        const wallet = ecld_state.ledgerAttestation().wallet;
-        if (wallet) await ecld_state.writeAuthorizations();
-        const envelope = JSON.stringify({
-            ack: ackSeq,
-            code: Number(code),
-            data,
-            commits: names,
-            esr: { wallet: wallet ? wallet.toLowerCase() : null, commits: records },
-        });
-        await this.app.pushForTrustedzone(envelope, `session.output.${n}`);
+        const envelope = await stateModule().stepEnvelope(ackSeq, Number(code), data);
+        await this.app.putOutput(envelope);
         this.emitted += 1;
-        ecld_state.beginStep();
     }
 
     /* The control the trustedzone wrote on session.control: 'close',
@@ -235,10 +211,8 @@ class SecureLockSession {
 
     async run(payloadData, inputData) {
         const ecld_state = stateModule();
-        // Commits of the payload's initial run are held for the first
-        // output's envelope; a session that ends before any output stages
-        // them as a plain task does (closeHeld).
-        ecld_state.beginStep();
+        // The saves of the payload's first run leave at once in save
+        // envelopes of their own: no step is in hand.
         const setupFailure = await this.initialRun(payloadData, inputData);
         if (setupFailure !== null) {
             await this.closeHeld();
@@ -262,7 +236,6 @@ class SecureLockSession {
             const control = await this.controlRequested();
             if (control === 'close') { this.reason = 'CLOSED'; break; }
             if (control === 'transfer') {
-                ecld_state.discardStepCommits();
                 ecld_state.closeCommits();
                 return TRANSFERRED;
             }
@@ -309,24 +282,12 @@ class SecureLockSession {
         return [TaskStatus.SUCCESS, JSON.stringify(summary)];
     }
 
-    /* The session's end: the commits still held are staged as a plain
-       task's when no output was emitted (esr.commit.<key16>.<relayNonce>.json
-       each) and dropped after an output, a step never emitted contributing
-       nothing; then the registry is closed to commits. Returns whether a
-       staged record carried a forged caller. */
+    /* The session's end, before its result is sealed: the queue of saves
+       empty, every save envelope taken by the store, the registry closed
+       (ecld_state.finish). Returns whether a record carried a forged
+       caller. */
     async closeHeld() {
-        const ecld_state = stateModule();
-        let tampered = false;
-        try {
-            if (this.emitted === 0) {
-                tampered = (await ecld_state.flushStepCommits(this.app.task_caller || null)).tampered;
-            } else {
-                ecld_state.discardStepCommits();
-            }
-        } finally {
-            ecld_state.closeCommits();
-        }
-        return tampered;
+        return (await stateModule().finish()).tampered;
     }
 }
 
@@ -346,7 +307,7 @@ async function runSession(app, config, payloadData, inputData) {
             try {
                 await session.closeHeld();
             } catch (closeError) {
-                console.error('session: held commits not staged:', closeError && closeError.message ? closeError.message : closeError);
+                console.error('session: saves not closed:', closeError && closeError.message ? closeError.message : closeError);
             }
         }
         stateModule().closeCommits();

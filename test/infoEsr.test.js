@@ -1,9 +1,10 @@
 // ecld-info's ESR section and its esr subcommands against a JSON-RPC
-// stand-in of pox-smart-contract-litvm's EnclaveStateRegistry at c7e8f4a9
+// stand-in of pox-smart-contract-litvm's EnclaveStateRegistry at 33153c03
 // (the ABI copy nodenithy/build/securelock/src/esr_abi.json): the CID read
 // from the registry's pointer (kind, digest) of getState and of
-// StateCommitted, the commit count (commitSeq), an enclave's key count
-// (keyCount) and its keys in first-commit order (keysOf).
+// StateCommitted, the version getState answers as the key's nonce, the
+// commit count (commitSeq), an enclave's key count (keyCount) and its keys in
+// first-commit order (keysOf).
 'use strict';
 
 const test = require('node:test');
@@ -31,7 +32,7 @@ test.before(async () => {
     if (call.method === 'eth_blockNumber') return '0x64';
     if (call.method === 'eth_getLogs') {
       const event = IFACE.getEvent('StateCommitted');
-      const log = IFACE.encodeEventLog(event, [ENCLAVE, KEY, pointer.kind, pointer.digest, 3, 9, 4, 40, 41]);
+      const log = IFACE.encodeEventLog(event, [ENCLAVE, KEY, pointer.kind, pointer.digest, 3, 9, 40, 41]);
       return [{ ...log, address: ESR, blockNumber: '0x32', blockHash: ethers.constants.HashZero, transactionHash: ethers.utils.id('tx'), transactionIndex: '0x0', logIndex: '0x0', removed: false }];
     }
     const tx = IFACE.parseTransaction({ data: call.params[0].data });
@@ -39,7 +40,6 @@ test.before(async () => {
     switch (tx.name) {
       case 'getState': return out([pointer.kind, pointer.digest, 3, 50]);
       case 'exists': return out([true]);
-      case 'getNonce': return out([4]);
       case 'commitSeq': return out([9]);
       case 'keyCount': return out([1]);
       case 'keysOf': return out([[KEY], 1]);
@@ -71,7 +71,14 @@ const net = { esr: ESR, rpc: 'http://standin' };
 
 test('esr state: the CID of getState\'s pointer, its kind, the version and the committed block', async () => {
   const out = await esrQuery(prov, 'STANDIN', net, { esrCmd: 'state', enclave: ENCLAVE, key: 'ledger' });
-  assert.deepEqual([out.cid, out.pointer_kind, out.cid_valid, out.version, out.nonce, out.committed_block, out.exists], [CID, 2, true, 3, 4, 50, true]);
+  assert.deepEqual([out.cid, out.pointer_kind, out.cid_valid, out.version, out.committed_block, out.exists], [CID, 2, true, 3, 50, true]);
+  assert.equal('nonce' in out, false);
+});
+
+test('esr nonce: the version getState answers, the next save\'s number being it and 1', async () => {
+  const out = await esrQuery(prov, 'STANDIN', net, { esrCmd: 'nonce', enclave: ENCLAVE, key: 'ledger' });
+  assert.equal(out.nonce, 3);
+  assert.match(out.note, /nonce \+ 1/);
 });
 
 test('esr count: the commits of the registry, and an enclave\'s keys with --enclave', async () => {
@@ -90,5 +97,5 @@ test('the ESR section: the registry\'s commits, the enclave\'s keys and its comm
   const out = await sectionEsr(prov, net, ENCLAVE, 5);
   assert.equal(out.total_registry_commits, 9);
   assert.equal(out.enclave_keys, 1);
-  assert.deepEqual(out.recent_commits, [{ key_hash: KEY, version: 3, cid: CID, seq: 9, nonce: 4, block: 50 }]);
+  assert.deepEqual(out.recent_commits, [{ key_hash: KEY, version: 3, cid: CID, seq: 9, block: 50 }]);
 });

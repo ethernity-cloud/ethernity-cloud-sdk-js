@@ -1,12 +1,12 @@
 // The transfer control in the nodenithy securelock's session executor: a
-// transfer on session.control mid-step stops the step, stages no output, no
-// commit file and no result, discards the held records and closes the
-// registry, so a commit the cut handler issues afterwards is refused; a
-// transfer between inputs does the same; a close after a finished step keeps
-// the summary result and closes the registry, so a handler hung past the
-// close writes nothing more; a control that does not open under Kf is
-// ignored; the held commits of a session that fails before any output are
-// staged as a plain task's. The session marks the program's start once,
+// transfer on session.control mid-step stops the step, puts no output and no
+// result, drops the step's records and closes the registry, so a save the cut
+// handler asks for afterwards is refused; a transfer between inputs does the
+// same; a close after a finished step keeps the summary result, the step's
+// record in its output's envelope, and closes the registry, so a handler hung
+// past the close signs nothing more; a control that does not open under Kf is
+// ignored; a save of the first run, no step in hand, leaves at once in a save
+// envelope of ack -1, also where the session then fails. The session marks the program's start once,
 // before the payload's first run and before session.ready, with the
 // securelock's own markStart; a clock that is not in the store ends it as a
 // payload that fails to load. Every object between the enclaves is an ECH2
@@ -63,22 +63,23 @@ async function setup(t, { maxMessages = 256, closeAfterSeconds = 3600, clock = t
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
   const mods = freshModules();
   const { ecldState, esrLocal } = mods;
-  const { swift, contract } = esrLocal.install(ecldState, { caller: CALLER, filePrefix: null });
-  const pending = [];
-  ecldState.setLocalCommitApply((...commit) => { pending.push(commit); });
-  const app = new StubApp({
+  let app = null;
+  const { swift, contract } = esrLocal.install(ecldState, {
+    caller: CALLER, filePrefix: null, orderId: ORDER_ID, run: { session: true, putOutput: (text) => app.putOutput(text) },
+  });
+  app = new StubApp({
     swift, bucket: BUCKET, orderId: ORDER_ID, challenge: CHALLENGE, caller: CALLER,
     trustedzone: p384KeyPair(), securelock: p384KeyPair(),
   });
   const config = { orderId: ORDER_ID, closeAfterSeconds, maxMessages };
   if (clock) await app.stageClock();
   const run = (payload) => mods.sessionExec.runSession(app, config, payload, '');
-  return { ...mods, swift, contract, pending, app, run };
+  return { ...mods, swift, contract, app, run };
 }
 
 const outputs = (names) => names.filter((n) => /^session\.output\.\d+\.securelock$/.test(n));
-const commitFiles = (names) => names.filter((n) => n.startsWith('session.commit.') || n.startsWith('esr.'));
-const stateBlobs = (names) => names.filter((n) => n.startsWith('state.'));
+const stateObjects = (names) => names.filter((n) => n.startsWith('state.'));
+const landedSaves = async (contract) => Number(await contract.commitSeq());
 
 async function ticks(t, n, ms = 2000) {
   for (let i = 0; i < n; i += 1) {
@@ -91,21 +92,21 @@ async function assertClosed(ecldState) {
   await assert.rejects(new ecldState.StateRegistry().commit('counter', () => ({ n: 0 })), ecldState.StatePermissionError);
 }
 
-test('a transfer staged mid-step stops the step: no output, no commit file, no result, the held records discarded, the registry closed', async (t) => {
-  const { ecldState, sessionExec, app, run } = await setup(t);
+test('a transfer staged mid-step stops the step: no output, no result, the step\'s records dropped, the registry closed', async (t) => {
+  const { ecldState, sessionExec, app, contract, run } = await setup(t);
   await app.stageFromTrustedzone('slow', 'session.input.0');
   const result = run(PAYLOAD);
   await settle();
   let names = await app.names();
   assert.ok(names.includes('session.ready.securelock'));
-  assert.deepEqual(commitFiles(names), [], 'the step\'s commit is held');
+  assert.deepEqual(outputs(names), [], 'the step\'s record waits for its envelope');
   await app.stageFromTrustedzone('transfer', 'session.control');
   await ticks(t, 1);
   assert.equal(await result, sessionExec.TRANSFERRED);
   names = await app.names();
   assert.deepEqual(outputs(names), []);
-  assert.deepEqual(commitFiles(names), []);
-  assert.deepEqual(ecldState.ledgerAttestation().commits, []);
+  assert.deepEqual(stateObjects(names), []);
+  assert.equal(await landedSaves(contract), 0);
   await assertClosed(ecldState);
   // The securelock's back objects are its mark and session.ready alone.
   assert.deepEqual(names.filter((n) => n.startsWith('run.') || n.startsWith('session.ready') || n.startsWith('result')), ['run.started.securelock', 'session.ready.securelock']);
@@ -147,8 +148,8 @@ test('a session whose clock is not in the store ends as a payload that fails to 
   assert.deepEqual(outputs(names), []);
 });
 
-test('a commit the cut handler issues after the transfer is refused and nothing more is staged', async (t) => {
-  const { ecldState, sessionExec, app, run } = await setup(t);
+test('a save the cut handler asks for after the transfer is refused and nothing more is put', async (t) => {
+  const { sessionExec, app, contract, run } = await setup(t);
   await app.stageFromTrustedzone('x', 'session.input.0');
   const result = run(lateCommitPayload(5000));
   await settle();
@@ -156,13 +157,13 @@ test('a commit the cut handler issues after the transfer is refused and nothing 
   await app.stageFromTrustedzone('transfer', 'session.control');
   await ticks(t, 1);
   assert.equal(await result, sessionExec.TRANSFERRED);
-  // The handler's wait ends during the idle tail; its commit is refused.
+  // The handler's wait ends during the idle tail; its save is refused.
   await ticks(t, 4);
   const after = await app.names();
   assert.deepEqual(after.filter((n) => !before.includes(n)), ['session.control.securelock']);
-  assert.deepEqual(commitFiles(after), []);
-  assert.deepEqual(stateBlobs(after), []);
-  assert.deepEqual(ecldState.ledgerAttestation().commits, []);
+  assert.deepEqual(outputs(after), []);
+  assert.deepEqual(stateObjects(after), []);
+  assert.equal(await landedSaves(contract), 0);
 });
 
 test('a transfer between inputs ends the session the same way', async (t) => {
@@ -173,39 +174,39 @@ test('a transfer between inputs ends the session the same way', async (t) => {
   assert.equal(await result, sessionExec.TRANSFERRED);
   const names = await app.names();
   assert.deepEqual(outputs(names), []);
-  assert.deepEqual(commitFiles(names), []);
+  assert.deepEqual(stateObjects(names), []);
   await assertClosed(ecldState);
 });
 
-test('a close after a finished step keeps the summary result, the step\'s commit staged with its output, the registry closed', async (t) => {
-  const { ecldState, TaskStatus, app, run } = await setup(t);
+test('a close after a finished step keeps the summary result, the step\'s record in its output\'s envelope, the registry closed', async (t) => {
+  const { ecldState, TaskStatus, app, contract, run } = await setup(t);
   await app.stageFromTrustedzone('fast', 'session.input.0');
   const result = run(PAYLOAD);
   await settle();
   let names = await app.names();
   assert.deepEqual(outputs(names), ['session.output.0.securelock']);
   const envelope = JSON.parse(await app.opened('session.output.0.securelock'));
-  assert.equal(envelope.ack, 0);
-  assert.equal(envelope.code, 0);
-  assert.equal(envelope.data, 'done fast');
-  assert.equal(envelope.commits.length, 1);
-  assert.match(envelope.commits[0], /^session\.commit\.0\.[0-9a-f]{16}\.0\.json$/);
-  assert.ok(names.includes(envelope.commits[0]));
-  assert.equal(await app.object(envelope.commits[0]), JSON.stringify(envelope.esr.commits[0]));
-  assert.equal(await app.object('esr.authorizations.json'), JSON.stringify(envelope.esr.commits));
+  assert.deepEqual(Object.keys(envelope), ['ack', 'code', 'data', 'esr']);
+  assert.deepEqual([envelope.ack, envelope.code, envelope.data], [0, 0, 'done fast']);
   assert.equal(envelope.esr.wallet, new ecldState.StateRegistry().walletAddress.toLowerCase());
+  assert.equal(envelope.esr.commits.length, 1);
+  const [record] = envelope.esr.commits;
+  assert.deepEqual([record.keyHash, record.expectedVersion, record.previous, record.callerUsed], [require('ethers').ethers.utils.id('counter'), 0, '', CALLER]);
+  assert.deepEqual(Object.keys(envelope.esr.objects), [record.cid]);
+  assert.equal(ecldState.unixfsCid(Buffer.from(envelope.esr.objects[record.cid], 'base64')), record.cid);
+  assert.equal(await landedSaves(contract), 1);
   await app.stageFromTrustedzone('close', 'session.control');
   await ticks(t, 1);
   const [code, summary] = await result;
   assert.equal(code, TaskStatus.SUCCESS);
   assert.deepEqual(JSON.parse(summary), { session: 'v1', reason: 'CLOSED', seen: 1, processed: 1, emitted: 1, unprocessed: [] });
   names = await app.names();
-  assert.equal(commitFiles(names).length, 2, 'the commit file and esr.authorizations.json, nothing more');
+  assert.deepEqual(outputs(names), ['session.output.0.securelock'], 'nothing more is put');
   await assertClosed(ecldState);
 });
 
-test('a handler hung past the close leaves its input unprocessed; its commit after the session ended is refused', async (t) => {
-  const { ecldState, TaskStatus, app, run } = await setup(t, { closeAfterSeconds: 40 });
+test('a handler hung past the close leaves its input unprocessed; its save after the session ended is refused', async (t) => {
+  const { TaskStatus, app, contract, run } = await setup(t, { closeAfterSeconds: 40 });
   await app.stageFromTrustedzone('x', 'session.input.0');
   const result = run(lateCommitPayload(60000));
   await settle();
@@ -216,9 +217,8 @@ test('a handler hung past the close leaves its input unprocessed; its commit aft
   await ticks(t, 12);
   const names = await app.names();
   assert.deepEqual(outputs(names), []);
-  assert.deepEqual(commitFiles(names), []);
-  assert.deepEqual(stateBlobs(names), []);
-  assert.deepEqual(ecldState.ledgerAttestation().commits, []);
+  assert.deepEqual(stateObjects(names), []);
+  assert.equal(await landedSaves(contract), 0);
 });
 
 test('a control that does not open under Kf is ignored', async (t) => {
@@ -233,28 +233,33 @@ test('a control that does not open under Kf is ignored', async (t) => {
   assert.deepEqual(outputs(await app.names()), ['session.output.0.securelock']);
 });
 
-test('a failing initial run that committed stages its commits as a plain task does', async (t) => {
+// The envelopes of the session's outputs, opened, in order.
+async function envelopes(app) {
+  const all = [];
+  for (const name of outputs(await app.names())) all.push(JSON.parse(await app.opened(name)));
+  return all;
+}
+
+test('a failing first run that saved: its save left at once in a save envelope of ack -1, code 0, data empty', async (t) => {
   const { ecldState, TaskStatus, app, run } = await setup(t);
   const [code, message] = await run(FAILING_BOOT_PAYLOAD);
   assert.equal(code, TaskStatus.BASE_EXCEPTION);
   assert.match(message, /boot failed/);
-  const names = await app.names();
-  assert.deepEqual(commitFiles(names).sort(), ['esr.authorizations.json', `esr.commit.${require('ethers').ethers.utils.id('boot').slice(2, 18)}.0.json`]);
-  assert.deepEqual(outputs(names), []);
-  const records = ecldState.ledgerAttestation().commits;
-  assert.equal(records.length, 1);
-  assert.equal(await app.object('esr.authorizations.json'), JSON.stringify(records));
+  const [save, ...more] = await envelopes(app);
+  assert.deepEqual(more, []);
+  assert.deepEqual([save.ack, save.code, save.data], [-1, 0, '']);
+  assert.deepEqual(save.esr.commits.map((r) => [r.keyHash, r.expectedVersion]), [[require('ethers').ethers.utils.id('boot'), 0]]);
   await assertClosed(ecldState);
 });
 
-test('a session the executor fails before any output stages the held commits', async (t) => {
+test('a session the executor fails after the first run: the first run\'s save left in its save envelope before the end', async (t) => {
   const { ecldState, TaskStatus, app, run } = await setup(t);
   await app.stageFromTrustedzone('fast', 'session.input.0');
   app.takeClock = async () => { throw new Error('the clock is not read'); };
   const [code, message] = await run(COMMITTING_BOOT_PAYLOAD);
   assert.equal(code, TaskStatus.SYSTEM_ERROR);
   assert.equal(message, 'SESSION EXECUTOR ERROR: the clock is not read');
-  assert.equal(commitFiles(await app.names()).length, 2);
-  assert.equal(ecldState.ledgerAttestation().commits.length, 1);
+  const all = await envelopes(app);
+  assert.deepEqual(all.map((e) => [e.ack, e.esr.commits.length]), [[-1, 1]]);
   await assertClosed(ecldState);
 });

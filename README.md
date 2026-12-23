@@ -475,21 +475,44 @@ securelock writes carries the `.securelock` suffix).
   loop, so a payload that blocks the event loop reads as busy until it returns.
   On every exit path, including a reported failure, the securelock writes an
   idle tail of beats with `busy=0` before it stops.
-- **Step commits and the output envelope.** In a session, the `commit` calls of
-  a step are held until the step's output: they are then staged as
-  `session.commit.<n>.<key16>.<relayNonce>.json` (never `esr.commit.*.json`) and
-  the step's output envelope names them (`commits`) and carries the
-  signed authorization records with the securelock's ESR wallet (`esr`); the
-  trustedzone stages the names beside the row's proof as
-  `session.output.<seq>.commits`, and the node relays a named commit once that
-  `etny-so` row's receipt is in. A plain task's commits are
-  `esr.commit.<key16>.<relayNonce>.json`, relayed as they appear.
+- **The saved state.** A `commit` of `StateRegistry` (`ecld_state.js`) is a
+  save the securelock signs with its ESR wallet for the order: a record of
+  eight members (`enclave`, `keyHash`, `cid`, `expectedVersion`, `previous`,
+  `signature`, `callerUsed`, `owned`), its digest computed in the enclave as
+  the EnclaveStateRegistry of pox-smart-contract-litvm
+  (`abi/EnclaveStateRegistry.json`, `spec/session-commits.json`) computes it
+  over the chain, the registry, the order, the key, the pointer of the state
+  object's CID and the version and pointer the save is made on. A record and
+  its encrypted state object leave the securelock in the envelope of an output
+  alone, `{ack, code, data, esr: {wallet, commits, objects}}`, put as the
+  run's next `session.output.<n>.securelock`: a save made while a session step
+  is in hand is that step's and leaves in its envelope; a save made while
+  none is (a plain task's, a session's first run's) leaves at once in a save
+  envelope of its own (`ack` 0 on a plain task, -1 on a session, code 0,
+  `data` empty). The trustedzone puts each state object as `state.<cid>.enc`
+  and the PoX lands each record with the row that carries it; the securelock
+  writes nothing else of a save into the store. The saves of a run are made
+  one after the other, each on the version and the pointer the one before it
+  gave the key. A read is the registry's `getState`, at a block not below the
+  newest clock's, made again where it answers below what the run has seen;
+  where the registry holds the run's own pointer the program gets the run's
+  own newest state, else the registry's, and `commit` then calls its `mutate`
+  again on that state. A state another run saved is asked for by
+  `state.want.<cid>` and read from `state.<cid>.enc`, looked for once a second
+  until 120 s after the want. The securelock refuses a save to the program
+  before it signs it: under another caller's ownership, under an idempotency
+  number that is not the next (36), as the run's 257th (38), past the
+  commits or the new keys the purchase declares (34), and where its
+  envelope would pass the 8,388,608 bytes the trustedzone takes (61). Before
+  the result is sealed every save envelope was taken by the store and no save
+  is signed after it.
 - **The `transfer` stop.** In the last two minutes of a reserved order's
   window the trustedzone may write the `transfer` control on
   `session.control` (beside `close`): the securelock stops the step in hand and
-  exits without a result, discarding the step's held commits. The step is
-  replayed by the successor order as one of its first inputs, so a step may
-  run twice; a commit is applied once, by its per-key nonce.
+  exits without a result, the step's records dropped. The step is replayed by
+  the successor order as one of its first inputs, so a step may run twice; a
+  save made on a state another order saved first is passed over by the
+  registry.
 - **ESR instances.** `ecld-info network` prints the Enclave State Registry of
   each network (`info.js`); on Polygon Amoy the securelocks commit to
   `0x1DC58496ed1cA66FD1E0b51fA28A9E7451970843`. The registry with

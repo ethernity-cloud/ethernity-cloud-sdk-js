@@ -336,19 +336,22 @@ function ownText(error) {
 
 /**
  * [code, text] of the program's failure `error`, an error that is no result,
- * under the code of its class: StateNonceError ESR_NONCE_VIOLATION and
- * StateLimitError ESR_COMMIT_LIMIT_EXCEEDED, told by their class's name so
- * that a build without the state registry needs no require, over their
- * messages; ReferenceError SYSTEM_ERROR, EvalError KEY_ERROR, SyntaxError
+ * under the code of its class, the state registry's refusals of a save told
+ * by their class's name so that a build without the state registry needs no
+ * require: StateNonceError ESR_NONCE_VIOLATION, StateDeclaredError
+ * ESR_GAS_LIMIT_EXCEEDED and StateBoundError CONTENT_TOO_LARGE over their
+ * messages, the texts of the specification; StateLimitError
+ * ESR_COMMIT_LIMIT_EXCEEDED over its message after that name;
+ * ReferenceError SYSTEM_ERROR, EvalError KEY_ERROR, SyntaxError
  * SYNTAX_WARNING, every other BASE_EXCEPTION, each over its stack. The log
  * names the error's class alone: its message and stack can quote the
  * payload, the input and what they computed.
  */
 function failure(error) {
     const name = errorClass(error);
-    if (name === 'StateNonceError') {
-        return [TaskStatus.ESR_NONCE_VIOLATION, 'ESR_NONCE_VIOLATION: ' + ownText(error)];
-    }
+    if (name === 'StateNonceError') return [TaskStatus.ESR_NONCE_VIOLATION, ownText(error)];
+    if (name === 'StateDeclaredError') return [TaskStatus.ESR_GAS_LIMIT_EXCEEDED, ownText(error)];
+    if (name === 'StateBoundError') return [TaskStatus.CONTENT_TOO_LARGE, ownText(error)];
     if (name === 'StateLimitError') {
         return [TaskStatus.ESR_COMMIT_LIMIT_EXCEEDED, 'ESR_COMMIT_LIMIT_EXCEEDED: ' + ownText(error)];
     }

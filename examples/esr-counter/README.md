@@ -28,7 +28,7 @@ just that a call returned.
 | `esrAddress()` | no | The enclave's address — the namespace commits are filed under |
 | `esrRead(key)` | no | Read state without writing |
 | `esrIncrement(key)` | **yes** | Read-modify-write, commits on-chain |
-| `esrIncrementOnce(nonce, key)` | **yes** | Exactly-once commit — a reused nonce returns task code 36 (`ESR_NONCE_VIOLATION`) and leaves state untouched |
+| `esrIncrementOnce(nonce, key)` | **yes** | Exactly-once commit — a number that is not the next returns task code 36 (`ESR_NONCE_VIOLATION`, the text naming the next) and leaves state untouched |
 
 Start with `esrSelftest`. It touches no chain, so if it fails the problem is the
 enclave build; if only `esrIncrement` fails, the problem is the chain or the
@@ -59,8 +59,8 @@ the password, and `WALLET_ADDRESS`; it writes no `PRIVATE_KEY`. Without a
 terminal, set `ECLD_PRIVATE_KEY` in the environment (with `ECLD_KEY_PASSWORD`
 it is stored encrypted too), or `ECLD_KEY_PASSWORD` to decrypt the stored key.
 
-**Nothing to fund**: the node that runs your task relays each commit and pays
-the gas, so a published dApp is autonomous. `ECLD_ESR_ENABLE=true` is all the
+**Nothing to fund**: the node that runs your task lands each record with the
+row that carries it and pays the gas, so a published dApp is autonomous. `ECLD_ESR_ENABLE=true` is all the
 configuration ESR needs — `ecld-build` resolves the canonical per-network
 registry address itself (on Polygon Amoy the securelocks commit to
 `0x1DC58496ed1cA66FD1E0b51fA28A9E7451970843`; `npx ecld-info network` prints
@@ -78,14 +78,17 @@ the task price may be fractional:
 npx ecld-run --task-price 2.5 --expected-commits 1 'esrIncrement()'
 ```
 
-With a securelock built by sdk-js 1.8.0 or later (the Phase D release; an
-earlier build relays every commit as `esr.commit.<key16>.<relayNonce>.json` as
-it appears), a session step's commits are staged with the step's output as
-`session.commit.<n>.<key16>.<relayNonce>.json` and named in the output's
-signed envelope; a plain task's are `esr.commit.<key16>.<relayNonce>.json`. A
-step cut by the trustedzone's `transfer` control stages no commit and is
-replayed by the successor order, so `esrIncrement` may run twice for one input;
-a commit is applied once, by its per-key nonce (`esrIncrementOnce`).
+A commit is a record the securelock signs for the order and an encrypted state
+object, which leave the securelock in the envelope of an output alone
+(`{ack, code, data, esr: {wallet, commits, objects}}`, the SDK README, "The
+saved state"): a session step's in the step's output, a plain task's in a save
+envelope of its own as it is made. The trustedzone puts the state object as
+`state.<cid>.enc`, and the PoX lands the record with the row that carries it.
+A step cut by the trustedzone's `transfer` control leaves no record and is
+replayed by the successor order, so `esrIncrement` may run twice for one
+input; a save made on a state another order saved first is passed over by the
+registry, and `esrIncrementOnce` saves once for one number: a save under the
+number n is made where the key's version is n - 1.
 
 Confirm a commit landed (free, read-only):
 

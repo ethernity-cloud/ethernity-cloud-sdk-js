@@ -41,8 +41,10 @@ const TASK_ENDS = {
   'an EvalError': ['throw new EvalError("e")', 2, 'KEY_ERROR (EvalError): EvalError: e'],
   'a payload that does not parse': ['let x = 1 y', 3, 'SYNTAX_WARNING (SyntaxError): SyntaxError: Unexpected identifier'],
   'an Error': ['throw new Error("refused")', 4, 'BASE_EXCEPTION: Error: refused'],
-  'a nonce refused': ['class StateNonceError extends Error {}; throw new StateNonceError("the next is 6")', 36, 'ESR_NONCE_VIOLATION: the next is 6'],
+  'a number refused': ['class StateNonceError extends Error {}; throw new StateNonceError("ESR_IDEMPOTENCY: number 8 is not the next one; the next is 6.")', 36, 'ESR_IDEMPOTENCY: number 8 is not the next one; the next is 6.'],
   'the commits\' limit': ['class StateLimitError extends Error {}; throw new StateLimitError("256")', 38, 'ESR_COMMIT_LIMIT_EXCEEDED: 256'],
+  'the declared counts': ['class StateDeclaredError extends Error {}; throw new StateDeclaredError("ESR_GAS_LIMIT_EXCEEDED: n")', 34, 'ESR_GAS_LIMIT_EXCEEDED: n'],
+  'the bound': ['class StateBoundError extends Error {}; throw new StateBoundError("CONTENT_TOO_LARGE: t")', 61, 'CONTENT_TOO_LARGE: t'],
   'no payload': ['', 5, 'Could not find the source file to execute'],
 };
 
@@ -114,7 +116,8 @@ const STEP_ENDS = {
   'a SyntaxError': ['ecld.onInput = () => JSON.parse("{")', 3, 'SYNTAX_WARNING (SyntaxError): SyntaxError'],
   'an Error': ['ecld.onInput = async (data) => { throw new Error(data); }', 4, 'BASE_EXCEPTION: Error: q'],
   'an error whose args[0][0] is 0': ['ecld.onInput = () => { throw { args: [[0, "x"]] }; }', 4, 'BASE_EXCEPTION: [object Object]'],
-  'a nonce refused': ['class StateNonceError extends Error {}; ecld.onInput = () => { throw new StateNonceError("the next is 6"); }', 36, 'ESR_NONCE_VIOLATION: the next is 6'],
+  'a number refused': ['class StateNonceError extends Error {}; ecld.onInput = () => { throw new StateNonceError("ESR_IDEMPOTENCY: number 8 is not the next one; the next is 6."); }', 36, 'ESR_IDEMPOTENCY: number 8 is not the next one; the next is 6.'],
+  'the declared counts': ['class StateDeclaredError extends Error {}; ecld.onInput = () => { throw new StateDeclaredError("ESR_GAS_LIMIT_EXCEEDED: n"); }', 34, 'ESR_GAS_LIMIT_EXCEEDED: n'],
   'the commits\' limit': ['class StateLimitError extends Error {}; ecld.onInput = () => { throw new StateLimitError("256"); }', 38, 'ESR_COMMIT_LIMIT_EXCEEDED: 256'],
 };
 
@@ -190,9 +193,9 @@ test('a text leaves the securelock as UTF-8 with each lone surrogate as a backsl
 });
 
 // The template compiled off SGX with `executeTask` in the place of
-// etny_exec's: its EtnySecureLock after its hand-over with the clock, a
-// payload and an input staged under Kf.
-function templateRun(executeTask) {
+// etny_exec's, under a process environment `env`: its EtnySecureLock after
+// its hand-over with the clock, a payload and an input staged under Kf.
+function templateRun(executeTask, env = {}) {
   const mods = freshModules();
   let source = fs.readFileSync(path.join(SRC, 'securelock.js.tmpl'), 'utf8').replace(/\r\n/g, '\n');
   source = source.split('__ETNY_CHAIN_ID__').join('31337').replace(/__[A-Z][A-Z0-9_]*__/g, '');
@@ -206,7 +209,7 @@ function templateRun(executeTask) {
     module: FIXED_START_MODULE,
   };
   const fromSrc = Module.createRequire(path.join(SRC, 'securelock.js'));
-  const proc = { env: {}, execPath: FIXED_START_EXEC_PATH, on() {}, stdout: {}, stderr: {}, exit() {} };
+  const proc = { env, execPath: FIXED_START_EXEC_PATH, on() {}, stdout: {}, stderr: {}, exit() {} };
   const compiled = { exports: {} };
   new Function('require', 'module', 'exports', '__filename', '__dirname', 'process', source)(
     (name) => (Object.prototype.hasOwnProperty.call(standIns, name) ? standIns[name] : fromSrc(name)), compiled, compiled.exports, path.join(SRC, 'securelock.js'), SRC, proc);
@@ -280,29 +283,84 @@ test('handover.json objects.resultVectors as far as a securelock writes them: th
   }
 });
 
-test('esrFetch throws what its reads throw: a key the caller may not read and a read of the chain that fails end the program under 4; ecld.result\'s own attachment stays best effort', async () => {
+test('esrFetch throws what its reads throw: a key the caller may not read and a pointer of no CID kind end the program under 4, a read not answered is made again; ecld.result\'s own attachment stays best effort', async () => {
   const { ecldState, esrLocal } = freshModules();
   const exec = require(path.join(SRC, 'etny_exec.js'));
-  const { swift, contract } = esrLocal.install(ecldState, { caller: '0x' + '11'.repeat(20), filePrefix: null });
+  const answered = require(path.join(SRC, 'answered.js'));
+  const run = { answer: (call, what) => answered.untilAnswered(call, what, { wait: async () => {} }) };
+  const { swift, contract } = esrLocal.install(ecldState, { caller: '0x' + '11'.repeat(20), filePrefix: null, run });
   await new ecldState.StateRegistry().commit('profile', () => ({ n: 1 }));
-  const configured = (caller) => ecldState.configure({ identityPriv: Buffer.from('ecld-local-test-identity-key-0001'), swiftStreamService: swift, bucket: 'ecld-local', contractAddress: '0xLOCAL', provider: null, caller });
+  const configured = (caller) => esrLocal.install(ecldState, { caller, filePrefix: null, swift, contract, run });
   configured('0x' + '22'.repeat(20));
   let [code, text] = await exec.executeTask("esrFetch('profile')", '');
   assert.equal(code, 4);
   assert.match(text, /^BASE_EXCEPTION: Error: caller 0x2{40} has no read permission on state key 'profile'/);
   configured('0x' + '11'.repeat(20));
-  const getState = contract.getState;
-  contract.getState = async () => { throw new Error('502 Bad Gateway'); };
+  const getState = contract.getState.bind(contract);
+  contract.getState = async () => {
+    const values = [9, `0x${'ab'.repeat(32)}`, require('ethers').ethers.BigNumber.from(1), require('ethers').ethers.BigNumber.from(1)];
+    return Object.assign(values, { kind: 9, digest: values[1], version: values[2], committedBlock: values[3] });
+  };
   [code, text] = await exec.executeTask("esrFetch('profile')", '');
   assert.equal(code, 4);
-  assert.match(text, /^BASE_EXCEPTION: Error: 502 Bad Gateway/);
+  assert.match(text, /^BASE_EXCEPTION: Error: ESR entry 0x[0-9a-f]{64} holds a pointer of no CID kind \(kind 9\)/);
   [code, text] = await exec.executeTask("ecld.result('done', { keys: ['profile'] })", '');
   assert.equal(code, 0);
   assert.equal(JSON.parse(text).data, 'done');
-  contract.getState = getState;
+  let unanswered = 2;
+  contract.getState = async (...args) => {
+    if (unanswered > 0) {
+      unanswered -= 1;
+      throw new Error('502 Bad Gateway');
+    }
+    return getState(...args);
+  };
+  configured('0x' + '11'.repeat(20));
   [code, text] = await exec.executeTask("esrFetch('profile')", '');
   assert.equal(code, 0);
+  assert.equal(unanswered, 0);
   assert.deepEqual(JSON.parse(text).esr.entries.map((e) => e.state), [{ n: 1 }]);
+});
+
+test('a plain task\'s saves leave in save envelopes, session.output.<n> from 0, before its result; a forged caller ends it under 35', async () => {
+  const REGISTRY = `0x${'00'.repeat(19)}e5`;
+  for (const forged of [false, true]) {
+    let ecldState = null;
+    const app = templateRun(async () => {
+      // The registry the template configured, over esr_local's chain.
+      ecldState = require(path.join(SRC, 'ecld_state.js'));
+      const { MemContract } = require(path.join(SRC, 'esr_local.js'));
+      ecldState.setContractOverride(new MemContract(null, { chainId: 31337, registry: REGISTRY }));
+      ecldState.setLocalCommitApply(null);
+      if (forged) ecldState.setTaskCaller('0x' + 'ee'.repeat(20));
+      const registry = new ecldState.StateRegistry();
+      registry.commit('first', () => ({ n: 1 }));
+      await registry.commit('second', () => ({ n: 2 }));
+      return [0, '{"ecld":1,"type":"text","data":"x","esr":null}'];
+    }, { ESR_CONTRACT_ADDRESS: REGISTRY });
+    app.identity_private_key_pem = 'template test identity';
+    app.task_caller = CALLER;
+    app.task_declared = { commits: 3, newKeys: 3 };
+    await logged(() => app.execute());
+    assert.equal(app.outputs, 2);
+    const envelopes = [];
+    for (let n = 0; n < 2; n += 1) {
+      const name = `session.output.${n}.securelock`;
+      const read = s2.readObject(app.swiftStreamService._store.get(`${BUCKET}/${name}`), { key: app.channel.kb, direction: s2.BACK, name, last: null });
+      envelopes.push(JSON.parse(read.plaintext.toString('utf8')));
+    }
+    assert.deepEqual(envelopes.map((e) => [e.ack, e.code, e.data, e.esr.commits[0].keyHash, e.esr.commits[0].callerUsed]),
+      [[0, 0, '', require('ethers').ethers.utils.id('first'), CALLER], [0, 0, '', require('ethers').ethers.utils.id('second'), CALLER]]);
+    // The module is closed once the program ended.
+    await assert.rejects(new ecldState.StateRegistry().commit('third', () => ({})), ecldState.StatePermissionError);
+    if (forged) {
+      assert.equal(app.task_code, 35);
+      assert.match(app.task_result, /^SECURITY_VIOLATION: the task attempted to forge the state commit caller/);
+    } else {
+      assert.equal(app.task_code, 0);
+      assert.deepEqual(JSON.parse(app.task_result), { ecld: 1, type: 'text', data: 'x', esr: null, order_id: 4101, challenge: 'cccccccccccccccccccc' });
+    }
+  }
 });
 
 test('TaskStatus names the codes the securelock ends with: 61 among them, no 40', () => {

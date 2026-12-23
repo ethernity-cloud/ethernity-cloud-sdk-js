@@ -2,8 +2,9 @@
  *
  * Exercises the whole ESR path in a single task:
  *
- *     read state -> mutate -> encrypt -> compute CID in-enclave
- *       -> publish blob + CID -> commit on-chain -> node pins and verifies
+ *     read state -> mutate -> encrypt -> compute CID in-enclave -> sign the
+ *       record -> record + object leave in the output's envelope ->
+ *       the trustedzone puts the object -> the PoX lands the record
  *
  * Every function returns plain data, because ESR state is ENCLAVE-PRIVATE: a
  * client cannot decrypt it. Anything the caller should see has to be returned
@@ -43,14 +44,15 @@ async function esrIncrement(key = 'e2e-counter') {
 }
 
 /**
- * Exactly-once increment: the same nonce can never apply twice.
+ * Exactly-once increment: the same number can never apply twice.
  *
- * Call it twice with the same nonce — the second run fails with task code 36
- * (ESR_NONCE_VIOLATION) and the state is untouched: "already applied", not a
- * failure. The nonce must be EXACTLY the last accepted one + 1 (the sequence
- * is 1, 2, 3, ... per key; no gaps, no reuse): pick it with
- * `esrNonce(key) + 1` in the payload scope, or read it for free from the
- * chain (getNonce) before submitting.
+ * Call it twice with the same number — the second run fails with task code
+ * 36 (ESR_NONCE_VIOLATION, its text naming the next number) and the state is
+ * untouched: "already applied", not a failure. A save under the number n is
+ * made where the key's version is n - 1 (the sequence is 1, 2, 3, ... per
+ * key; no gaps, no reuse): pick it with `esrNonce(key) + 1` in the payload
+ * scope, or read the version for free from the chain (getState, `ecld-info
+ * esr nonce`) before submitting.
  */
 async function esrIncrementOnce(nonce, key = 'e2e-counter') {
   const { StateRegistry } = require('../ecld_state');
@@ -76,7 +78,7 @@ async function esrRead(key = 'e2e-counter') {
  * Verifies the module is wired, the wallet derives, and the in-enclave CID
  * computation matches a known IPFS vector. A failure here means the enclave
  * build is wrong; a failure only in esrIncrement means the chain or the
- * operator's relay side is.
+ * operator's side is.
  */
 async function esrSelftest() {
   const ecldState = require('../ecld_state');

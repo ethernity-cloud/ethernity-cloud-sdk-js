@@ -51,18 +51,18 @@ const TASK_STATUS_NAMES = {
   5: 'PAYLOAD_NOT_DEFINED',
   6: 'PAYLOAD_CHECKSUM_ERROR',
   7: 'INPUT_CHECKSUM_ERROR',
-  8: 'EVAL_ERROR',
   28: 'IMPORT_ERROR',
   32: 'CONFIG_ERROR',
-  33: 'EXECUTION_TIMEOUT',
   34: 'ESR_GAS_LIMIT_EXCEEDED',
   35: 'SECURITY_VIOLATION',
   36: 'ESR_NONCE_VIOLATION',
-  37: 'ESR_RELAY_TIMEOUT',
   38: 'ESR_COMMIT_LIMIT_EXCEEDED',
+  61: 'CONTENT_TOO_LARGE',
 };
 
 const VENDORED_SRC = path.join(__dirname, 'nodenithy', 'build', 'securelock', 'src');
+// The files the local registry and store persist in, in the project's root.
+const ESR_FILE_PREFIX = '.ecld-esr-local';
 
 function copyDir(src, dest) {
   fs.mkdirSync(dest, { recursive: true });
@@ -155,8 +155,8 @@ function installEsr(executor, caller) {
     const stage = executor.__stageDir;
     const ecldState = require(path.join(stage, 'ecld_state.js'));
     const esrLocal = require(path.join(stage, 'esr_local.js'));
-    esrLocal.install(ecldState, { caller, filePrefix: '.ecld-esr-local' });
-    return { ecldState };
+    esrLocal.install(ecldState, { caller, filePrefix: ESR_FILE_PREFIX });
+    return { ecldState, esrLocal };
   } catch (e) {
     console.log(`esr     : emulation unavailable (${e.message})`);
     return null;
@@ -164,10 +164,11 @@ function installEsr(executor, caller) {
 }
 
 async function runTask(executor, payload, input, esr, caller) {
-  // Set the task caller EXACTLY as the real securelock does after the
-  // trustedzone hands it the DO owner -- for every task, ESR or not.
+  // Each task is a run of its own, as in the real securelock: the registry
+  // configured again with the task caller the trustedzone hands it, the DO
+  // owner, for every task, ESR or not.
   if (esr && esr.ecldState) {
-    try { esr.ecldState.setTaskCaller(caller || null); } catch (e) { /* ignore */ }
+    try { esr.esrLocal.install(esr.ecldState, { caller: caller || null, filePrefix: ESR_FILE_PREFIX }); } catch (e) { /* ignore */ }
   }
   // executeTask is async (ESR reads/commits await); the real securelock awaits
   // it too (securelock.js: `await executeTask(...)`).

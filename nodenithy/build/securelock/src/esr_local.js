@@ -2,39 +2,53 @@
  * Local ESR emulator for `ecld-test` -- run state-using backends with no chain.
  *
  * In-memory stand-ins for the two external things StateRegistry talks to, so
- * get/commit/esrGrant/... behave EXACTLY as on-chain but in-process, instantly,
- * with zero orders and zero gas:
+ * get/commit/esrGrant/... behave as on-chain but in-process, instantly, with
+ * zero orders and zero gas:
  *
- *   MemSwift    -- state-blob store (replaces SwiftStream): putFileContent /
+ *   MemSwift    -- the store (replaces SwiftStream): putFileContent /
  *                  getFileContentBytes over a Map, optionally mirrored to a JSON
  *                  file so state survives across `ecld-test` runs.
- *   MemContract -- the methods of pox-smart-contract-litvm's
- *                  EnclaveStateRegistry (abi/EnclaveStateRegistry.json at
- *                  c7e8f4a9) StateRegistry calls (getState / getVersion /
- *                  getNonce / relayNonce / commitDigest), the enumeration
- *                  (keysOf / keyCount / commitSeq / lastCommitBlock), the
- *                  StateCommitted logs (filters.StateCommitted + queryFilter,
- *                  as ethers.Contract serves them), the chain head
- *                  (provider.getBlockNumber) plus the commit APPLY the node
- *                  would do on-chain, keyed by (enclave, keyHash) ->
- *                  { cid, version }. The registry's answers carry a CID as
- *                  its pointer (kind, digest; esr_pointer.js). A commit lands
- *                  at the emulator's current block; landAt(block) moves the
- *                  landings that follow.
+ *   MemContract -- the EnclaveStateRegistry of pox-smart-contract-litvm
+ *                  (abi/EnclaveStateRegistry.json, esr_abi.json): its views
+ *                  (getState / getVersion / exists / commitDigest, the
+ *                  enumeration keysOf / keyCount / commitSeq /
+ *                  lastCommitBlock, the pointer kinds), the StateCommitted logs
+ *                  (filters.StateCommitted + queryFilter, as ethers.Contract
+ *                  serves them), the chain head (provider.getBlockNumber) and
+ *                  commitFor, keyed by (enclave, keyHash) -> { cid, version }.
+ *                  The registry's answers carry a CID as its pointer (kind,
+ *                  digest; esr_pointer.js). A commit lands at the emulator's
+ *                  current block; landAt(block) moves the landings that follow.
  *
- * install(ecldState, { caller, filePrefix }) wires these into ecld_state via its
- * local-testing hooks. Used only by the local test harness; the real enclave
- * never requires this file.
+ * install(ecldState, { caller, filePrefix }) configures ecld_state for one run
+ * over these and lands each record of an envelope as the trustedzone and the
+ * PoX do (session-commits.json envelope.rules, refused.rule): its state object
+ * put as state.<cid>.enc, then the record sent to commitFor with the run's
+ * order id, a refusal of VersionMismatch, BadSignature or UnknownKind passed
+ * over. Used only by the local test harness; the real enclave never requires
+ * this file.
  */
 
 'use strict';
 
 const fs = require('fs');
 const { ethers } = require('ethers');
-const { POINTER_KIND, cidPointer } = require('./esr_pointer');
+const { POINTER_KIND, cidPointer, cidOfPointer } = require('./esr_pointer');
+const { ZERO_DIGEST, pointerDigest } = require('./esr_digest');
 
 function key(enclave, keyHash) {
   return `${String(enclave).toLowerCase()}|${String(keyHash).toLowerCase()}`;
+}
+
+// The refusals of commitFor that the PoX passes over (session-commits.json
+// refused.rule).
+const PASSED_OVER = Object.freeze(['VersionMismatch', 'BadSignature', 'UnknownKind']);
+
+// A refusal of the registry: its error's name, its arguments in the message.
+function registryError(name, detail = '') {
+  const error = new Error(detail ? `${name}: ${detail}` : name);
+  error.errorName = name;
+  return error;
 }
 
 class MemSwift {
@@ -87,12 +101,18 @@ class MemSwift {
 }
 
 class MemContract {
-  constructor(file) {
+  /**
+   * `file` mirrors the registry's entries and logs; `chainId` and `registry`
+   * are the chain id and the address commitDigest puts in the digest, those
+   * of local runs by default.
+   */
+  constructor(file, { chainId = LOCAL_CHAIN_ID, registry = LOCAL_REGISTRY } = {}) {
     this._file = file || null;
-    // key -> { enclave, keyHash, cid, version, updatedAt, nonce }, in
+    this._chainId = chainId;
+    this._registry = registry;
+    // key -> { enclave, keyHash, cid, version, committedBlock }, in
     // first-commit order: the contract's append-only entry list.
     this._entries = {};
-    this._nonce = {};     // key -> relay nonce, advanced on every landing
     this._logs = [];      // every StateCommitted, in landing order
     this._block = 1;      // the chain head: the block the next commit lands in
     this._seq = 0;        // the contract's commitSeq
@@ -100,7 +120,6 @@ class MemContract {
       try {
         const d = JSON.parse(fs.readFileSync(this._file, 'utf8'));
         this._entries = d.entries || {};
-        this._nonce = d.nonce || {};
         this._logs = d.logs || [];
         this._block = Number(d.block || 1);
         this._seq = Number(d.seq || this._logs.length);
@@ -117,7 +136,7 @@ class MemContract {
     if (!this._file) return;
     try {
       fs.writeFileSync(this._file + '.tmp', JSON.stringify({
-        entries: this._entries, nonce: this._nonce, logs: this._logs, block: this._block, seq: this._seq,
+        entries: this._entries, logs: this._logs, block: this._block, seq: this._seq,
       }));
       fs.renameSync(this._file + '.tmp', this._file);
     } catch (e) { /* best-effort */ }
@@ -147,9 +166,9 @@ class MemContract {
   /**
    * The StateCommitted events of [fromBlock, toBlock], as ethers.Contract
    * returns them: { blockNumber, transactionHash, logIndex, event, args }, args
-   * holding enclave, key, kind, digest, version, sequence, nonce,
-   * previousKeyBlock, previousCommitBlock by name and by position. A null
-   * filter argument matches every value, as an unset indexed topic does.
+   * holding enclave, key, kind, digest, version, sequence, previousKeyBlock,
+   * previousCommitBlock by name and by position. A null filter argument
+   * matches every value, as an unset indexed topic does.
    */
   async queryFilter(filter, fromBlock = 0, toBlock = 'latest') {
     const from = Number(fromBlock || 0);
@@ -165,11 +184,10 @@ class MemContract {
       const digestHex = ethers.utils.hexlify(digest);
       const version = ethers.BigNumber.from(log.version);
       const sequence = ethers.BigNumber.from(log.seq);
-      const nonce = ethers.BigNumber.from(log.nonce);
       const previousKeyBlock = ethers.BigNumber.from(log.previousKeyBlock || 0);
       const previousCommitBlock = ethers.BigNumber.from(log.previousCommitBlock || 0);
-      const args = Object.assign([log.enclave, log.keyHash, kind, digestHex, version, sequence, nonce, previousKeyBlock, previousCommitBlock], {
-        enclave: log.enclave, key: log.keyHash, kind, digest: digestHex, version, sequence, nonce, previousKeyBlock, previousCommitBlock,
+      const args = Object.assign([log.enclave, log.keyHash, kind, digestHex, version, sequence, previousKeyBlock, previousCommitBlock], {
+        enclave: log.enclave, key: log.keyHash, kind, digest: digestHex, version, sequence, previousKeyBlock, previousCommitBlock,
       });
       events.push({
         blockNumber: log.blockNumber,
@@ -221,7 +239,6 @@ class MemContract {
 
   async KIND_CIDV1_DAG_PB() { return POINTER_KIND.cidv1DagPb; }
 
-  // ---- the ethers.Contract methods StateRegistry calls ----
   /** kind, digest, version and committedBlock of (enclave, key); zeros for none. */
   async getState(enclave, keyHash) {
     const e = this._entries[key(enclave, keyHash)];
@@ -239,71 +256,64 @@ class MemContract {
     return ethers.BigNumber.from(e ? e.version : 0);
   }
 
-  async relayNonce(enclave, keyHash) {
-    // Per (enclave, key), like the contract: same-key commits serialize,
-    // different keys are independent.
-    return ethers.BigNumber.from(this._nonce[key(enclave, keyHash)] || 0);
+  async exists(enclave, keyHash) {
+    return Boolean(this._entries[key(enclave, keyHash)]);
   }
 
-  async commitDigest(enclave, keyHash, kind, digest, expectedVersion, relayNonce, nonce = 0) {
-    // Deterministic 32-byte digest (no real signing needed locally; the
-    // securelock still signs it with the local test key). The pointer and
-    // the idempotency nonce are part of the digest, like on-chain.
-    return ethers.utils.id(JSON.stringify([String(enclave).toLowerCase(), keyHash, Number(kind),
-      ethers.utils.hexlify(digest), Number(expectedVersion), Number(relayNonce), Number(nonce || 0)]));
+  /** The digest a record of `orderId` is signed over (esr_digest.pointerDigest). */
+  async commitDigest(orderId, enclave, keyHash, kind, digest, expectedVersion, previousDigest) {
+    return pointerDigest({
+      chainId: this._chainId, registry: this._registry, orderId: String(orderId), enclave, keyHash,
+      kind, digest, expectedVersion: String(expectedVersion), previousDigest,
+    });
   }
 
-  /** Last accepted idempotency nonce for (enclave, key) -- public data,
-   * mirroring the on-chain getNonce view. */
-  async getNonce(enclave, keyHash) {
-    const e = this._entries[key(enclave, keyHash)];
-    return ethers.BigNumber.from(e && e.nonce ? e.nonce : 0);
-  }
-
-  // ---- the on-chain commitFor, applied locally ----
-  // The per-key nonce advances by EXACTLY 1 on every commit, like the
-  // contract: nonce == 0 ("omitted") gets the next value assigned by the
-  // registry itself; a non-zero nonce is a client-pinned guard and must be
-  // EXACTLY the stored value + 1 (no gaps, no reuse) or NonceOutOfOrder.
-  // The landing advances the relay nonce, stamps the next commitSeq and emits
-  // StateCommitted(enclave, key, kind, digest, version, sequence, effective
-  // nonce, the key's previous commit block, the registry's previous commit
-  // block) in the current block, as the contract does. A CID of no pointer
-  // kind is refused (UnknownKind) and nothing changes.
-  applyCommit(enclave, keyHash, cid, expectedVersion, nonce = 0) {
+  /**
+   * The registry's commitFor, sent by the PoX for `orderId`: refused with
+   * UnknownKind for a kind that is not 1 to 3, with VersionMismatch where
+   * expectedVersion is not the key's version, and with BadSignature where
+   * the signature does not recover the enclave over the digest of the
+   * pointer the registry holds for the key (32 zero bytes for none), nothing
+   * changing; else the key's next version lands at the current block with
+   * StateCommitted(enclave, key, kind, digest, version, sequence, the key's
+   * previous commit block, the registry's previous commit block). Answers the
+   * version.
+   */
+  commitFor(orderId, enclave, keyHash, kind, digest, expectedVersion, signature) {
+    const k = Number(kind);
+    if (k !== POINTER_KIND.cidv0 && k !== POINTER_KIND.cidv1Raw && k !== POINTER_KIND.cidv1DagPb) {
+      throw registryError('UnknownKind', String(kind));
+    }
+    const id = key(enclave, keyHash);
+    const entry = this._entries[id] || null;
+    const actual = entry ? Number(entry.version) : 0;
+    if (Number(expectedVersion) !== actual) {
+      throw registryError('VersionMismatch', `expected ${expectedVersion}, actual ${actual}`);
+    }
+    const held = entry ? cidPointer(entry.cid).digest : ZERO_DIGEST;
+    const signed = pointerDigest({
+      chainId: this._chainId, registry: this._registry, orderId: String(orderId), enclave, keyHash,
+      kind: k, digest, expectedVersion: String(expectedVersion), previousDigest: held,
+    });
+    let signer = null;
     try {
-      cidPointer(cid);
+      signer = ethers.utils.verifyMessage(ethers.utils.arrayify(signed), signature);
     } catch (e) {
-      throw new Error(`UnknownKind: ${e.message}`);
+      throw registryError('BadSignature');
     }
-    const k = key(enclave, keyHash);
-    const entry = this._entries[k] || {};
-    const cur = entry.version ? Number(entry.version) : 0;
-    if (Number(expectedVersion) !== cur) {
-      throw new Error(`VersionMismatch: expected ${expectedVersion} but current is ${cur}`);
-    }
-    let storedNonce = Number(entry.nonce || 0);
-    const n = Number(nonce || 0);
-    if (n === 0) {
-      storedNonce += 1;
-    } else {
-      if (n !== storedNonce + 1) {
-        throw new Error(`NonceOutOfOrder: stored ${storedNonce}, given ${n}`);
-      }
-      storedNonce = n;
-    }
-    const previousKeyBlock = Number(entry.committedBlock || 0);
+    if (signer.toLowerCase() !== String(enclave).toLowerCase()) throw registryError('BadSignature');
+    const cid = cidOfPointer(k, digest);
+    const version = actual + 1;
+    const previousKeyBlock = entry ? Number(entry.committedBlock || 0) : 0;
     const previousCommitBlock = this._logs.length ? this._logs[this._logs.length - 1].blockNumber : 0;
-    this._entries[k] = { enclave, keyHash, cid, version: cur + 1, committedBlock: this._block, nonce: storedNonce };
-    this._nonce[k] = (this._nonce[k] || 0) + 1;
+    this._entries[id] = { enclave, keyHash, cid, version, committedBlock: this._block };
     this._seq += 1;
     this._logs.push({
       enclave,
       keyHash,
       cid,
-      version: cur + 1,
+      version,
       seq: this._seq,
-      nonce: storedNonce,
       previousKeyBlock,
       previousCommitBlock,
       blockNumber: this._block,
@@ -311,45 +321,69 @@ class MemContract {
       logIndex: this._logs.filter((l) => l.blockNumber === this._block).length,
     });
     this._persist();
+    return ethers.BigNumber.from(version);
   }
 
-  // ---- the node's relay of a staged esr.commit.<key16>.<relayNonce>.json ----
-  // commitFor: the authorization's relayNonce must equal the registry's relay
-  // nonce for (enclave, key) or RelayNonceMismatch is thrown and nothing
-  // changes; then the commit applies as applyCommit does.
-  relay(auth) {
-    const expected = Number(this._nonce[key(auth.enclave, auth.keyHash)] || 0);
-    const given = Number(auth.relayNonce);
-    if (given !== expected) {
-      throw new Error(`RelayNonceMismatch: expected ${expected}, given ${given}`);
+  /**
+   * A record of an envelope sent as the PoX sends it for `orderId`: true
+   * where it lands, false where the registry refuses it with one of
+   * PASSED_OVER; any other refusal throws.
+   */
+  land(orderId, record) {
+    const { kind, digest } = cidPointer(record.cid);
+    try {
+      this.commitFor(orderId, record.enclave, record.keyHash, kind, digest, record.expectedVersion, record.signature);
+      return true;
+    } catch (e) {
+      if (PASSED_OVER.includes(e.errorName)) return false;
+      throw e;
     }
-    this.applyCommit(auth.enclave, auth.keyHash, auth.cid, Number(auth.expectedVersion), Number(auth.nonce || 0));
   }
 }
 
 // A fixed local test identity so walletAddress is stable across runs.
 const LOCAL_IDENTITY = Buffer.from('ecld-local-test-identity-key-0001');
+// The chain id, the registry address and the order id of local runs.
+const LOCAL_CHAIN_ID = 31337;
+const LOCAL_REGISTRY = '0x0000000000000000000000000000000000000000';
+const LOCAL_ORDER_ID = 1;
+const LOCAL_BUCKET = 'ecld-local';
 
-function install(ecldState, { caller = null, filePrefix = '.ecld-esr-local' } = {}) {
+/**
+ * Configures `ecldState` for one local run of order `orderId` over `swift`
+ * and `contract` where given, else over a fresh MemSwift and MemContract
+ * (mirrored to `filePrefix`.*.json where given); `run` holds further options
+ * of ecldState.configure for the run (session, declared, putOutput, answer,
+ * wait, floor, attested). Answers the two.
+ */
+function install(ecldState, {
+  caller = null, filePrefix = '.ecld-esr-local', orderId = LOCAL_ORDER_ID, run = {}, swift = null, contract = null,
+} = {}) {
   const swiftFile = filePrefix ? `${filePrefix}.swift.json` : null;
   const regFile = filePrefix ? `${filePrefix}.registry.json` : null;
-  const swift = new MemSwift(swiftFile);
-  const contract = new MemContract(regFile);
+  swift = swift || new MemSwift(swiftFile);
+  contract = contract || new MemContract(regFile, { chainId: LOCAL_CHAIN_ID, registry: LOCAL_REGISTRY });
 
   ecldState.configure({
+    ...run,
     identityPriv: LOCAL_IDENTITY,
     swiftStreamService: swift,
-    bucket: 'ecld-local',
-    contractAddress: '0xLOCAL',
+    bucket: LOCAL_BUCKET,
+    contractAddress: LOCAL_REGISTRY,
     provider: null,
     caller,
+    chainId: LOCAL_CHAIN_ID,
+    orderId,
   });
   ecldState.setContractOverride(contract);
-  ecldState.setLocalCommitApply(
-    (enclave, keyHash, cid, expectedVersion, nonce = 0) =>
-      contract.applyCommit(enclave, keyHash, cid, expectedVersion, nonce));
+  ecldState.setLocalCommitApply(async (record, blob) => {
+    await swift.putFileContent(LOCAL_BUCKET, `state.${record.cid}.enc`, '', blob);
+    contract.land(orderId, record);
+  });
 
   return { swift, contract };
 }
 
-module.exports = { install, MemSwift, MemContract };
+module.exports = {
+  install, MemSwift, MemContract, PASSED_OVER, LOCAL_CHAIN_ID, LOCAL_REGISTRY, LOCAL_ORDER_ID, LOCAL_BUCKET,
+};

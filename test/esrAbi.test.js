@@ -24,7 +24,7 @@ test('every entry of esr_abi.json has the selector abi-selectors.json lists for 
   for (const e of Object.values(iface.errors)) ours.push(`error ${e.format()} ${iface.getSighash(e)}`);
   const rows = SELECTORS.entries.filter((e) => e.abi === 'EnclaveStateRegistry.json')
     .map((e) => `${e.kind} ${e.signature} ${e.value || e.selector || e.topic0}`);
-  assert.equal(ours.length, 25);
+  assert.equal(ours.length, 18);
   assert.deepEqual(ours.sort(), rows.sort());
 });
 

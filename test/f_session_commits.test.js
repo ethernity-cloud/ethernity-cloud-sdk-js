@@ -1,226 +1,467 @@
-// A session step's commit hold and output envelope (PHASE-D-PLAN.md WS-F.2)
-// against pox-smart-contract-litvm spec/session-commits.json at SOURCE_COMMIT
-// (test/helpers/litvmCheckout.js; the file skips where no checkout holds the
-// commit): the commits a step signs stay
-// out of the bucket until its output, then land as
-// session.commit.<n>.<key16>.<relayNonce>.json beside the signed envelope
-// {ack, code, data, commits, esr: {wallet, commits}} and the rewritten
-// esr.authorizations.json, byte for byte the fixture's; a step without
-// commits carries the empty lists and leaves the ledger as it was; a fence's
-// commit keeps the esr.commit name and stays out of the ledger; a step
-// without ESR carries wallet null; a discarded step rolls the relay-nonce
-// memo back; a closed registry refuses every later commit.
-// The records are signed with the fixture's ESR wallet over the registry's
-// commitDigest (chain 31337, registry 0x1dc5...), both put in through the
-// module's local-testing hooks.
+// A run's saves against pox-smart-contract-litvm spec/session-commits.json at
+// SOURCE_COMMIT (test/helpers/litvmCheckout.js; the file skips where neither a
+// local copy nor a checkout holds the commit): the record (its digests, its
+// form, its signature over the digest the enclave computes), both envelopes
+// of steps (the layout byte for byte), the state objects' CIDs
+// (objects.cid), the reads (reads.cases), the idempotency numbers
+// (idempotency.cases), the declared counts (faults.declared and
+// faults.declaredCase, the text of gas-table.json declared.text), the bound
+// (faults.bound, both cases), and the queue: two saves of one key in flight,
+// a save made while a step is in hand leaving in its envelope and one made
+// while none is in a save envelope of its own, a step that ends under 61
+// counting none of its saves, the module closed before a result. The records
+// are signed with the fixture's ESR wallet for its chain, registry and order;
+// the registry is esr_local's MemContract, the store its MemSwift, and the
+// outputs the securelock's ECH2 objects under Kb (test/helpers/securelock_app.js).
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('crypto');
 const path = require('path');
 const { ethers } = require('ethers');
 const { SRC, freshModules, p384KeyPair, StubApp } = require('./helpers/securelock_app');
-const SUITE2 = require(path.join(SRC, 'suite2_handover.js'));
 const { notHeld, specJson } = require('./helpers/litvmCheckout');
 
 const FIXTURE = specJson('session-commits.json');
-if (FIXTURE === null) {
-  test('a session step\'s commits against spec/session-commits.json', { skip: notHeld() }, () => {});
+const GAS = specJson('gas-table.json');
+const HANDOVER = specJson('handover.json');
+if (FIXTURE === null || GAS === null || HANDOVER === null) {
+  test('a run\'s saves against spec/session-commits.json', { skip: notHeld() }, () => {});
   return;
 }
+const { commitDigest, previousDigest } = require(path.join(SRC, 'esr_digest.js'));
+const answered = require(path.join(SRC, 'answered.js'));
 const BUCKET = 'ecld-local';
 const CALLER = FIXTURE.steps.withCommits.envelope.esr.commits[0].callerUsed;
 const WALLET = new ethers.Wallet(FIXTURE.esr.enclaveWalletPrivateKey);
+const IDENTITY = Buffer.from('session-commits test identity');
+const ON = { chainId: FIXTURE.chainId, registry: FIXTURE.registry, orderId: FIXTURE.orderId };
+const sha256 = (text) => crypto.createHash('sha256').update(text, 'utf8').digest('hex');
+const increment = (s) => ({ n: ((s || {}).n || 0) + 1 });
 
-// EnclaveStateRegistry.commitDigest as the fixture's digestRule gives it:
-// the CID's pointer (kind, digest), uint64 expectedVersion and relayNonce,
-// uint56 nonce.
-function commitDigest(enclave, keyHash, kind, digest, expectedVersion, relayNonce, nonce) {
-  return ethers.utils.keccak256(ethers.utils.defaultAbiCoder.encode(
-    ['string', 'uint256', 'address', 'address', 'bytes32', 'uint8', 'bytes32', 'uint64', 'uint64', 'uint56'],
-    ['EnclaveStateRegistry.commitFor', FIXTURE.chainId, FIXTURE.registry, enclave, keyHash, kind, digest,
-      expectedVersion, relayNonce, nonce]));
-}
-
-function setup() {
+// The modules fresh, the ESR wallet the fixture's, the registry a MemContract
+// of the fixture's chain and registry, the store a MemSwift, and run(options)
+// configuring a run of the fixture's order over them, its outputs put by the
+// app; where `land` the records of each envelope land as the trustedzone and
+// the PoX land them.
+function setup({ session = true } = {}) {
   const mods = freshModules();
-  const { ecldState, esrLocal, sessionExec } = mods;
-  // The signer is the fixture's ESR wallet: esr_wallet derives the key from
-  // the identity, and the module reads the derivation through esr_wallet.
+  const { ecldState, esrLocal } = mods;
   const esrWallet = require(path.join(SRC, 'esr_wallet.js'));
   esrWallet._deriveWalletPrivateKey = () => WALLET.privateKey;
   esrWallet.deriveWalletAddress = () => WALLET.address;
-  const { swift, contract } = esrLocal.install(ecldState, { caller: CALLER, filePrefix: null });
-  ecldState.setLocalCommitApply(null);
-  contract.commitDigest = async (...args) => commitDigest(...args);
-  // The chain's relay nonces as the fixture's records carry them.
-  const chainRelayNonce = {};
-  contract.relayNonce = async (enclave, keyHash) => ethers.BigNumber.from(chainRelayNonce[String(keyHash).toLowerCase()] || 0);
-  const app = new StubApp({
-    swift, bucket: BUCKET, orderId: FIXTURE.orderId, challenge: 'k7p2x9qv4m1zr8t3hw6n', caller: CALLER,
-    trustedzone: p384KeyPair(), securelock: p384KeyPair(),
-  });
-  const session = new sessionExec.SecureLockSession(app, { orderId: FIXTURE.orderId, closeAfterSeconds: 3600, maxMessages: 256 });
-  return { ...mods, swift, contract, chainRelayNonce, app, session, registry: new ecldState.StateRegistry() };
+  const swift = new esrLocal.MemSwift(null);
+  const contract = new esrLocal.MemContract(null, { chainId: ON.chainId, registry: ON.registry });
+  const app = new StubApp({ swift, bucket: BUCKET, orderId: ON.orderId, challenge: 'k7p2x9qv4m1zr8t3hw6n', caller: CALLER, securelock: p384KeyPair() });
+  const run = ({ land = true, ...options } = {}) => {
+    ecldState.configure({
+      identityPriv: IDENTITY, swiftStreamService: swift, bucket: BUCKET, contractAddress: ON.registry, provider: null,
+      caller: CALLER, chainId: ON.chainId, orderId: ON.orderId, session, putOutput: (text) => app.putOutput(text),
+      answer: (call, what) => answered.untilAnswered(call, what, { wait: async () => {} }),
+      ...options,
+    });
+    ecldState.setContractOverride(contract);
+    ecldState.setLocalCommitApply(land ? async (record, blob) => {
+      await swift.putFileContent(BUCKET, `state.${record.cid}.enc`, '', blob);
+      assert.equal(contract.land(ON.orderId, record), true);
+    } : null);
+    return new ecldState.StateRegistry();
+  };
+  const session_ = new mods.sessionExec.SecureLockSession(app, { orderId: ON.orderId, closeAfterSeconds: 3600, maxMessages: 256 });
+  return { ...mods, swift, contract, app, run, session: session_ };
 }
 
-test('a two-commit step stages nothing before its output, then exactly the fixture\'s names, contents, envelope and ledger', async () => {
-  const { ecldState, chainRelayNonce, app, session, registry } = setup();
-  const [ledger, audit] = FIXTURE.steps.withCommits.envelope.esr.commits;
-  chainRelayNonce[ledger.keyHash] = ledger.relayNonce;
-  ecldState.beginStep();
-  await registry._sendCommit(ledger.keyHash, ledger.cid, ledger.expectedVersion, CALLER, ledger.nonce);
-  await registry._sendCommit(audit.keyHash, audit.cid, audit.expectedVersion, CALLER, audit.nonce);
-  assert.deepEqual(await app.names(), [], 'no commit file and no ledger in the bucket before the output');
-  assert.deepEqual(ecldState.ledgerAttestation().commits, [], 'the ledger holds nothing of an open step');
+// The opened text of each session.output.<n> the app put, in order.
+async function outputs(app) {
+  const texts = [];
+  for (let n = 0; n < app.outputs; n += 1) texts.push(await app.opened(`session.output.${n}.securelock`));
+  return texts;
+}
 
-  session.emitted = FIXTURE.steps.withCommits.outputObject;
-  await session.emit(FIXTURE.steps.withCommits.envelope.ack, FIXTURE.steps.withCommits.envelope.code, FIXTURE.steps.withCommits.envelope.data);
-  const names = await app.names();
-  for (const file of FIXTURE.steps.withCommits.commitFiles) {
-    assert.ok(names.includes(file.name), file.name);
-    assert.equal(await app.object(file.name), file.content);
+const RECORD_FORM = {
+  enclave: /^0x[0-9a-f]{40}$/,
+  keyHash: /^0x[0-9a-f]{64}$/,
+  signature: /^0x[0-9a-f]{128}(1b|1c)$/,
+  callerUsed: /^(|0x[0-9a-f]{40})$/,
+};
+const HALF_ORDER = BigInt('0x7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0');
+
+// `record` of the module holds to record.form and its signature recovers the
+// ESR wallet over the digest of the fixture's chain, registry and order.
+function assertRecord(record) {
+  assert.deepEqual(Object.keys(record), FIXTURE.record.fields);
+  for (const [member, form] of Object.entries(RECORD_FORM)) assert.match(record[member], form, member);
+  assert.ok(Number.isSafeInteger(record.expectedVersion) && record.expectedVersion >= 0);
+  assert.equal(record.previous === '', record.expectedVersion === 0);
+  assert.equal(typeof record.owned, 'boolean');
+  assert.ok(BigInt(`0x${record.signature.slice(66, 130)}`) <= HALF_ORDER, 'its s in the lower half');
+  const digest = commitDigest({ ...ON, ...record });
+  assert.equal(ethers.utils.verifyMessage(ethers.utils.arrayify(digest), record.signature), WALLET.address);
+}
+
+test('record: the digests of record.digests and the signatures of steps.withCommits, as the enclave computes and signs them', async () => {
+  const records = FIXTURE.steps.withCommits.envelope.esr.commits;
+  for (const [i, record] of records.entries()) {
+    const digest = commitDigest({ ...ON, ...record });
+    assert.equal(digest, FIXTURE.record.digests[i].commitDigest);
+    assert.equal(ethers.utils.hexlify(previousDigest(record.previous)), FIXTURE.record.digests[i].previousDigest);
+    assert.equal(await WALLET.signMessage(ethers.utils.arrayify(digest)), record.signature);
+    assert.deepEqual(Object.keys(record), FIXTURE.record.fields);
+    assertRecord(record);
   }
-  assert.equal(await app.object('esr.authorizations.json'), FIXTURE.authorizations.afterSteps[0].content);
-  assert.equal(await app.opened(`session.output.${FIXTURE.steps.withCommits.outputObject}.securelock`), FIXTURE.steps.withCommits.envelopeJson);
-  assert.ok(!names.some((n) => n.endsWith('.sig.securelock')), 'no signature object is written');
-  assert.ok(!names.some((n) => n.startsWith('esr.commit.')), 'a step commit never takes the esr.commit name');
-  assert.equal(session.emitted, FIXTURE.steps.withCommits.outputObject + 1);
-  // The ledger's records are the envelope's, in staging order.
-  assert.deepEqual(ecldState.ledgerAttestation().commits, FIXTURE.steps.withCommits.envelope.esr.commits);
-  assert.equal(JSON.stringify(ecldState.ledgerAttestation().commits), FIXTURE.authorizations.ledgerJson);
-  assert.equal(ecldState.cidv1Raw(Buffer.from(await app.object('esr.authorizations.json'), 'utf8')), FIXTURE.authorizations.ledgerCid);
-  // The output is an ECH2 back object bound to its store name: read under
-  // another output's name it does not open.
-  const output = await app.swiftStreamService.getFileContentBytes(BUCKET, `session.output.${FIXTURE.steps.withCommits.outputObject}.securelock`);
-  assert.equal(SUITE2.readObject(output, { key: app.kb, direction: SUITE2.BACK, name: 'session.output.0.securelock', last: null }).why, 'name');
-
-  /* the step without commits */
-  session.emitted = FIXTURE.steps.withoutCommits.outputObject;
-  await session.emit(FIXTURE.steps.withoutCommits.envelope.ack, FIXTURE.steps.withoutCommits.envelope.code, FIXTURE.steps.withoutCommits.envelope.data);
-  assert.equal(await app.opened(`session.output.${FIXTURE.steps.withoutCommits.outputObject}.securelock`), FIXTURE.steps.withoutCommits.envelopeJson);
-  assert.equal(await app.object('esr.authorizations.json'), FIXTURE.authorizations.afterSteps[1].content);
-  assert.equal((await app.names()).filter((n) => n.startsWith('session.commit.')).length, 2);
-
-  /* the fence's commit: staged at once under the esr.commit name beside
-     them, outside the ledger (envelope.rules[4]: esr.authorizations.json
-     holds the steps' records alone) */
-  const fence = JSON.parse(FIXTURE.fence.content);
-  const fenceAuth = await registry._sendCommit(fence.keyHash, fence.cid, fence.expectedVersion, CALLER, fence.nonce, true);
-  assert.equal(ecldState.commitFileName('esr.commit', fenceAuth), FIXTURE.fence.name);
-  assert.equal(await app.object(FIXTURE.fence.name), FIXTURE.fence.content);
-  assert.equal(await app.object('esr.authorizations.json'), FIXTURE.authorizations.afterSteps[1].content);
-  assert.deepEqual(ecldState.ledgerAttestation().commits, FIXTURE.steps.withCommits.envelope.esr.commits);
-  assert.equal((await app.names()).filter((n) => n.startsWith('session.commit.')).length, 2);
-  // The step stayed open: a commit after the fence is held, not staged.
-  await registry._sendCommit(audit.keyHash, audit.cid, 1, CALLER, 0);
-  assert.equal((await app.names()).filter((n) => n.startsWith('esr.commit.')).length, 1);
 });
 
-test('the names and the records keep the commit order, a second commit to a key following the first', async () => {
-  const { ecldState, app, session, registry } = setup();
-  const [ledger, audit] = FIXTURE.steps.withCommits.envelope.esr.commits;
-  ecldState.beginStep();
-  await registry._sendCommit(audit.keyHash, audit.cid, 0, CALLER, 0);
-  await registry._sendCommit(ledger.keyHash, ledger.cid, 0, CALLER, 0);
-  await registry._sendCommit(audit.keyHash, audit.cid, 1, CALLER, 0);
-  await session.emit(0, 0, 'x');
-  const envelope = JSON.parse(await app.opened('session.output.0.securelock'));
-  assert.deepEqual(envelope.commits, [
-    `session.commit.0.${audit.keyHash.slice(2, 18)}.0.json`,
-    `session.commit.0.${ledger.keyHash.slice(2, 18)}.0.json`,
-    `session.commit.0.${audit.keyHash.slice(2, 18)}.1.json`,
-  ]);
-  assert.deepEqual(envelope.esr.commits.map((r) => [r.keyHash, r.relayNonce]), [[audit.keyHash, 0], [ledger.keyHash, 0], [audit.keyHash, 1]]);
-  assert.deepEqual(Object.keys(envelope), ['ack', 'code', 'data', 'commits', 'esr']);
-  assert.deepEqual(Object.keys(envelope.esr), ['wallet', 'commits']);
-  assert.deepEqual(Object.keys(envelope.esr.commits[0]), FIXTURE.record.fields);
+test('steps: the envelopes of withCommits and withoutCommits byte for byte, and a step\'s envelope through its output', async () => {
+  const { ecldState, app, run, session } = setup();
+  const withCommits = FIXTURE.steps.withCommits;
+  const objects = new Map(Object.entries(withCommits.envelope.esr.objects));
+  run();
+  assert.equal(ecldState.envelopeText(withCommits.envelope.ack, withCommits.envelope.code, withCommits.envelope.data,
+    withCommits.envelope.esr.commits, objects), withCommits.envelopeJson);
+  assert.equal(ecldState.envelopeBytes(withCommits.envelope.ack, withCommits.envelope.code, withCommits.envelope.data,
+    withCommits.envelope.esr.commits, objects), Buffer.byteLength(withCommits.envelopeJson));
+  for (const object of withCommits.stateObjects) {
+    const cid = object.name.slice('state.'.length, -'.enc'.length);
+    assert.equal(Buffer.from(objects.get(cid), 'base64').toString('utf8'), object.text);
+    assert.equal(ecldState.unixfsCid(Buffer.from(object.text, 'utf8')), cid);
+  }
+  const withoutCommits = FIXTURE.steps.withoutCommits;
+  ecldState.beginStep(withoutCommits.envelope.ack);
+  await session.emit(withoutCommits.envelope.ack, withoutCommits.envelope.code, withoutCommits.envelope.data);
+  assert.deepEqual(await outputs(app), [withoutCommits.envelopeJson]);
 });
 
-test('a step whose record was given another caller is restamped with the attested one and its envelope carries SECURITY_VIOLATION', async () => {
-  const { ecldState, TaskStatus, app, session, registry } = setup();
-  const [ledger] = FIXTURE.steps.withCommits.envelope.esr.commits;
-  ecldState.beginStep();
+test('a step\'s saves leave in its envelope alone, in the order made: nothing of them in the store before it, its objects under their CIDs', async () => {
+  const { ecldState, app, run, session, contract } = setup();
+  const registry = run({ land: false });
+  ecldState.beginStep(3);
+  await registry.commit('balance', increment);
+  await registry.commit('audit', () => ({ entry: 1 }));
+  await registry.commit('balance', increment);
+  assert.deepEqual(await app.names(), [], 'no object of a save before the step\'s output');
+  await session.emit(3, 0, 'balance updated');
+  assert.deepEqual(await app.names(), ['session.output.0.securelock'], 'a record and its object leave in the envelope alone');
+  const text = (await outputs(app))[0];
+  const envelope = JSON.parse(text);
+  assert.deepEqual(Object.keys(envelope), ['ack', 'code', 'data', 'esr']);
+  assert.deepEqual(Object.keys(envelope.esr), ['wallet', 'commits', 'objects']);
+  assert.deepEqual([envelope.ack, envelope.code, envelope.data, envelope.esr.wallet], [3, 0, 'balance updated', FIXTURE.esr.wallet]);
+  const records = envelope.esr.commits;
+  records.forEach(assertRecord);
+  assert.deepEqual(records.map((r) => [r.keyHash, r.expectedVersion]), [[ethers.utils.id('balance'), 0], [ethers.utils.id('audit'), 0], [ethers.utils.id('balance'), 1]]);
+  assert.equal(records[2].previous, records[0].cid);
+  assert.deepEqual(records.map((r) => [r.callerUsed, r.owned]), Array(3).fill([CALLER, true]));
+  assert.deepEqual(Object.keys(envelope.esr.objects), records.map((r) => r.cid));
+  for (const r of records) assert.equal(ecldState.unixfsCid(Buffer.from(envelope.esr.objects[r.cid], 'base64')), r.cid);
+  assert.equal(ecldState.envelopeBytes(3, 0, 'balance updated', records, new Map(Object.entries(envelope.esr.objects))), Buffer.byteLength(text));
+  // The registry takes the records in their order for the order they were signed for.
+  for (const r of records) assert.equal(contract.land(ON.orderId, r), true);
+});
+
+test('a save made while no step is in hand leaves at once in a save envelope: ack 0 on a plain task, -1 on a session, code 0, data empty', async () => {
+  for (const [session, ack] of [[false, 0], [true, -1]]) {
+    const { app, run } = setup({ session });
+    const registry = run({ land: false });
+    await registry.commit('counter', increment);
+    assert.equal(app.outputs, 1);
+    await registry.commit('counter', increment);
+    const envelopes = (await outputs(app)).map((text) => JSON.parse(text));
+    assert.deepEqual(envelopes.map((e) => [e.ack, e.code, e.data, e.esr.commits.length]), [[ack, 0, '', 1], [ack, 0, '', 1]]);
+    assert.deepEqual(envelopes.map((e) => e.esr.commits[0].expectedVersion), [0, 1]);
+    assert.equal(envelopes[1].esr.commits[0].previous, envelopes[0].esr.commits[0].cid);
+  }
+});
+
+test('two saves of one key in flight: the second is made on the first, its mutate called again on the first\'s state', async () => {
+  const { ecldState, app, run, contract } = setup({ session: false });
+  const registry = run();
+  const calls = [];
+  const counted = (s) => { calls.push(s.n || 0); return increment(s); };
+  const [a, b] = await Promise.all([registry.commit('lock', counted), registry.commit('lock', counted)]);
+  assert.deepEqual([a, b], [{ n: 1 }, { n: 2 }]);
+  assert.deepEqual(calls, [0, 0, 1], 'the second save\'s mutate on the state read before its turn, then on the first\'s');
+  const records = (await outputs(app)).map((text) => JSON.parse(text).esr.commits[0]);
+  assert.deepEqual(records.map((r) => [r.expectedVersion, r.previous]), [[0, ''], [1, records[0].cid]]);
+  assert.equal(Number(await contract.getVersion(WALLET.address, ethers.utils.id('lock'))), 2);
+  assert.equal(await registry.getNonce('lock'), 2);
+  assert.equal(await ecldState.esrNonce('lock'), 2);
+});
+
+test('objects.cid: the pointer each case\'s bytes give, the CID a save of them signs', () => {
+  const { ecldState } = setup();
+  const { cidPointer } = require(path.join(SRC, 'esr_pointer.js'));
+  for (const c of FIXTURE.objects.cid.cases) {
+    // The bytes the rule names as a text, else c.bytes bytes 0x61.
+    const named = /the bytes "([^"]*)"/.exec(c.rule);
+    const bytes = named === null ? Buffer.alloc(c.bytes, 0x61) : Buffer.from(named[1], 'utf8');
+    assert.equal(bytes.length, c.bytes, c.name);
+    assert.equal(ecldState.unixfsCid(bytes), c.pointer, c.name);
+    assert.equal(cidPointer(c.pointer).kind, c.pointerKind, c.name);
+    assert.equal(c.record.cid === c.pointer, c.taken, c.name);
+  }
+});
+
+// The pointers of the reads' cases: X the answer the run has seen at version
+// 4, B1 and B2 its own saves at 5 and 6, A1 and A3 other orders' saves.
+const READ_POINTERS = {
+  'the-answer-seen': 'X',
+  'its-first-save-landed': 'B1',
+  'its-second-save-landed': 'B2',
+  'another-order-at-its-version': 'A1',
+  'above-its-saves': 'A3',
+  'a-replica-behind': 'X',
+};
+
+// getState's answer of `version` at the pointer of `cid`.
+function stateAnswer(version, cid) {
+  const { cidPointer } = require(path.join(SRC, 'esr_pointer.js'));
+  const { kind, digest } = cidPointer(cid);
+  const values = [kind, ethers.utils.hexlify(digest), ethers.BigNumber.from(version), ethers.BigNumber.from(1)];
+  return Object.assign(values, { kind: values[0], digest: values[1], version: values[2], committedBlock: values[3] });
+}
+
+test('reads.cases: what the program gets for each answer of getState, and the save made on what it got', async () => {
+  assert.deepEqual(FIXTURE.reads.cases.map((c) => c.name).sort(), Object.keys(READ_POINTERS).sort());
+  for (const c of FIXTURE.reads.cases) {
+    const { app, contract, run } = setup({ session: false });
+    // The key saved four times, the fourth X, and two other orders' states
+    // A1 and A3, all landed.
+    let registry = run();
+    for (let i = 0; i < 4; i += 1) await registry.commit('read', increment);
+    await registry.commit('other', () => ({ from: 'A1' }));
+    await registry.commit('other', () => ({ from: 'A3' }));
+    const saved = (await outputs(app)).map((text) => JSON.parse(text).esr.commits[0].cid);
+    const cids = { X: saved[3], A1: saved[4], A3: saved[5] };
+    // A run of its own reads (4, X) and saves B1 and B2, which do not land.
+    registry = run({ land: false });
+    assert.deepEqual(await registry.get('read'), { n: 4 });
+    await registry.commit('read', increment);
+    await registry.commit('read', increment);
+    [cids.B1, cids.B2] = (await outputs(app)).slice(6).map((text) => JSON.parse(text).esr.commits[0].cid);
+    const answers = c.reading === 'asked again'
+      ? [stateAnswer(c.answer.version, cids.X), stateAnswer(4, cids.X)]
+      : [stateAnswer(c.answer.version, cids[READ_POINTERS[c.name]])];
+    let asked = 0;
+    contract.getState = async () => answers[Math.min(asked++, answers.length - 1)];
+    const got = await registry.get('read');
+    if (c.reading === 'the registry\'s state') {
+      assert.deepEqual(got, { from: READ_POINTERS[c.name] }, c.name);
+      // A save made on that state is signed over its pointer.
+      const before = app.outputs;
+      await registry.commit('read', (s) => ({ ...s, again: true }));
+      const record = JSON.parse((await outputs(app))[before]).esr.commits[0];
+      assert.deepEqual([record.expectedVersion, record.previous], [c.answer.version, cids[READ_POINTERS[c.name]]], c.name);
+    } else {
+      assert.deepEqual(got, { n: 6 }, c.name);
+      assert.equal(asked, c.reading === 'asked again' ? 2 : 1, c.name);
+    }
+  }
+});
+
+test('idempotency.cases: numbers against a key at version 5, the save signed for the next alone, 36 over the text for every other', async () => {
+  const exec = require(path.join(SRC, 'etny_exec.js'));
+  for (const c of FIXTURE.idempotency.cases) {
+    const { ecldState, app, run } = setup({ session: false });
+    let registry = run();
+    for (let i = 0; i < FIXTURE.idempotency.version; i += 1) await registry.commit('idem', increment);
+    registry = run({ land: false });
+    assert.equal(await registry.getNonce('idem'), FIXTURE.idempotency.version);
+    const before = app.outputs;
+    if (c.answer === 'signed') {
+      await registry.commit('idem', increment, { nonce: c.number });
+      assert.equal(JSON.parse((await outputs(app))[before]).esr.commits[0].expectedVersion, c.expectedVersion);
+      continue;
+    }
+    let refused = null;
+    await registry.commit('idem', increment, { nonce: c.number }).catch((e) => { refused = e; });
+    assert.ok(refused instanceof ecldState.StateNonceError, String(c.number));
+    assert.equal(refused.message, c.text);
+    assert.equal(sha256(refused.message), c.textSha256);
+    assert.equal(FIXTURE.idempotency.text.replace('<n>', c.number).replace('<next>', FIXTURE.idempotency.version + 1), c.text);
+    assert.equal(app.outputs, before, 'nothing signed');
+    assert.deepEqual(await exec.programEnd(() => { throw refused; }), [c.answer, c.text]);
+  }
+});
+
+test('faults.declared through gas-table.json declared.cases: the save past the declared counts refused, 34 over declared.text', async () => {
+  const exec = require(path.join(SRC, 'etny_exec.js'));
+  assert.equal(FIXTURE.faults.declaredCase.answer, 34);
+  for (const c of GAS.declared.cases) {
+    const { ecldState, app, run, session } = setup({ session: c.session });
+    // Each key of the case's records at the lowest version it is saved on.
+    const names = new Map();
+    for (const record of c.steps.flat()) {
+      if (!names.has(record.keyHash)) names.set(record.keyHash, { name: `gas ${names.size}`, version: record.expectedVersion });
+    }
+    let registry = run();
+    for (const { name, version } of names.values()) for (let i = 0; i < version; i += 1) await registry.commit(name, increment);
+    registry = run({ land: false, declared: c.declared });
+    const outputsBefore = app.outputs;
+    let refused = null;
+    for (const [s, step] of c.steps.entries()) {
+      if (c.session) ecldState.beginStep(s);
+      for (const record of step) {
+        if (refused !== null) break;
+        await registry.commit(names.get(record.keyHash).name, increment).catch((e) => { refused = e; });
+      }
+      if (c.session) await session.emit(s, refused === null ? 0 : 34, refused === null ? 'saved' : refused.message);
+    }
+    if (!c.endsUnder34) {
+      assert.equal(refused, null, c.name);
+      continue;
+    }
+    assert.ok(refused instanceof ecldState.StateDeclaredError, c.name);
+    assert.equal(refused.message, c.text, c.name);
+    assert.equal(`0x${sha256(refused.message)}`, c.textSha256, c.name);
+    assert.deepEqual(await exec.programEnd(() => { throw refused; }), [34, c.text]);
+    if (c.session) {
+      // The steps before carry their records; the refused save is not signed.
+      const steps = (await outputs(app)).slice(outputsBefore).map((text) => JSON.parse(text));
+      assert.deepEqual(steps.map((e) => [e.code, e.esr.commits.length]), [...Array(c.steps.length - 1).fill([0, 1]), [34, 0]], c.name);
+    }
+  }
+  // The text's numbers: n and m the saves with the refused one and the first
+  // saves of a key among them, c and k the declared counts.
+  const fill = (n, m, cc, k) => GAS.declared.text.replace('<n>', n).replace('<m>', m).replace('<c>', cc).replace('<k>', k);
+  const { ecldState } = setup();
+  assert.equal(ecldState.DECLARED_TEXT(4, 1, 3, 1), fill(4, 1, 3, 1));
+  const listed = FIXTURE.faults.declaredCase;
+  assert.equal(ecldState.DECLARED_TEXT(listed.text.n, listed.text.m, listed.text.c, listed.text.k), fill(listed.text.n, listed.text.m, listed.text.c, listed.text.k));
+});
+
+test('faults.bound: a plain task\'s save whose envelope is 8,388,607 bytes signed, one of 8,388,611 refused with 61 over texts.tooLarge', async () => {
+  const exec = require(path.join(SRC, 'etny_exec.js'));
+  // The bytes of a state object of key "bound" around its data.
+  const probe = setup({ session: false });
+  await probe.run({ land: false }).commit('bound', () => '');
+  const overhead = Buffer.from(Object.values(JSON.parse((await outputs(probe.app))[0]).esr.objects)[0], 'base64').length;
+  for (const c of FIXTURE.faults.bound.cases) {
+    const { ecldState, app, run } = setup({ session: false });
+    const registry = run({ land: false });
+    const data = 'a'.repeat(c.stateBytes - overhead);
+    if (c.answer === 'signed') {
+      await registry.commit('bound', () => data);
+      const text = (await outputs(app))[0];
+      assert.equal(Buffer.byteLength(text), c.envelopeBytes);
+      const envelope = JSON.parse(text);
+      assert.deepEqual([envelope.ack, envelope.code, envelope.data], [0, 0, '']);
+      assert.equal(Buffer.from(Object.values(envelope.esr.objects)[0], 'base64').length, c.stateBytes);
+      assert.match(envelope.esr.commits[0].cid, /^bafybei/);
+      continue;
+    }
+    let refused = null;
+    await registry.commit('bound', () => data).catch((e) => { refused = e; });
+    assert.ok(refused instanceof ecldState.StateBoundError);
+    assert.equal(refused.message, HANDOVER.texts.tooLarge.text);
+    assert.equal(app.outputs, 0, 'nothing signed');
+    assert.equal(c.answer, 61);
+    assert.deepEqual(await exec.programEnd(() => { throw refused; }), [61, HANDOVER.texts.tooLarge.text]);
+  }
+});
+
+test('a step that ends under 61 hands over its ack, 61 and texts.tooLarge with no record and no object, none of its saves counted', async () => {
+  const { ecldState, app, run, session } = setup();
+  const registry = run({ land: false, declared: { commits: 1, newKeys: 1 } });
+  ecldState.beginStep(0);
+  await registry.commit('k', increment);
+  await session.emit(0, 61, 'the refusal');
+  const tooLarge = HANDOVER.texts.tooLarge.text;
+  const empty = `{"ack":0,"code":61,"data":${JSON.stringify(tooLarge)},"esr":{"wallet":"${FIXTURE.esr.wallet}","commits":[],"objects":{}}}`;
+  assert.deepEqual(await outputs(app), [empty]);
+  // The run's count, the declared counts and the key's version are those before the step.
+  assert.equal(await registry.getNonce('k'), 0);
+  ecldState.beginStep(1);
+  await registry.commit('k', increment);
+  // A step whose envelope with its data passes the bound ends the same way.
+  await session.emit(1, 0, 'x'.repeat(ecldState.BACK_MAX_BYTES));
+  assert.equal((await outputs(app))[1], empty.replace('"ack":0', '"ack":1'));
+  ecldState.beginStep(2);
+  await registry.commit('k', increment);
+  await session.emit(2, 0, 'saved');
+  const record = JSON.parse((await outputs(app))[2]).esr.commits[0];
+  assert.deepEqual([record.expectedVersion, record.previous], [0, '']);
+});
+
+test('a program that handles a refused save goes on: its step\'s earlier saves stand in its envelope', async () => {
+  const { ecldState, app, run, session } = setup();
+  const registry = run({ land: false });
+  ecldState.beginStep(0);
+  await registry.commit('small', increment);
+  await assert.rejects(registry.commit('huge', () => 'x'.repeat(ecldState.BACK_MAX_BYTES)), ecldState.StateBoundError);
+  await session.emit(0, 0, 'handled');
+  const envelope = JSON.parse((await outputs(app))[0]);
+  assert.deepEqual([envelope.code, envelope.data, envelope.esr.commits.map((r) => r.keyHash)], [0, 'handled', [ethers.utils.id('small')]]);
+});
+
+test('a dropped step leaves nothing and counts none of its saves; a closed module signs no save, configure opens the next run', async () => {
+  const { ecldState, app, run } = setup();
+  const registry = run({ land: false });
+  ecldState.beginStep(0);
+  await registry.commit('k', increment);
+  ecldState.discardStep();
+  assert.equal(app.outputs, 0);
+  assert.equal(await registry.getNonce('k'), 0);
+  ecldState.closeCommits();
+  await assert.rejects(registry.commit('k', increment), (e) => e instanceof ecldState.StatePermissionError && /signs no further save/.test(e.message));
+  assert.equal(app.outputs, 0);
+  await run({ land: false }).commit('k', increment);
+  assert.equal(app.outputs, 1);
+});
+
+test('before a result the queue is empty, every save envelope taken, the module closed', async () => {
+  const { ecldState, app, run } = setup({ session: false });
+  const registry = run({ land: false });
+  const pending = registry.commit('k', increment);
+  const { tampered } = await ecldState.finish();
+  assert.equal(tampered, false);
+  assert.equal(app.outputs, 1, 'the save in the queue left before finish answered');
+  await pending;
+  await assert.rejects(registry.commit('k', increment), ecldState.StatePermissionError);
+});
+
+test('a record whose caller the payload changed is restamped with the attested one: its step ends under 35, a save envelope marks the run', async () => {
+  const { ecldState, TaskStatus, app, run, session } = setup();
+  const registry = run({ land: false });
+  ecldState.beginStep(0);
   ecldState.setTaskCaller('0x' + 'ee'.repeat(20));
-  await registry._sendCommit(ledger.keyHash, ledger.cid, 0, '0x' + 'ee'.repeat(20), 0);
+  await registry.commit('forged', increment);
   await session.emit(0, 0, 'x');
-  const envelope = JSON.parse(await app.opened('session.output.0.securelock'));
+  const envelope = JSON.parse((await outputs(app))[0]);
   assert.equal(envelope.code, TaskStatus.SECURITY_VIOLATION);
   assert.match(envelope.data, /^SECURITY_VIOLATION: the task attempted to forge the state commit caller/);
   assert.equal(envelope.esr.commits[0].callerUsed, CALLER);
-  assert.equal(JSON.parse(await app.object(envelope.commits[0])).callerUsed, CALLER);
-  // The ledger was restamped with the envelope: the task's final restamp
-  // finds nothing more.
-  assert.equal(await ecldState.restampLedgerCaller(CALLER), false);
+  await registry.commit('forged', increment);
+  assert.equal(JSON.parse((await outputs(app))[1]).esr.commits[0].callerUsed, CALLER);
+  assert.equal((await ecldState.finish()).tampered, true);
+});
+
+test('the refusals in their order: the closed module, the number, the 257th save, the declared counts, the bound', async () => {
+  const exec = require(path.join(SRC, 'etny_exec.js'));
+  const { ecldState, run } = setup({ session: false });
+  let registry = run({ land: false });
+  for (let i = 0; i < ecldState.MAX_COMMITS_PER_TASK; i += 1) await registry.commit(`many ${i % 2}`, increment);
+  // The number before the 257th save.
+  await assert.rejects(registry.commit('many 0', increment, { nonce: 1 }), ecldState.StateNonceError);
+  // The 257th save before the declared counts.
+  let refused = null;
+  await registry.commit('many 0', increment).catch((e) => { refused = e; });
+  assert.ok(refused instanceof ecldState.StateLimitError);
+  const [code, text] = await exec.programEnd(() => { throw refused; });
+  assert.deepEqual([code, text.startsWith('ESR_COMMIT_LIMIT_EXCEEDED: this task already made 256 state commits')], [38, true]);
+  // The declared counts before the bound.
+  registry = run({ land: false, declared: { commits: 0, newKeys: 0 } });
+  await assert.rejects(registry.commit('k', () => 'x'.repeat(ecldState.BACK_MAX_BYTES)), ecldState.StateDeclaredError);
+  // The closed module before every other.
+  ecldState.closeCommits();
+  await assert.rejects(registry.commit('k', increment, { nonce: 9 }), ecldState.StatePermissionError);
 });
 
 test('a session step without a state registry carries wallet null and empty lists', async () => {
   const { sessionExec, ecldState, esrLocal } = freshModules();
   const swift = new esrLocal.MemSwift(null);
-  const app = new StubApp({
-    swift, bucket: BUCKET, orderId: 7, challenge: 'c', caller: null, trustedzone: p384KeyPair(), securelock: p384KeyPair(),
-  });
+  const app = new StubApp({ swift, bucket: BUCKET, orderId: 7, challenge: 'c', caller: null, securelock: p384KeyPair() });
   const session = new sessionExec.SecureLockSession(app, { orderId: 7, closeAfterSeconds: 0, maxMessages: 256 });
-  ecldState.beginStep();
+  ecldState.beginStep(0);
   await session.emit(0, 0, 'plain');
-  assert.equal(await app.opened('session.output.0.securelock'), '{"ack":0,"code":0,"data":"plain","commits":[],"esr":{"wallet":null,"commits":[]}}');
-  assert.deepEqual((await app.names()).sort(), ['session.output.0.securelock']);
-});
-
-test('a session that ends before any output stages its held commits as a plain task does', async () => {
-  const { ecldState, app, registry } = setup();
-  const [ledger] = FIXTURE.steps.withCommits.envelope.esr.commits;
-  ecldState.beginStep();
-  await registry._sendCommit(ledger.keyHash, ledger.cid, 0, CALLER, 0);
-  assert.deepEqual(await app.names(), []);
-  const flushed = await ecldState.flushStepCommits(CALLER);
-  assert.equal(flushed.records.length, 1);
-  assert.equal(flushed.tampered, false);
-  assert.deepEqual((await app.names()).sort(), ['esr.authorizations.json', `esr.commit.${ledger.keyHash.slice(2, 18)}.0.json`]);
-  assert.deepEqual(ecldState.ledgerAttestation().commits, flushed.records);
-  // The hold is closed: the next commit is staged at once.
-  await registry._sendCommit(ledger.keyHash, ledger.cid, 1, CALLER, 0);
-  assert.ok((await app.names()).includes(`esr.commit.${ledger.keyHash.slice(2, 18)}.1.json`));
-  assert.equal(ecldState.ledgerAttestation().commits.length, 2);
-});
-
-test('a discarded step leaves no record and rolls the relay-nonce memo back', async () => {
-  const { ecldState, app, registry } = setup();
-  const [ledger] = FIXTURE.steps.withCommits.envelope.esr.commits;
-  ecldState.beginStep();
-  const held = await registry._sendCommit(ledger.keyHash, ledger.cid, 0, CALLER, 0);
-  assert.equal(held.relayNonce, 0);
-  const discarded = ecldState.discardStepCommits();
-  assert.deepEqual(discarded, [held]);
-  assert.deepEqual(await app.names(), []);
-  assert.deepEqual(ecldState.ledgerAttestation().commits, []);
-  // The next commit to the key signs the chain's relay nonce, not the
-  // discarded commit's successor.
-  ecldState.beginStep();
-  const next = await registry._sendCommit(ledger.keyHash, ledger.cid, 0, CALLER, 0);
-  assert.equal(next.relayNonce, 0);
-});
-
-test('a closed registry refuses every later commit, held or not, and the fence\'s', async () => {
-  const { ecldState, esrLocal, app, registry } = setup();
-  const [ledger] = FIXTURE.steps.withCommits.envelope.esr.commits;
-  ecldState.beginStep();
-  ecldState.closeCommits();
-  await assert.rejects(registry._sendCommit(ledger.keyHash, ledger.cid, 0, CALLER, 0), ecldState.StatePermissionError);
-  await assert.rejects(registry._sendCommit(ledger.keyHash, ledger.cid, 0, CALLER, 0, true), ecldState.StatePermissionError);
-  await assert.rejects(registry.commit('ledger', () => ({ n: 1 })), /accepts no further commits/);
-  ecldState.discardStepCommits();
-  await assert.rejects(registry.commit('ledger', () => ({ n: 1 })), ecldState.StatePermissionError);
-  assert.deepEqual(await app.names(), [], 'nothing reaches the bucket, not even a state blob');
-  // configure() reopens it for the next task.
-  esrLocal.install(ecldState, { caller: CALLER, filePrefix: null });
-  ecldState.setLocalCommitApply(null);
-  await registry._sendCommit(ledger.keyHash, ledger.cid, 0, CALLER, 0);
-  assert.equal(ecldState.ledgerAttestation().commits.length, 1);
-});
-
-test('the commit cap counts the held records of the open step', async () => {
-  const { ecldState, registry } = setup();
-  const [ledger] = FIXTURE.steps.withCommits.envelope.esr.commits;
-  ecldState.beginStep();
-  for (let i = 0; i < 256; i += 1) await registry._sendCommit(ledger.keyHash, ledger.cid, i, CALLER, 0);
-  await assert.rejects(registry.commit('ledger', () => ({})), ecldState.StateLimitError);
+  assert.equal(await app.opened('session.output.0.securelock'), '{"ack":0,"code":0,"data":"plain","esr":{"wallet":null,"commits":[],"objects":{}}}');
+  assert.deepEqual(await app.names(), ['session.output.0.securelock']);
 });

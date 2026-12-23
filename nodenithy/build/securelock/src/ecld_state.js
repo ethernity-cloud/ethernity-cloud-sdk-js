@@ -6,41 +6,63 @@
 //     const state = new StateRegistry();
 //     await state.commit('my-key', (s) => ({ ...s, n: (s.n || 0) + 1 }));
 //
-// State is encrypted inside the enclave, stored as an IPFS object, and only a
-// POINTER (the CID) plus a version goes on-chain. The registry keeps one entry
-// per (enclave, key) with monotonic versions and optimistic concurrency.
+// State is encrypted inside the enclave and stored as an IPFS object; only a
+// POINTER (the CID) and a version go on-chain, through the
+// EnclaveStateRegistry of pox-smart-contract-litvm (abi/EnclaveStateRegistry.json,
+// esr_abi.json; spec/session-commits.json). The registry keeps one entry per
+// (enclave, key) with monotonic versions.
 //
-// ## Why the enclave computes the CID itself
+// ## A save
 //
-// The node is untrusted. If it told the enclave which CID to commit, a
-// malicious operator could pin the enclave's blob but return the CID of
-// DIFFERENT content; the enclave would sign that onto the chain, and clients
-// would fetch attacker-chosen state believing the enclave authored it.
+// A save is a record the enclave signs: the eight members of
+// session-commits.json record.fields, its digest computed in the enclave
+// (esr_digest.js, record.digestRule) over the baked chain id, the registry,
+// the order, the key, the pointer of the state object's CID, the version the
+// save is made on and the pointer it is made on (record.previousRule), signed
+// as a personal message by the ESR wallet. The CID is the pointer the
+// enclave computes from the bytes it encrypted (unixfsCid), so the node pins
+// and verifies but never chooses. A record and its state object leave the
+// securelock in the sealed envelope of an output alone, `{ack, code, data,
+// esr: {wallet, commits, objects}}` (envelope.layout): a save made while a
+// session step is in hand is that step's and leaves in its envelope; a save
+// made while no step is in hand leaves at once in a save envelope of its own
+// (ack 0 on a plain task, -1 on a session, code 0, data empty). The
+// trustedzone puts each state object as state.<cid>.enc and the PoX lands
+// each record with the row that carries it. The saves of a run are made one
+// after the other, in a queue: each is signed over the version and the
+// pointer the one before it gave the key.
 //
-// A CID is a hash of the content, so the enclave derives it from the bytes it
-// just encrypted (CIDv1/raw = base32(0x01 0x55 0x12 0x20 || sha256(content)))
-// and commits that. The node pins and verifies but never chooses. It also means
-// the enclave never waits on the node: it writes the blob, writes the CID,
-// commits, and moves on.
+// ## A read
+//
+// getState(enclave, key) is the one read of a state, made at a block not
+// below the newest clock's and not below the newest block this run has read;
+// an answer of a key below the newest answer of the registry this run has
+// seen is a replica behind and is asked again (session-commits.json reads).
+// The pointer tells another order's save: where the registry answers a
+// version at which this run holds the answered pointer, the program gets the
+// run's own newest state of the key; else the registry's. The object of a
+// state is asked for by state.want.<cid> and taken from state.<cid>.enc,
+// whose bytes have to give the CID (agent-objects.json states).
 //
 // ## Encryption
 //
 // State is encrypted with a key derived from the enclave identity under a
 // SECOND domain separator (distinct from the ESR wallet's), so the state key
 // cannot collide with the wallet key. State therefore inherits exactly the
-// identity's security: enclave-only on mainnet, reproducible on testnet — which
-// is the accepted testnet posture (functional testing, not secrecy).
+// identity's security: enclave-only on mainnet, reproducible on testnet.
 //
 // SECURITY: the state key and the wallet key never leave this module. Only the
 // address and the CID are ever emitted.
 const crypto = require('crypto');
 const { ethers } = require('ethers');
 const esr_wallet = require('./esr_wallet');
-// EnclaveStateRegistry's ABI: pox-smart-contract-litvm abi/EnclaveStateRegistry.json
-// at c7e8f4a9, byte for byte. The registry holds a CID as its pointer
-// (kind, digest), which esr_pointer turns into the CID's text and back.
+const answered = require('./answered');
+// EnclaveStateRegistry's ABI: pox-smart-contract-litvm abi/EnclaveStateRegistry.json,
+// byte for byte. The registry holds a CID as its pointer (kind, digest),
+// which esr_pointer turns into the CID's text and back.
 const ESR_ABI = require('./esr_abi.json');
-const { cidPointer, cidOfPointer } = require('./esr_pointer');
+const { cidOfPointer } = require('./esr_pointer');
+const { commitDigest } = require('./esr_digest');
 
 const DOMAIN_SEP_STATE = 'ethernity-cloud/esr-encryption/v1';
 
@@ -49,16 +71,59 @@ const DOMAIN_SEP_STATE = 'ethernity-cloud/esr-encryption/v1';
 const NONCE_LEN = 12;
 const TAG_LEN = 16;
 
+// Per-run cap on saves (session-commits.json faults.declared: the 257th save
+// of a run is the securelock's 38). The over-limit save is NOT signed;
+// earlier saves stand.
+const MAX_COMMITS_PER_TASK = 256;
+// The most bytes of an envelope's plaintext the trustedzone takes in
+// (handover.json objects.backMaxBytes).
+const BACK_MAX_BYTES = 8388608;
+// A read of a state's object looks for state.<cid>.enc once a second and
+// throws at the first look answered absent this long after its want was
+// taken.
+const STATE_WANT_SECONDS = 120;
+const LOOK_SECONDS = 1;
+// The texts of the refusals of a save (session-commits.json idempotency.text,
+// gas-table.json declared.text, handover.json texts.tooLarge).
+const IDEMPOTENCY_TEXT = (n, next) => `ESR_IDEMPOTENCY: number ${n} is not the next one; the next is ${next}.`;
+const DECLARED_TEXT = (n, m, c, k) => `ESR_GAS_LIMIT_EXCEEDED: the task authorized ${n} state commits, ${m} of them a state key's first; its request declared ${c} commits and ${k} new state keys.`;
+const TOO_LARGE_TEXT = 'CONTENT_TOO_LARGE: the program handed back more than the enclave takes in.';
+// The answers of a save envelope (session-commits.json envelope.rules[0]):
+// a plain task has no input object, a session's -1 names none.
+const PLAIN_SAVE_ACK = 0;
+const SESSION_SAVE_ACK = -1;
+// The length of a record's signature: 0x and 130 hex digits.
+const SIGNATURE_CHARS = 132;
+
 let _identityPriv = null;
 let _swift = null;
 let _bucket = null;
 let _contractAddress = null;
 let _provider = null;
+let _chainId = null;
+let _orderId = null;
+let _declared = null;
+let _session = false;
+// The securelock's own calls: `answer(call, what)` makes a call of the store
+// or of the chain again until it answers (answered.js), `wait(ms)` is its
+// pause, `floor()` the block of the newest clock the run took, `putOutput`
+// seals and puts an envelope as the run's next session.output.<n>, and
+// `attested()` the task caller the securelock attested, the caller
+// configure was given where none is given.
+const ANSWER = (call, what) => answered.untilAnswered(call, what);
+const WAIT = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+const NO_FLOOR = () => 0;
+let _answer = ANSWER;
+let _wait = WAIT;
+let _floor = NO_FLOOR;
+let _putOutput = null;
+let _attested = () => null;
 
-// LOCAL TESTING ONLY (esr_local). In the real enclave these stay null: the node
-// applies commitFor on-chain and _contract() builds a real ethers.Contract. The
-// local ESR emulator overrides the "contract" with an in-memory object and
-// applies commits itself, so ecld-test runs state-using backends with no chain.
+// LOCAL TESTING ONLY (esr_local). In the real enclave these stay null: the
+// trustedzone hands each record to the PoX and _contract() builds a real
+// ethers.Contract. The local ESR emulator overrides the "contract" with an
+// in-memory object and applies the records of each envelope itself, so
+// ecld-test runs state-using backends with no chain.
 let _contractOverride = null;
 let _localCommitApply = null;
 
@@ -68,29 +133,52 @@ function setLocalCommitApply(fn) { _localCommitApply = fn; }
 /**
  * Wire the registry to the enclave's identity, storage and chain access.
  * Called by securelock at task start; payload code never calls this.
+ * `contractAddress` is the registry's address, 0x and 40 hex digits, held
+ * lower-cased; `chainId`, `orderId` and `declared` ({ commits, newKeys })
+ * are those of the order's task.securelock; `session` whether the order is a
+ * session.
  */
-function configure({ identityPriv, swiftStreamService, bucket, contractAddress, provider, caller = null }) {
+function configure({
+  identityPriv, swiftStreamService, bucket, contractAddress, provider, caller = null,
+  chainId = null, orderId = null, declared = { commits: MAX_COMMITS_PER_TASK, newKeys: MAX_COMMITS_PER_TASK },
+  session = false, answer = null, wait = null, floor = null, putOutput = null, attested = null,
+}) {
+  if (!/^0x[0-9a-fA-F]{40}$/.test(String(contractAddress))) {
+    throw new Error('the state registry\'s address is not 0x and 40 hex digits');
+  }
   _identityPriv = identityPriv;
   _swift = swiftStreamService;
   _bucket = bucket;
-  _contractAddress = contractAddress;
+  _contractAddress = String(contractAddress).toLowerCase();
   _provider = provider;
-  _esrLedger = [];
-  _taskNonces = {};
-  _taskWrites = {};
-  _taskRelayNonces = {};
-  _taskLedger = {};
-  _stepHeld = null;
-  _stepSnapshot = null;
-  _commitsClosed = false;
+  _chainId = chainId;
+  _orderId = orderId;
+  _declared = declared;
+  _session = Boolean(session);
+  _answer = answer || ANSWER;
+  _wait = wait || WAIT;
+  _floor = floor || NO_FLOOR;
+  _putOutput = putOutput;
   _taskCaller = normAddr(caller);
+  const configured = _taskCaller;
+  _attested = attested || (() => configured);
+  _keys = new Map();
+  _objects = new Map();
+  _readFloor = 0;
+  _made = 0;
+  _newKeys = 0;
+  _queue = Promise.resolve();
+  _step = null;
+  _closed = false;
+  _tampered = false;
+  _blobs = new Map();
+  _taskLedger = {};
 }
 
 // The authenticated task caller: the wallet that placed the DO request, read
-// from the PoX contract by the TRUSTEDZONE and forwarded over its signed
-// handoff (caller.securelock + .sig, verified by securelock before configure).
-// null when the trustedzone did not supply one -- anonymity is never a
-// privilege: null cannot claim ownership or touch owned state.
+// from task.securelock by the securelock before configure. null when none
+// was supplied -- anonymity is never a privilege: null cannot claim
+// ownership or touch owned state.
 let _taskCaller = null;
 
 function taskCaller() {
@@ -102,37 +190,37 @@ function normAddr(addr) {
 }
 
 /**
- * State container + ACL. Stored blobs are either legacy (raw state --
- * "unowned") or an owned container:
- *   { _ecld_state: 1, acl: {...}, data: <state> }
+ * State container + ACL. Stored blobs are either raw state ("unowned") or an
+ * owned container:
+ *   { _ecld_state: 1, acl: {...}, data: <state>, committedBy }
  * acl = { owner, read: [], write: [], public_read: false }. Enforcement
  * happens HERE, inside the enclave, against the trustedzone-attested caller.
+ * A state object holds no copy of a number.
  */
 const CONTAINER_MARK = '_ecld_state';
 
 class StatePermissionError extends Error {}
 
-// A commit's idempotency nonce was already used: the dApp supplied `nonce` on
-// commit() and it is not greater than the last accepted nonce for the key --
-// a duplicate (or out-of-order) submission. The state was NOT changed.
+// A save under an idempotency number that is not the next one
+// (session-commits.json idempotency): its message is IDEMPOTENCY_TEXT.
 class StateNonceError extends Error {}
 
-// Per-run cap on state commits: bounds the number of relayed transactions the
-// node must track/pay and the size of the adjudicated ledger bound into the
-// result transaction. 256 so the on-chain count fits ONE BYTE (bias-1:
-// 0x00 = 1 commit ... 0xFF = 256; an all-zero root means no commits at all).
-// The over-limit commit is NOT applied; earlier commits stand. Surfaces as
-// task code 38 (ESR_COMMIT_LIMIT_EXCEEDED).
-const MAX_COMMITS_PER_TASK = 256;
-
-// How long a read waits for the node to stage a state object the chain names
-// before the task fails, and how often it looks for it: the node writes the
-// objects pinned on it within seconds of the order's start and the ones it has
-// to fetch from the network as they arrive.
-const STATE_STAGE_WAIT_MS = 120000;
-const STATE_STAGE_POLL_MS = 2000;
-
+// The 257th save of a run (MAX_COMMITS_PER_TASK).
 class StateLimitError extends Error {}
+
+// A save past the commits or the new keys task.securelock declares: its
+// message is DECLARED_TEXT.
+class StateDeclaredError extends Error {}
+
+// A save that would bring its envelope past BACK_MAX_BYTES: its message is
+// TOO_LARGE_TEXT.
+class StateBoundError extends Error {}
+
+// A copy of a state's data, as its object stores it: what the program reads
+// or changes is never the run's own copy.
+function copied(data) {
+  return data === undefined ? undefined : JSON.parse(JSON.stringify(data));
+}
 
 function unwrapStored(stored) {
   if (stored && typeof stored === 'object' && stored[CONTAINER_MARK] === 1) {
@@ -141,155 +229,14 @@ function unwrapStored(stored) {
   return [null, stored];
 }
 
-function wrapStored(acl, data, committedBy = null, nonce = null) {
+function wrapStored(acl, data, committedBy = null) {
   // For owned state, bind the authoring caller (committedBy) INTO the blob, so
-  // it lands in the CID -- the field the securelock signs -- making the caller
-  // cryptographically bound to the commit, not merely a re-stampable sidecar.
-  // Unowned state keeps the bare shape (no ACL, no binding) -- unless a nonce
-  // must be carried, which forces the container shape.
-  //
-  // `nonce` is a REPORTING COPY of the registry's stored idempotency nonce as
-  // of this commit. The on-chain value (getNonce) is always the primary; the
-  // blob copy exists so the signed CID cryptographically commits to the nonce
-  // the enclave intended, and reads verify the two match (_readContainer).
-  if (!acl && nonce == null) return data;
-  const container = { [CONTAINER_MARK]: 1, acl: acl || null, data };
+  // it lands in the CID -- the field the securelock signs. Unowned state keeps
+  // the bare shape (no ACL, no binding).
+  if (!acl) return data;
+  const container = { [CONTAINER_MARK]: 1, acl, data };
   if (committedBy) container.committedBy = committedBy;
-  if (nonce != null) container.nonce = Math.trunc(nonce);
   return container;
-}
-
-/**
- * Post-payload: re-assert the trusted caller across the ESR ledger. Called by
- * the securelock after the payload returns, with the attested caller captured
- * before execution (outside the payload's reach). Overwrites callerUsed (and
- * re-fixes enclave to the real signer) in every owned entry and RE-STAGES the
- * ledger, so a forged callerUsed cannot reach the trustedzone. Returns true if
- * any entry's callerUsed differed from the trusted value (tamper detected).
- * Defence in depth -- the trustedzone and the CID-bound caller are the sound
- * layers; this runs in the same process the payload subverted.
- */
-async function restampLedgerCaller(trustedCaller) {
-  if (!_esrLedger.length) return false;
-  const tampered = await restampRecords(_esrLedger, trustedCaller);
-  try {
-    await writeAuthorizations();
-  } catch (e) { /* best-effort restage; trustedzone still adjudicates */ }
-  return tampered;
-}
-
-// Overwrites callerUsed with the trusted caller (and enclave with the real
-// signer) in every owned record of `records`; returns whether any differed.
-async function restampRecords(records, trustedCaller) {
-  const trusted = normAddr(trustedCaller);
-  let tampered = false;
-  let signerAddr = null;
-  try {
-    signerAddr = (await new StateRegistry()._signer().getAddress()).toLowerCase();
-  } catch (e) { signerAddr = null; }
-  for (const entry of records) {
-    if (!entry.owned) continue;
-    if (normAddr(entry.callerUsed) !== trusted) tampered = true;
-    entry.callerUsed = trusted || '';
-    if (signerAddr) entry.enclave = signerAddr;
-  }
-  return tampered;
-}
-
-// esr.authorizations.json: the compact JSON array of every staged record in
-// staging order, the bytes the agent pins as the attested ledger.
-async function writeAuthorizations() {
-  await _swift.putFileContent(
-    _bucket, 'esr.authorizations.json', '',
-    Buffer.from(JSON.stringify(_esrLedger), 'utf8'));
-}
-
-// A session step's commit hold (RESERVATION-DESIGN.md section 2). While a
-// step is open, _sendCommit signs each commit and appends the record to
-// _stepHeld instead of staging it; the session executor takes the held
-// records with the step's output and stages them as
-// session.commit.<n>.<key16>.<relayNonce>.json, or discards them when the
-// step is cut by the transfer control. The memos of nonces, writes and relay
-// nonces are snapshotted at the step's start so a discard rolls them back.
-let _stepHeld = null;
-let _stepSnapshot = null;
-// Set by closeCommits once the session ended: a commit a handler issues
-// after its step was cut, or after the session closed, is refused.
-let _commitsClosed = false;
-
-function beginStep() {
-  if (_stepHeld !== null) return;
-  _stepHeld = [];
-  _stepSnapshot = {
-    nonces: { ..._taskNonces },
-    writes: { ..._taskWrites },
-    relayNonces: { ..._taskRelayNonces },
-  };
-}
-
-// Closes the registry to commits for the rest of the process: the session
-// executor calls it when the transfer control cut a step and when the
-// session ended, so a handler still running writes nothing more.
-function closeCommits() {
-  _commitsClosed = true;
-}
-
-function assertCommitsOpen() {
-  if (_commitsClosed) {
-    throw new StatePermissionError(
-      'the session ended; the state registry accepts no further commits'
-    );
-  }
-}
-
-// Closes the step: its records, restamped with the trusted caller, join the
-// staged ledger in commit order and are returned for the step's envelope,
-// with whether any record carried another caller. The next step opens with
-// beginStep.
-async function takeStepCommits(trustedCaller) {
-  if (_stepHeld === null) return { records: [], tampered: false };
-  const records = _stepHeld;
-  _stepHeld = null;
-  _stepSnapshot = null;
-  const tampered = await restampRecords(records, trustedCaller);
-  _esrLedger.push(...records);
-  return { records, tampered };
-}
-
-// Drops the step's records and restores the memos the step advanced, so a
-// later commit to a discarded key signs the relay nonce the chain expects.
-function discardStepCommits() {
-  if (_stepHeld === null) return [];
-  const records = _stepHeld;
-  _stepHeld = null;
-  _taskNonces = _stepSnapshot.nonces;
-  _taskWrites = _stepSnapshot.writes;
-  _taskRelayNonces = _stepSnapshot.relayNonces;
-  _stepSnapshot = null;
-  return records;
-}
-
-// A session that ends before any output stages its held records as a plain
-// task stages its commits: esr.commit.<key16>.<relayNonce>.json each, the
-// ledger and esr.authorizations.json rewritten. Returns what takeStepCommits
-// returns.
-async function flushStepCommits(trustedCaller) {
-  const taken = await takeStepCommits(trustedCaller);
-  for (const auth of taken.records) {
-    // eslint-disable-next-line no-await-in-loop
-    await _swift.putFileContent(
-      _bucket, commitFileName('esr.commit', auth), '',
-      Buffer.from(JSON.stringify(auth), 'utf8'));
-  }
-  if (taken.records.length) await writeAuthorizations();
-  return taken;
-}
-
-// <prefix>.<key16>.<relayNonce>.json: the key prefix keeps commits to
-// different keys apart, and the per-key relay order is explicit.
-function commitFileName(prefix, auth) {
-  const kh16 = String(auth.keyHash).toLowerCase().replace(/^0x/, '').slice(0, 16);
-  return `${prefix}.${kh16}.${Number(auth.relayNonce)}.json`;
 }
 
 function aclMembers(acl, field) {
@@ -345,19 +292,6 @@ function ledgerSnapshot(includeState = true, keys = null) {
   return { wallet: reg.walletAddress, entries };
 }
 
-/**
- * The ledger this securelock staged, for the securelock to attest inside the
- * signed result envelope AFTER restampLedgerCaller: the enclave's ESR wallet
- * plus the signed authorization records (the same objects written to
- * esr.authorizations.json). The trustedzone adjudicates from this copy, which
- * the node's storage cannot delete, truncate or edit. Never called from
- * payload code. wallet is null when the registry was never configured.
- */
-function ledgerAttestation() {
-  const wallet = _identityPriv ? esr_wallet.deriveWalletAddress(_identityPriv) : null;
-  return { wallet, commits: _esrLedger.map((e) => ({ ...e })) };
-}
-
 function keccak256(buf) {
   return Buffer.from(ethers.utils.keccak256(buf).slice(2), 'hex');
 }
@@ -380,10 +314,10 @@ function stateKey() {
 // A state object is stored as the node's Kubo stores it with `add
 // --cid-version=1 --raw-leaves` and its default chunker: in raw sha256 blocks
 // of BLOCK_SIZE bytes (the last one shorter), a single block as it is, several
-// under a balanced UnixFS tree of at most LINKS_PER_NODE blocks per node.
-// unixfsCid() computes the resulting CID from the bytes, so the enclave
-// commits a CID it derived itself rather than one a node handed it, and the
-// node stores the object under that CID (mvp-pox-node utils.py unixfs_cid).
+// under a balanced UnixFS tree of at most LINKS_PER_NODE blocks per node
+// (session-commits.json objects.cid, output-seal.json pointer). unixfsCid()
+// computes the resulting CID from the bytes, so the enclave signs a CID it
+// derived itself rather than one a node handed it.
 const BLOCK_SIZE = 262144;
 const LINKS_PER_NODE = 174;
 
@@ -505,37 +439,196 @@ function keyHash(key) {
   return ethers.utils.id(key);
 }
 
-/** The CID's text of the registry's pointer (`kind`, `digest`) of `key`. */
-function pointerCid(kind, digest, key) {
-  try {
-    return cidOfPointer(kind, ethers.utils.arrayify(digest));
-  } catch (e) {
-    throw new Error(`ESR entry for '${key}' holds a pointer of no CID kind (kind ${kind}): ${e.message}`);
+// ---- the run's view of its keys ----
+
+// By key hash: seen, the newest answer of the registry ({ version, cid }); the
+// pointers the run holds by version, the registry's answers and the run's own
+// saves; own, the run's own newest state of the key { version, cid, acl,
+// data } while the registry has shown no other order's save of it.
+let _keys = new Map();
+// The [acl, data] of each state object the run read or wrote, by CID.
+let _objects = new Map();
+// The newest block this run read the registry at.
+let _readFloor = 0;
+// The saves the run made, and the first saves of a key among them.
+let _made = 0;
+let _newKeys = 0;
+// The queue of saves: each runs once the one before it ended.
+let _queue = Promise.resolve();
+// The step in hand: its records and its objects (CID -> base64) in the
+// order made, and the run's counts and keys as they stood when it began.
+let _step = null;
+// Set by closeCommits: no save is signed after it.
+let _closed = false;
+// Set where a record's callerUsed was not the attested caller as its
+// envelope was made.
+let _tampered = false;
+// The blobs of the run's saves by CID, until their envelope leaves.
+let _blobs = new Map();
+
+function keyOf(kh) {
+  if (!_keys.has(kh)) _keys.set(kh, { seen: null, pointers: new Map(), own: null });
+  return _keys.get(kh);
+}
+
+// A copy of the run's keys and counts, which a step that ends under 61 or is
+// dropped restores.
+function snapshot() {
+  const keys = new Map();
+  for (const [kh, k] of _keys) keys.set(kh, { seen: k.seen, pointers: new Map(k.pointers), own: k.own });
+  return { keys, made: _made, newKeys: _newKeys };
+}
+
+function restore(s) {
+  _keys = s.keys;
+  _made = s.made;
+  _newKeys = s.newKeys;
+}
+
+// An answer of the registry below the newest answer of the key the run has
+// seen: a replica behind, asked again.
+class ReplicaBehind extends Error {}
+
+/**
+ * The registry's answer for the key hash `kh`, { version, cid }: getState
+ * read at a block not below the newest clock's (floor()) and not below the
+ * newest block this run has read, the newest block the RPC numbers where that
+ * is higher; made again until answered, an answer below the key's newest
+ * answer seen made again as no answer. The run's own saves set no floor. A
+ * pointer of no CID kind throws.
+ */
+async function registryAnswer(kh) {
+  const contract = new StateRegistry()._contract();
+  const enclave = new StateRegistry().walletAddress;
+  const k = keyOf(kh);
+  const raw = await _answer(async () => {
+    const newest = Number(await contract.provider.getBlockNumber());
+    const blockTag = Math.max(newest, _floor(), _readFloor);
+    const state = await contract.getState(enclave, kh, { blockTag });
+    const version = Number(state.version);
+    if (k.seen !== null && version < k.seen.version) throw new ReplicaBehind(`the registry answered version ${version} of ${kh} below ${k.seen.version}`);
+    _readFloor = Math.max(_readFloor, blockTag);
+    return { version, kind: state.kind, digest: state.digest };
+  }, `the state of ${kh}`);
+  let cid = '';
+  if (raw.version > 0) {
+    try {
+      cid = cidOfPointer(raw.kind, ethers.utils.arrayify(raw.digest));
+    } catch (e) {
+      throw new Error(`ESR entry ${kh} holds a pointer of no CID kind (kind ${raw.kind}): ${e.message}`);
+    }
+  }
+  return { version: raw.version, cid };
+}
+
+/**
+ * The state of the key hash `kh` a read and a save of this run take, {
+ * version, cid, acl, data } (session-commits.json reads): the registry's
+ * answer; where the run holds the answered pointer at the answered version,
+ * the run's own newest state of the key, its saves on their way or landed;
+ * else the registry's state, another order having saved it, the run's own
+ * state of the key given up. The object is read where `object` (objectOf);
+ * `fallback` is the data of a key at version 0.
+ */
+async function stateOf(kh, { fallback = {}, object = true } = {}) {
+  const answer = await registryAnswer(kh);
+  const k = keyOf(kh);
+  const held = k.pointers.get(answer.version);
+  k.seen = answer;
+  if (held !== undefined && held === answer.cid) {
+    if (k.own !== null) return k.own;
+  } else {
+    k.own = null;
+    k.pointers = new Map([[answer.version, answer.cid]]);
+  }
+  if (answer.version === 0) return { version: 0, cid: '', acl: null, data: fallback };
+  if (!object) return { version: answer.version, cid: answer.cid, acl: null, data: undefined };
+  const [acl, data] = await objectOf(answer.cid);
+  return { version: answer.version, cid: answer.cid, acl, data };
+}
+
+/**
+ * [acl, data] of the state object `cid`: the run's own where it wrote or read
+ * it; else asked for by state.want.<cid> (its body the CID) and taken from
+ * state.<cid>.enc, looked for once a second, whose bytes have to give the CID
+ * by the pointer rule (unixfsCid). Each put and each look is made again until
+ * the store answers. A look answered absent STATE_WANT_SECONDS or more after
+ * the want was taken throws; bytes that do not give the CID are not taken
+ * and the look goes on.
+ */
+async function objectOf(cid) {
+  if (_objects.has(cid)) return _objects.get(cid);
+  const want = `state.want.${cid}`;
+  await _answer(() => answered.taken(_swift, _bucket, want, Buffer.from(cid, 'utf8')), `the put of ${want}`);
+  const since = Date.now();
+  const name = `state.${cid}.enc`;
+  for (;;) {
+    // eslint-disable-next-line no-await-in-loop
+    const bytes = await _answer(() => answered.stored(_swift, _bucket, name), `the read of ${name}`);
+    if (bytes !== null && unixfsCid(bytes) === cid) {
+      const value = unwrapStored(JSON.parse(decrypt(bytes).toString('utf8')));
+      _objects.set(cid, value);
+      return value;
+    }
+    if (bytes === null && Date.now() - since >= STATE_WANT_SECONDS * 1000) {
+      throw new Error(`the state object ${cid} did not come within ${STATE_WANT_SECONDS} s of its want`);
+    }
+    // eslint-disable-next-line no-await-in-loop
+    await _wait(LOOK_SECONDS * 1000);
   }
 }
 
-// Order-wide ledger of signed authorizations. ESR commits do NOT pay their own
-// gas (see contracts/esr/RELAY-DESIGN.md): the enclave only SIGNS each commit
-// (commitFor); the NODE relays it and pays, and does all gas accounting. The
-// securelock does no gas math -- nothing it could claim about cost is trusted.
-let _esrLedger = [];
+/**
+ * The bytes of the envelope `{ack, code, data, esr: {wallet, commits,
+ * objects}}` of `records` and `objects` (CID -> base64), as envelopeText
+ * writes it, counted without writing the objects' text: each member of
+ * esr.objects is its CID and its base64 quoted, a colon between them, a
+ * comma between two members.
+ */
+function envelopeBytes(ack, code, data, records, objects) {
+  let bytes = Buffer.byteLength(envelopeText(ack, code, data, records, new Map()));
+  let members = 0;
+  for (const [cid, b64] of objects) {
+    bytes += cid.length + b64.length + 5;
+    members += 1;
+  }
+  return bytes + Math.max(0, members - 1);
+}
 
-// Per-task memo, by key hash, of the last idempotency nonce ACCEPTED per key,
-// so a getNonce() right after a commit in the SAME task returns the fresh
-// value even before the node's relay lands on-chain.
-let _taskNonces = {};
+/**
+ * The text of the envelope of an output (session-commits.json
+ * envelope.layout): its members ack, code, data and esr in this order with no
+ * white space, esr.wallet the ESR wallet's address lower-cased (null where no
+ * registry is configured), esr.commits the records, esr.objects each state
+ * object's base64 under its CID.
+ */
+function envelopeText(ack, code, data, records, objects) {
+  const wallet = _identityPriv ? esr_wallet.deriveWalletAddress(_identityPriv).toLowerCase() : null;
+  return JSON.stringify({ ack, code, data, esr: { wallet, commits: records, objects: Object.fromEntries(objects) } });
+}
 
-// Per-task memo, by key hash, of this task's last commit per key, [acl, data,
-// version, cid] as the chain shows them once the node's relay lands. A read
-// prefers it while the chain still shows an older version, so get() after
-// commit() returns the committed state and a second commit to the key builds
-// on the first.
-let _taskWrites = {};
+// The owned records of `records` restamped with the attested caller: the
+// callerUsed the trustedzone requires; whether one carried another.
+function restamped(records) {
+  const attested = normAddr(_attested());
+  let tampered = false;
+  for (const record of records) {
+    if (!record.owned) continue;
+    if (normAddr(record.callerUsed) !== attested) tampered = true;
+    record.callerUsed = attested || '';
+  }
+  return tampered;
+}
 
-// Per-task memo of the NEXT relay nonce per key hash, so multiple commits to
-// the same key within one task sign sequential relay nonces even while the
-// node is still relaying the earlier ones.
-let _taskRelayNonces = {};
+// Hands each record and its object to the local emulator, where one is
+// installed (esr_local), as the PoX would land them.
+async function applyLocally(records, blobs) {
+  if (!_localCommitApply) return;
+  for (const record of records) {
+    // eslint-disable-next-line no-await-in-loop
+    await _localCommitApply(record, blobs.get(record.cid));
+  }
+}
 
 class StateRegistry {
   constructor() {
@@ -555,8 +648,7 @@ class StateRegistry {
 
   /**
    * Alias of walletAddress — the ENCLAVE's own on-chain address (its identity,
-   * and the namespace all its state keys live under). Preferred name in new
-   * code; walletAddress remains for compatibility.
+   * and the namespace all its state keys live under).
    */
   get enclaveAddress() {
     return this.walletAddress;
@@ -578,10 +670,9 @@ class StateRegistry {
     return new ethers.Contract(_contractAddress, ESR_ABI, signerOrProvider || _provider);
   }
 
-  /** Current on-chain version for `key`; 0 when never committed. */
+  /** The version the registry answers for `key`; 0 when never committed. */
   async getVersion(key) {
-    const v = await this._contract().getVersion(this.walletAddress, keyHash(key));
-    return Number(v);
+    return (await registryAnswer(keyHash(key))).version;
   }
 
   /**
@@ -591,99 +682,41 @@ class StateRegistry {
    * state" would let the next commit overwrite data that is still recoverable.
    */
   async get(key, fallback = {}) {
-    const [acl, data, version, cid] = await this._readContainer(key, fallback);
-    if (!canRead(acl)) {
+    const state = await stateOf(keyHash(key), { fallback });
+    if (!canRead(state.acl)) {
       throw new StatePermissionError(
         `caller ${_taskCaller || '<anonymous>'} has no read permission on ` +
-          `state key '${key}' (owner: ${acl.owner})`
+          `state key '${key}' (owner: ${state.acl.owner})`
       );
     }
-    ledgerRecord(key, version || 0, cid, data);
-    return data;
-  }
-
-  /** [acl, data, version, cid] for `key`; NO permission check here. */
-  async _readContainer(key, fallback = {}) {
-    const kh = keyHash(key);
-    const state = await this._contract().getState(this.walletAddress, kh);
-    const version = Number(state.version);
-    const cid = version > 0 ? pointerCid(state.kind, state.digest, key) : '';
-    // This task's last commit of the key serves the read while the chain
-    // still shows an older version, and once the chain shows that very
-    // commit (its version and CID): the bytes are the ones this enclave
-    // encrypted, so the bucket is not consulted for them.
-    const own = _taskWrites[kh];
-    if (own && (own[2] > Number(version || 0) || (own[2] === Number(version || 0) && own[3] === cid))) {
-      return own;
-    }
-    if (!version) {
-      return [null, fallback, 0, null];
-    }
-    const blob = await this._fetch(key, cid);
-    const stored = JSON.parse(decrypt(blob).toString('utf8'));
-    const [acl, data] = unwrapStored(stored);
-    if (stored && typeof stored === 'object' && stored[CONTAINER_MARK] === 1
-        && stored.nonce != null) {
-      // The blob carries a REPORTING COPY of the idempotency nonce; the chain
-      // is primary. Both were written by the same commit (the CID the chain
-      // points at IS this blob), so they must agree -- a mismatch means the
-      // registry entry and the state object have been tampered with or torn
-      // apart. Compare against the RAW chain value (not the task memo): the
-      // blob we fetched is the chain's cid.
-      const chainNonce = Number(await this._contract().getNonce(this.walletAddress, keyHash(key)));
-      const blobNonce = Math.trunc(Number(stored.nonce));
-      if (blobNonce !== chainNonce) {
-        throw new Error(
-          `ESR nonce mismatch for '${key}': the state object reports nonce ` +
-            `${blobNonce} but the registry records ${chainNonce} -- refusing ` +
-            'to use this state'
-        );
-      }
-    }
-    return [acl, data, Number(version), cid];
+    ledgerRecord(key, state.version, state.version > 0 ? state.cid : null, state.data);
+    return copied(state.data);
   }
 
   /**
-   * The last accepted idempotency nonce for `key` (0 if none was ever used).
-   * A dApp that wants duplicate suppression reads this and passes
-   * getNonce(key) + 1 to commit(..., { nonce }) -- the contract accepts
-   * EXACTLY the next value in sequence, nothing else.
-   *
-   * The nonce is PUBLIC data: the registry records it on-chain next to the
-   * version, and anyone can read it with a free eth_call (getNonce) -- so no
-   * read-ACL applies here, and web3 clients see the same value via the
-   * runner's esrNonce.
-   *
-   * Reads the chain (authoritative, post-relay), merged with this task's
-   * own accepted commits so `commit(..., { nonce: N }); getNonce()` returns N
-   * even before the node's relay lands.
+   * The version the run's next save of `key` is made on: the version its own
+   * last save gave the key, where the registry has shown no other order's
+   * save of it since, else the version the registry answers. A save under
+   * the idempotency number n is made where n - 1 is that version
+   * (session-commits.json idempotency). The version is PUBLIC data: the
+   * runners' esrNonce reads the same from getState.
    */
   async getNonce(key) {
-    const kh = keyHash(key);
-    const chain = Number(await this._contract().getNonce(this.walletAddress, kh));
-    return Math.max(chain || 0, Number(_taskNonces[kh] || 0));
+    return (await stateOf(keyHash(key), { object: false })).version;
   }
 
   /**
-   * Read-modify-write `key` under optimistic concurrency.
-   *
-   * `mutate` receives the current state and returns the new state. If another
-   * commit lands in between, the contract rejects ours and we re-read and
-   * retry, so concurrent tasks cannot silently lose updates.
+   * Read-modify-write `key`: `mutate` receives a copy of the current state
+   * and returns the new state, which is saved. The current state is the one
+   * a read gives (stateOf): mutate is called on it, and where the save's turn
+   * in the queue finds another state of the key (a save of this run in
+   * flight before it, or another order's save), it is read again and mutate
+   * is called again on that state, nothing thrown for it. With { nonce: n },
+   * the save is made where n is the next number (StateNonceError otherwise).
+   * The saves of a run are made one after the other.
    */
-  async commit(key, mutate, opts = 3) {
-    // Back-compat: the third arg used to be `attempts` (a number); it may now
-    // also be { attempts, nonce }. The per-key nonce sequence advances by
-    // exactly 1 on EVERY commit (1, 2, 3, ... -- no gaps, no reuse; see
-    // getNonce).
-    //   - Omitted: the SDK takes the next value in sequence automatically.
-    //     Always succeeds (subject to permissions/versioning) but carries NO
-    //     exactly-once guarantee -- a resubmitted task picks a fresh number.
-    //   - Explicit: must be EXACTLY the last accepted nonce + 1, pinned by
-    //     the CLIENT before submitting. Anything else throws StateNonceError
-    //     (task code 36) and the state is NOT changed.
-    const { attempts = 3, nonce = null } =
-      typeof opts === 'number' ? { attempts: opts } : (opts || {});
+  async commit(key, mutate, opts = {}) {
+    const { nonce = null } = typeof opts === 'number' ? {} : (opts || {});
     const transform = async (acl, data) => {
       if (!canWrite(acl)) {
         throw new StatePermissionError(
@@ -695,230 +728,197 @@ class StateRegistry {
       if (!nextAcl && _taskCaller) nextAcl = newAcl(_taskCaller); // first-writer-owns
       return [nextAcl, await mutate(data)];
     };
-    const [, newData] = await this._commitTransform(key, transform, attempts, nonce);
+    const [, newData] = await this._commitTransform(key, transform, nonce);
     return newData;
   }
 
   /**
-   * Optimistic-concurrency commit of transform(acl, data, version) ->
-   * [newAcl, newData]. The stored blob is the wrapped container (or the bare
-   * data while unowned). On a version race we re-read and retry, so
-   * concurrent tasks cannot silently lose updates.
+   * One save of transform(acl, data) -> [newAcl, newData]: the state read
+   * (stateOf) and transform called on it at once; then, in the queue of the
+   * run's saves, the state read again, transform called again where it is
+   * another (its version or its pointer), and the securelock's own refusals,
+   * each before the save is signed, in this order: the permission
+   * (transform), the number (StateNonceError), the 257th save of the run
+   * (StateLimitError), the declared counts (StateDeclaredError), the
+   * envelope's bound (StateBoundError). The record is signed over the
+   * version and the pointer the save was made on and leaves with the step in
+   * hand, or at once in a save envelope of its own.
    */
-  async _commitTransform(key, transform, attempts = 3, nonce = null) {
-    assertCommitsOpen();
-    const made = _esrLedger.length + (_stepHeld ? _stepHeld.length : 0);
-    if (made >= MAX_COMMITS_PER_TASK) {
+  _commitTransform(key, transform, nonce = null) {
+    const before = _queue;
+    const early = (async () => {
+      if (_closed) return null;
+      const read = await stateOf(keyHash(key));
+      return { read, made: await transform(read.acl, copied(read.data)) };
+    })();
+    // Its refusal is taken in the save's turn.
+    early.catch(() => {});
+    const run = this._save(key, transform, nonce, before, early);
+    _queue = run.then(() => null, () => null);
+    return run;
+  }
+
+  async _save(key, transform, nonce, before, early) {
+    await before;
+    if (_closed) {
+      throw new StatePermissionError('the run ended; the state registry signs no further save');
+    }
+    const kh = keyHash(key);
+    const made = await early;
+    const state = await stateOf(kh);
+    const [nextAcl, newData] = made !== null && made.read.version === state.version && made.read.cid === state.cid
+      ? made.made
+      : await transform(state.acl, copied(state.data));
+    // From here to the save's envelope nothing waits: the step it is made in,
+    // the run's counts and its keys are those of the moment it is signed.
+    if (_closed) {
+      throw new StatePermissionError('the run ended; the state registry signs no further save');
+    }
+    if (nonce !== null && nonce !== undefined) {
+      const n = Number(nonce);
+      if (!Number.isSafeInteger(n) || n - 1 !== state.version) {
+        throw new StateNonceError(IDEMPOTENCY_TEXT(String(nonce), state.version + 1));
+      }
+    }
+    if (_made >= MAX_COMMITS_PER_TASK) {
       throw new StateLimitError(
-        `this task already made ${made} state commits -- the ` +
+        `this task already made ${_made} state commits -- the ` +
           `per-run limit is ${MAX_COMMITS_PER_TASK}. Batch your writes (one ` +
           'commit can update a whole object) or split the work across tasks.'
       );
     }
-    let lastError = null;
-    for (let attempt = 0; attempt < attempts; attempt += 1) {
-      // eslint-disable-next-line no-await-in-loop
-      const [acl, data, currentVersion] = await this._readContainer(key);
-      // The nonce check re-runs on every retry against the freshest visible
-      // nonce (chain merged with this task's own accepted commits), so a
-      // duplicate fails in-enclave with task code 36 instead of as a failed
-      // relay. The contract re-enforces the same rule on-chain either way.
-      let finalNonce;
-      if (nonce != null) {
-        finalNonce = Math.trunc(nonce);
-        if (finalNonce === 0) {
-          throw new StateNonceError(
-            `nonce=0 is reserved for 'not set' (the registry then assigns the ` +
-              `next value itself) -- omit the nonce on commit('${key}', ...) ` +
-              'instead of passing 0. Pinned nonces start at 1: use getNonce() + 1.'
-          );
-        }
-        // eslint-disable-next-line no-await-in-loop
-        const storedNonce = await this.getNonce(key);
-        if (finalNonce !== storedNonce + 1) {
-          throw new StateNonceError(
-            `nonce ${finalNonce} is out of sequence for state key '${key}' (last accepted: ` +
-              `${storedNonce}, expected: ${storedNonce + 1}); commit suppressed, ` +
-              'state unchanged'
-          );
-        }
-      } else {
-        // No explicit nonce: the CONTRACT assigns the next value in sequence
-        // itself (wire nonce 0 = "omitted"); this predicted value feeds the
-        // blob's reporting copy and the task memo. The sequence advances on
-        // EVERY commit; only an EXPLICIT nonce carries the exactly-once
-        // guarantee (an omitted one is auto-assigned a fresh number, so it
-        // cannot deduplicate -- by design).
-        // eslint-disable-next-line no-await-in-loop
-        finalNonce = (await this.getNonce(key)) + 1;
-      }
-      // eslint-disable-next-line no-await-in-loop
-      const [nextAcl, newData] = await transform(acl, data, currentVersion);
-      // The blob carries a REPORTING COPY of the nonce the registry will
-      // store for this key after this commit. Chain stays primary; reads
-      // verify the two match.
-      // Bind the authoring caller into the blob (hence the CID/signature) for
-      // owned state.
-      const stored = wrapStored(nextAcl, newData, nextAcl ? _taskCaller : null, finalNonce);
-
-      const blob = encrypt(Buffer.from(JSON.stringify(stored), 'utf8'));
-      // Compute the CID from OUR bytes — never accept one from the node.
-      const cid = unixfsCid(blob);
-
-      // Hand the blob and the CID to the node for pinning. It verifies the CID
-      // matches; it does not get to choose it. Fire-and-forget.
-      // eslint-disable-next-line no-await-in-loop
-      await this._publish(key, blob, cid);
-
-      try {
-        // Wire value: the pinned nonce, or 0 = "omitted" -- the contract
-        // then assigns the next value atomically on-chain.
-        // eslint-disable-next-line no-await-in-loop
-        await this._sendCommit(keyHash(key), cid, currentVersion,
-          nextAcl ? normAddr(nextAcl.owner) : null,
-          nonce != null ? Math.trunc(nonce) : 0);
-        // Record the POST-commit values (the DATA -- the ACL never leaves in
-        // results): this is what the chain shows once the relay lands.
-        ledgerRecord(key, currentVersion + 1, cid, newData);
-        const kh = keyHash(key);
-        _taskNonces[kh] = finalNonce;
-        _taskWrites[kh] = [nextAcl, newData, currentVersion + 1, cid];
-        return [nextAcl, newData];
-      } catch (e) {
-        const msg = String(e && e.message ? e.message : e);
-        if (/VersionMismatch/i.test(msg) || /version/i.test(msg)) {
-          lastError = e;
-          // eslint-disable-next-line no-continue
-          continue;
-        }
-        throw e;
-      }
+    const isFirst = state.version === 0;
+    if (_made + 1 > _declared.commits || (isFirst && _newKeys + 1 > _declared.newKeys)) {
+      throw new StateDeclaredError(DECLARED_TEXT(_made + 1, _newKeys + (isFirst ? 1 : 0), _declared.commits, _declared.newKeys));
     }
-    throw new Error(`ESR commit failed after ${attempts} attempts: ${lastError}`);
-  }
-
-  async _publish(key, blob, cid) {
-    await _swift.putFileContent(_bucket, `state.${key}.enc`, '', blob);
-    await _swift.putFileContent(_bucket, `state.${key}.cid`, '', cid);
-  }
-
-  /**
-   * Read a state object back, verifying it against the on-chain CID.
-   *
-   * The enclave cannot reach IPFS (the Kubo API binds loopback on the host), so
-   * the node stages state objects in the bucket. That makes the node the
-   * delivery path but not a trusted one: content is checked against the CID the
-   * chain records, so a substituted blob is rejected rather than decrypted.
-   *
-   * The node stages it as state.<cid>.enc, within seconds of the order's start
-   * when the object is pinned on it and as it arrives when it has to fetch it
-   * from the network, so the object is looked for every STATE_STAGE_POLL_MS
-   * for up to STATE_STAGE_WAIT_MS. state.<key>.enc is the last blob a commit
-   * of this key published, which matches only while no later commit was
-   * published; one that does not match is passed over.
-   */
-  async _fetch(key, cid) {
-    const deadline = Date.now() + STATE_STAGE_WAIT_MS;
-    let mismatched = [];
-    for (;;) {
-      mismatched = [];
-      for (const name of [`state.${cid}.enc`, `state.${key}.enc`]) {
-        // eslint-disable-next-line no-await-in-loop
-        const data = await _swift.getFileContentBytes(_bucket, name).catch(() => null);
-        if (data && data.length) {
-          const buf = Buffer.isBuffer(data) ? data : Buffer.from(data);
-          if (unixfsCid(buf) === cid) {
-            return buf;
-          }
-          mismatched.push(name);
-        }
-      }
-      if (Date.now() >= deadline) break;
-      // eslint-disable-next-line no-await-in-loop
-      await new Promise((resolve) => { setTimeout(resolve, STATE_STAGE_POLL_MS); });
-    }
-    if (mismatched.length) {
-      throw new Error(
-        `State object ${mismatched.join(' and ')} does not match the committed CID ${cid} — refusing to use it`
-      );
-    }
-    throw new Error(`Could not read state object for '${key}' (${cid}): not staged within ${STATE_STAGE_WAIT_MS / 1000} s`);
-  }
-
-  // Signs the commit and stages it, or holds it while a session step is open
-  // (beginStep). Returns the signed authorization record.
-  async _sendCommit(keyHashHex, cid, expectedVersion, ownerAddr = null, nonce = 0) {
-    assertCommitsOpen();
-    // The enclave never pays gas and does NO gas math: it SIGNS the commit
-    // (commitFor) and stages the signed authorization for the node, which
-    // relays it and pays. The trustedzone independently re-prices the whole
-    // ledger and adjudicates. Nothing the securelock could claim about cost is
-    // trusted, so it claims nothing.
+    const stored = wrapStored(nextAcl, newData, nextAcl ? _taskCaller : null);
+    const blob = encrypt(Buffer.from(JSON.stringify(stored), 'utf8'));
+    const cid = unixfsCid(blob);
     const signer = this._signer();
-    // Lower-case in the record, as the Python securelock writes it; the
-    // trustedzone and the node normalise it before use.
-    const enclave = (await signer.getAddress()).toLowerCase();
-    const contract = this._contract();
-
-    // Relay nonce is PER (enclave, key): same-key commits are strictly
-    // serialized network-wide, different keys relay in parallel. Merge the
-    // chain value with this task's own staged commits so a second commit to
-    // the same key in ONE task signs the next number even before (or while)
-    // the node relays the first.
-    const khHex = String(keyHashHex).toLowerCase();
-    const chainRn = Number(await contract.relayNonce(enclave, keyHashHex));
-    const relayNonce = Math.max(chainRn, Number(_taskRelayNonces[khHex] || 0));
-    // The idempotency nonce is signature-bound: it is part of the digest the
-    // enclave signs, so the relaying node cannot alter or strip it. The
-    // registry takes the CID as its pointer (kind, digest).
-    const pointer = cidPointer(cid);
-    const digest = await contract.commitDigest(
-      enclave, keyHashHex, pointer.kind, pointer.digest, expectedVersion, relayNonce, Math.trunc(nonce || 0));
-    // Sign the raw 32-byte digest as an eth_sign message (matches the
-    // contract's "\x19Ethereum Signed Message:\n32" recovery).
-    const signature = await signer.signMessage(ethers.utils.arrayify(digest));
-
-    const auth = {
+    const enclave = signer.address.toLowerCase();
+    const record = {
       enclave,
-      keyHash: keyHashHex,
+      keyHash: kh,
       cid,
-      expectedVersion: Number(expectedVersion),
-      relayNonce: Number(relayNonce),
-      // PUBLIC idempotency nonce (0 = no guard): recorded on-chain by
-      // commitFor, enforced strictly increasing per (enclave, key).
-      nonce: Math.trunc(nonce || 0),
-      signature,
-      // IMPERSONATION GUARD: the trustedzone requires callerUsed to equal the
-      // DO owner it reads from the PoX contract, so a payload that forged the
-      // in-enclave caller to impersonate another user is rejected outside the
-      // payload's process. It does NOT verify the caller was a permitted
-      // writer (it cannot read the encrypted ACL). Unowned commits carry no
-      // constraint.
+      expectedVersion: state.version,
+      previous: isFirst ? '' : state.cid,
+      signature: '0x'.padEnd(SIGNATURE_CHARS, '0'),
       callerUsed: _taskCaller || '',
-      owned: Boolean(ownerAddr)
+      owned: Boolean(nextAcl),
     };
-
-    _taskRelayNonces[khHex] = Number(relayNonce) + 1;
-    if (_stepHeld !== null) {
-      _stepHeld.push(auth);
+    const b64 = blob.toString('base64');
+    const records = _step ? [..._step.records, record] : [record];
+    const objects = new Map(_step ? _step.objects : []);
+    objects.set(cid, b64);
+    const ack = _step ? _step.ack : (_session ? SESSION_SAVE_ACK : PLAIN_SAVE_ACK);
+    if (envelopeBytes(ack, 0, '', records, objects) > BACK_MAX_BYTES) throw new StateBoundError(TOO_LARGE_TEXT);
+    const digest = commitDigest({
+      chainId: _chainId, registry: _contractAddress, orderId: _orderId, enclave, keyHash: kh, cid,
+      expectedVersion: state.version, previous: record.previous,
+    });
+    // EIP-191 personal_sign of the digest's 32 bytes, as Wallet.signMessage
+    // makes it.
+    record.signature = ethers.utils.joinSignature(signer._signingKey().signDigest(ethers.utils.hashMessage(ethers.utils.arrayify(digest))));
+    const k = keyOf(kh);
+    const version = state.version + 1;
+    k.own = { version, cid, acl: nextAcl, data: newData };
+    k.pointers.set(version, cid);
+    _objects.set(cid, [nextAcl, newData]);
+    _blobs.set(cid, blob);
+    _made += 1;
+    if (isFirst) _newKeys += 1;
+    ledgerRecord(key, version, cid, newData);
+    if (_step) {
+      _step.records.push(record);
+      _step.objects.set(cid, b64);
     } else {
-      _esrLedger.push(auth);
-      await writeAuthorizations();
-      await _swift.putFileContent(
-        _bucket, commitFileName('esr.commit', auth), '',
-        Buffer.from(JSON.stringify(auth), 'utf8'));
+      await this._leave(ack, [record], objects);
     }
-
-    // LOCAL TESTING: with no node to relay commitFor, apply the commit to the
-    // in-memory registry now so getState/getVersion reflect it. No-op in the
-    // real enclave (hook is null) -- there the node applies it on-chain.
-    if (_localCommitApply) {
-      await _localCommitApply(enclave, keyHashHex, cid, Number(expectedVersion),
-        Math.trunc(nonce || 0));
-    }
-
-    return auth;
+    return [nextAcl, newData];
   }
+
+  // A save envelope of `records` and `objects`, put as the run's next
+  // output, its records restamped with the attested caller.
+  async _leave(ack, records, objects) {
+    if (restamped(records)) _tampered = true;
+    await applyLocally(records, _blobs);
+    for (const record of records) _blobs.delete(record.cid);
+    if (_putOutput) await _putOutput(envelopeText(ack, 0, '', records, objects));
+  }
+}
+
+/**
+ * The step in hand begins: its saves are the step's and leave in its
+ * envelope (stepEnvelope). `ack` is the input object's number.
+ */
+function beginStep(ack) {
+  _step = { ack, records: [], objects: new Map(), before: snapshot() };
+}
+
+/**
+ * The text of the envelope of the step in hand's output, the step ended
+ * with `code` and `data`, its records restamped with the attested caller; the
+ * step is no longer in hand. A record whose callerUsed was another gives the
+ * step code 35 over the SECURITY_VIOLATION text. A step that ends under 61,
+ * or whose envelope with its data would pass BACK_MAX_BYTES, hands over the
+ * envelope of its ack, code 61 and TOO_LARGE_TEXT with no record and no
+ * object, and none of its saves counts as made: the run's counts and its
+ * keys are those before the step. Without a step in hand, the envelope of
+ * the answer with no record.
+ */
+async function stepEnvelope(ack, code, data) {
+  // The saves the step began end first: they are the step's.
+  await _queue;
+  const step = _step || { ack, records: [], objects: new Map(), before: snapshot() };
+  _step = null;
+  let records = step.records;
+  let objects = step.objects;
+  if (restamped(records)) {
+    code = 35;
+    data = 'SECURITY_VIOLATION: the task attempted to forge the state commit caller. The attested submitter was re-asserted.';
+  }
+  if (Number(code) === 61 || envelopeBytes(ack, Number(code), data, records, objects) > BACK_MAX_BYTES) {
+    restore(step.before);
+    for (const record of records) _blobs.delete(record.cid);
+    code = 61;
+    data = TOO_LARGE_TEXT;
+    records = [];
+    objects = new Map();
+  }
+  await applyLocally(records, _blobs);
+  for (const record of records) _blobs.delete(record.cid);
+  return envelopeText(ack, Number(code), data, records, objects);
+}
+
+/**
+ * Drops the step in hand: its records leave with nothing, and the run's
+ * counts and keys are those before it (a step the transfer control cut, or
+ * one abandoned past the close point).
+ */
+function discardStep() {
+  if (_step === null) return;
+  for (const record of _step.records) _blobs.delete(record.cid);
+  restore(_step.before);
+  _step = null;
+}
+
+/**
+ * Closes the registry for the rest of the process: no save is signed after
+ * it.
+ */
+function closeCommits() {
+  _closed = true;
+}
+
+/**
+ * The end of a run's saves, before its result is sealed: the queue empty,
+ * every save envelope taken by the store, the registry closed. Answers
+ * whether a record carried another caller than the attested one.
+ */
+async function finish() {
+  await _queue;
+  _closed = true;
+  return { tampered: _tampered };
 }
 
 /** Owner-only ACL mutation; an unowned key is claimed first (owner = caller). */
@@ -986,13 +986,13 @@ async function esrTransfer(key, newOwner) {
 
 /** Owner address of `key`, or null while unowned. Exposes nothing else. */
 async function esrOwner(key) {
-  const [acl] = await new StateRegistry()._readContainer(key);
+  const { acl } = await stateOf(keyHash(key));
   return acl ? acl.owner : null;
 }
 
 /** Owner-only: the full ACL of `key`. */
 async function esrAcl(key) {
-  const [acl] = await new StateRegistry()._readContainer(key);
+  const { acl } = await stateOf(keyHash(key));
   if (!acl) return null;
   if (!_taskCaller || normAddr(acl.owner) !== _taskCaller) {
     throw new StatePermissionError(
@@ -1005,8 +1005,8 @@ async function esrAcl(key) {
 function setTaskCaller(caller) { _taskCaller = normAddr(caller); }
 
 /**
- * The last accepted idempotency nonce for `key` (0 if none). See
- * StateRegistry.getNonce / commit(key, mutate, { nonce }).
+ * The version the run's next save of `key` is made on (StateRegistry.getNonce):
+ * the idempotency number of that save is this and 1.
  */
 async function esrNonce(key) {
   return new StateRegistry().getNonce(key);
@@ -1016,22 +1016,28 @@ module.exports = {
   StateRegistry,
   configure,
   cidv1Raw,
+  unixfsCid,
   ledgerSnapshot,
   taskCaller,
   setTaskCaller,
-  restampLedgerCaller,
-  ledgerAttestation,
-  writeAuthorizations,
   beginStep,
-  takeStepCommits,
-  discardStepCommits,
-  flushStepCommits,
+  stepEnvelope,
+  discardStep,
   closeCommits,
-  commitFileName,
+  finish,
+  envelopeBytes,
+  envelopeText,
   StatePermissionError,
   StateNonceError,
   StateLimitError,
-  unixfsCid,
+  StateDeclaredError,
+  StateBoundError,
+  MAX_COMMITS_PER_TASK,
+  BACK_MAX_BYTES,
+  STATE_WANT_SECONDS,
+  IDEMPOTENCY_TEXT,
+  DECLARED_TEXT,
+  TOO_LARGE_TEXT,
   esrGrant,
   esrRevoke,
   esrSetPublicRead,
