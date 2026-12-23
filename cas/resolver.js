@@ -3,13 +3,14 @@
 // The validators are enumerated from the ValidatorRegistry and their enclave
 // endpoints read from the CasKeyStore the registry names via keyStore() --
 // the same chain data the node's own resolver uses before every task. Only
-// /dns4, /dns, /ip4 and /ip6 endpoints are used: the SDK runs on a
+// /dns4, /dns6, /dns, /ip4 and /ip6 endpoints are used: the SDK runs on a
 // developer's machine with no Tor proxy. The CAS the publish dials is taken
 // only after its REST port answered GET /validator/identity. The CAS the
-// published compose names is the first active validator in registry order,
-// unprobed: the node and the extraction service resolve a CAS again before
-// they run the compose, and a rerun of the same publish renders the same
-// compose while the validator set is unchanged.
+// published compose names is the first /dns4 or /ip4 endpoint of the active
+// validators in registry order, unprobed: the node and the extraction
+// service resolve a CAS again before they run the compose, and a rerun of
+// the same publish renders the same compose while the validator set is
+// unchanged.
 //
 // Multiaddrs advertise the ENCLAVE port; the REST port is the members' rule
 // for every enclave port, rest = 8081 + (enclave - 18765), and an endpoint
