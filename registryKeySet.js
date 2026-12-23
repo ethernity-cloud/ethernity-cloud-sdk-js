@@ -35,7 +35,7 @@ const { isRevert } = require('./revert.js');
 const key_set = require('./nodenithy/build/securelock/src/key_set.js');
 
 // ECImageRegistryV4's ABI as ecld-publish calls it (nodenithy/run/image_registry.abi,
-// pox-smart-contract-litvm abi/ECImageRegistryV4.json at c7e8f4a9):
+// pox-smart-contract-litvm abi/ECImageRegistryV4.json at 33153c03):
 // imageKeySet, setImageKeySet, getLatestImageVersionPublicKey, KeySetRefused.
 const REGISTRY_ABI = JSON.parse(fs.readFileSync(path.join(__dirname, 'nodenithy', 'run', 'image_registry.abi'), 'utf8'));
 const VALIDATOR_REGISTRY_ABI = ['function keyStore() view returns (address)'];
