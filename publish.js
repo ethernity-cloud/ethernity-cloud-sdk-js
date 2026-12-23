@@ -7,6 +7,7 @@ const path = require('path');
 const startEnv = { ...process.env };
 require('dotenv').config();
 const casConfig = require('./cas/config.js');
+const { requireNetwork } = require('./poxCheck.js');
 const { resolvePrivateKey, promptHidden, readEnvFile, KeyError } = require('./privateKey.js');
 
 // Function to write to .env file
@@ -47,6 +48,9 @@ async function prompt(question) {
 }
 
 (async () => {
+    // The network is checked before anything else (poxCheck.js): a refused
+    // network ends the publish before a key is asked for or read.
+    await requireNetwork(process.env);
     const { PROJECT_NAME, BLOCKCHAIN_NETWORK, DEVELOPER_FEE, SERVICE_TYPE } = process.env;
     const scriptPath = path.resolve(__dirname, 'nodenithy/run/image_registry.js');
     process.env.NODE_NO_WARNINGS = 1

@@ -21,7 +21,7 @@ FROM ${SCONE_NODE} AS release
 ENV SCONE_MODE=SIM
 ENV SCONE_LOG=DEBUG
 ENV ENCLAVE_NAME_SECURELOCK=__ENCLAVE_NAME_SECURELOCK__
-# "mainnet" or "testnet": the securelock self-signs from MR_ENCLAVE on a
+# "testnet_cas" or "testnet": the securelock self-signs from MR_ENCLAVE on a
 # testnet without a ValidatorRegistry, and takes its certificate from the CAS
 # otherwise.
 ENV NETWORK_TYPE=__NETWORK_TYPE__

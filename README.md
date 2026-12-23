@@ -38,59 +38,69 @@ The sdk has been tested on the following operating systems:
 - Windows 10
 
 ## Blockchain compatibility
-- Bloxberg:
-    - Testnet - tested and working. CAS-attested: the securelock is
-      provisioned by the ethernity-cas validator set exactly as on mainnet.
-      `ecld-publish` registers the image in the ImageRegistry
-      (ECImageRegistryV3, `0xa372a6e1...`) before anything discloses its
-      name, which makes the name the publishing wallet's; then registers the
-      securelock session on-chain in the SessionRegistry (`0x78f0c5E9...`, see
-      `cas/config.js`), which takes it only from that wallet, resolves a CAS
-      from the ValidatorRegistry (`0xc346BfFC...`, or `ECLD_CAS_ADDR=host:port`)
-      for the compose and the certificate harvest, takes the trustedzone
-      session name from the ImageRegistry, and links the session to the
-      published image. `ecld-build` signs the securelock `--production`.
-      The certificate is harvested on an SGX host or, without one, extracted
-      by publickey.ethernity.cloud (see "How the image reaches the network").
-    - Testnet Unsafe - the unsafe network beside the testnet (see below).
-    - Mainnet - to be provided during the following updates
-- LitVM:
-    - LiteForge - CAS-attested the same way, by LitVM's own ethernity-cas
-      validator set (SessionRegistry `0xfA70B5Df...`, ValidatorRegistry
-      `0xbE3759f3...`).
-    - LiteForge Unsafe - the unsafe network beside LiteForge (see below).
-- Ethereum:
-    - Sepolia - CAS-attested the same way, by Sepolia's own ethernity-cas
-      validator set (SessionRegistry `0xDbB249E1...`, ValidatorRegistry
-      `0x8ad24b3F...`), on the PoX family of 2026-10-14.
-    - Sepolia Unsafe - the unsafe network beside Sepolia (see below).
-- Polyhon:
-    - Amoy Testnet - to be provided during the following updates
-    - Mainnet - to be provided during the following updates
+This release builds and publishes for the PoX 2.0 networks alone, the rows
+of one table (`networks.js`) that `ecld-init`, `ecld-build`, `ecld-publish`
+and `ecld-info` read. A project of any other network, a mainnet among them,
+is built and published with the 1.x line:
+`npm install "@ethernity-cloud/sdk-js@<2"`.
 
-The remaining testnets (Amoy, IoTeX) have no ethernity-cas
-deployment: their enclaves are debug-signed and sign their own certificates
-from their measurement, and `ecld-publish` registers no CAS session for them.
+- Bloxberg:
+    - Testnet - its PoX 2.0 is deployed. CAS-attested: the securelock is
+      provisioned by the ethernity-cas validator set. `ecld-publish`
+      registers the image in the image registry (ECImageRegistryV4,
+      `0xB7542D799ACcC15b9d30254213C5FCB785402EBD`) before anything discloses
+      its name, which makes the name the publishing wallet's; then registers
+      the securelock session on-chain in the SessionRegistry
+      (`0xD072e75294549d4b0b418B72fFe08Edc659896c4`, rules of form 2), which
+      takes it only from that wallet, resolves a CAS from the
+      ValidatorRegistry (`0xb45C727484870C93Df477f1C6e93F6449f3ad76A`, or
+      `ECLD_CAS_ADDR=host:port`) for the compose and the certificate
+      harvest, takes the trustedzone session name from the image registry,
+      and links the session to the published image. Its PoX is
+      `0x692De5b4AB4f782a97CCBf795903824710D4DB71` and its state registry
+      `0x375C4812Da3E13eE62F09bf3B12AB6067DbD238e`; the bundled trustedzone
+      is `etny-nodenithy-testnet-pox20` (`etny-pynithy-testnet-pox20` for a
+      Pynithy dApp), pulled by the tag `bloxberg_testnet_pox20`. `ecld-build`
+      signs the securelock `--production`. The certificate is harvested on
+      an SGX host or, without one, extracted by publickey.ethernity.cloud
+      (see "How the image reaches the network").
+    - Testnet Unsafe - the unsafe network beside the testnet (see below).
+- Polygon: Amoy Testnet, and Amoy Testnet Unsafe beside it.
+- IoTeX: Testnet.
+- Ethereum: Sepolia, and Sepolia Unsafe beside it.
+- LitVM: LiteForge, and LiteForge Unsafe beside it.
+
+`ecld-init` offers every row. A row whose PoX 2.0 is not deployed holds no
+address yet, and `ecld-build` and `ecld-publish` refuse it before anything
+else (`This release holds no PoX 2.0 contract of <network>.`). On a row that
+holds them, both first read the PoX once: `VERSION()` has to answer `2.0`,
+`imageRegistryAddress()` the row's image registry and, with saved state on,
+`stateRegistryAddress()` the row's state registry. Every session of a
+securelock admits a production enclave alone: its template tolerates
+`[hyperthreading, outdated-tcb, software-hardening-needed]`, ignores every
+Intel advisory (`["*"]`) and is registered with `debugAllowed` false.
 
 ### The testnets and their unsafe networks
-`Bloxberg Testnet`, `LitVM LiteForge` and `Ethereum Sepolia` run your securelock in an enclave
-attested through that chain's ethernity-cas validator set, on nodes whose
-platform the CAS can attest (DCAP). Each has an unsafe network beside it,
-`Bloxberg Testnet Unsafe` (`Bloxberg_Testnet_Unsafe`), `LitVM LiteForge
-Unsafe` (`LitVM_LiteForge_Unsafe`) and `Ethereum Sepolia Unsafe`
-(`Ethereum_Sepolia_Unsafe`): the same chain and contracts, for hardware
-SGX platforms the CAS cannot attest (EPID-only, SGX1). No CAS and no LAS: the
-enclaves are debug-signed and sign their own certificates from their
-measurement, so a result proves which image ran but not that an enclave ran
-it. You choose an unsafe network by name in `ecld-init`, and the runner runs an
-`-unsafe` trustedzone on nothing else, so a dApp that runs without a CAS
-always says so in the network it names. A dApp publishes one securelock per
-network from two project directories with the same project name: the unsafe
-one is registered as `<project>-unsafe` and runs on the
-`etny-<nodenithy|pynithy>-testnet-unsafe`
-(`ecld-<nodenithy|pynithy>-litvm-testnet-unsafe`,
-`ecld-<nodenithy|pynithy>-ethereum-sepolia-unsafe`) trustedzone. Both dApp types
-build for both networks. Mainnet has no unsafe network. The certificate a
+A network that is no twin runs your securelock in an enclave attested
+through that chain's ethernity-cas validator set, on nodes whose platform the
+CAS can attest (DCAP); its securelock bakes the network type `testnet_cas`.
+Each of `Bloxberg Testnet`, `Polygon Amoy Testnet`, `Ethereum Sepolia` and
+`LitVM LiteForge` has an unsafe network beside it, `Bloxberg Testnet Unsafe`
+(`Bloxberg_Testnet_Unsafe`), `Polygon Amoy Testnet Unsafe`
+(`Polygon_Amoy_Testnet_Unsafe`), `Ethereum Sepolia Unsafe`
+(`Ethereum_Sepolia_Unsafe`) and `LitVM LiteForge Unsafe`
+(`LitVM_LiteForge_Unsafe`): the same chain, for hardware SGX platforms the
+CAS cannot attest (EPID-only, SGX1), with no address of its own until its
+contracts are deployed. No CAS and no LAS: the enclaves are debug-signed and
+sign their own certificates from their measurement (network type `testnet`),
+so a result proves which image ran but not that an enclave ran it. You choose
+an unsafe network by name in `ecld-init`, and the runner runs an `-unsafe`
+trustedzone on nothing else, so a dApp that runs without a CAS always says so
+in the network it names. A dApp publishes one securelock per network from two
+project directories with the same project name: the unsafe one is registered
+as `<project>-unsafe` and runs on the trustedzone of its row's name with
+`-unsafe` after it (`etny-<nodenithy|pynithy>-testnet-pox20-unsafe`, and so
+on). Both dApp types build for both networks. No mainnet is a row. The certificate a
 securelock signs for itself records its MR_ENCLAVE in the extension
 `1.3.6.1.4.1.99999.1` (not critical, the 64 hex digits as ASCII), as the
 `-unsafe` trustedzones' certificates do; the Nodenithy securelock's does from
@@ -514,9 +524,12 @@ securelock writes carries the `.securelock` suffix).
   save made on a state another order saved first is passed over by the
   registry.
 - **ESR instances.** `ecld-info network` prints the Enclave State Registry of
-  each network (`info.js`); on Polygon Amoy the securelocks commit to
-  `0x1DC58496ed1cA66FD1E0b51fA28A9E7451970843`. The registry with
-  `commitForBatch` enters the tables when the networks switch to it.
+  each network, its row's state registry (`networks.js`): on the bloxberg
+  testnet `0x375C4812Da3E13eE62F09bf3B12AB6067DbD238e`, the one its PoX
+  answers as `stateRegistryAddress()`. A build with saved state on bakes the
+  row's state registry and refuses another configured in
+  `ESR_CONTRACT_ADDRESS`; a row that holds none takes no build with saved
+  state on.
 - **The fixed start.** `nodenithy/build/securelock/fixed-start/fixed_start.c`
   is linked into the extension the signer measures (`/lib/libbinary-fs.so`)
   with the securelock's header `securelock.h`: the enclave's program is called

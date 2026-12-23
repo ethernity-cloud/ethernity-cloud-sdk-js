@@ -2,6 +2,7 @@ const { execSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 require('dotenv').config();
+const { requireNetwork } = require('./poxCheck.js');
 
 // Increment VERSION on every build, mirroring the Python SDK's build.py
 // (config VERSION += 1). VERSION is the immutable per-build registry channel and
@@ -29,23 +30,28 @@ const bumpVersion = () => {
     return next;
 };
 
-bumpVersion();
+(async () => {
+    // The network is checked before anything else (poxCheck.js): a refused
+    // network ends the build with the project as it stands.
+    await requireNetwork(process.env);
+    bumpVersion();
 
-const serviceType = process.env.SERVICE_TYPE;
+    const serviceType = process.env.SERVICE_TYPE;
 
-if (serviceType === "Nodenithy") {
-    console.log("Adding prerequisites for Nodenithy...");
-    const scriptPath = path.resolve(__dirname, 'nodenithy/build.mjs');
-    console.log(`Running script: ${scriptPath}`);
-    execSync(`node ${scriptPath}`, { stdio: 'inherit' });
-    console.log(`Build script finished. You can now proceed to publish: npm run ecld-publish.`);
-} else if (serviceType === "Pynithy") {
-    console.log("Adding prerequisites for Pynithy...");
-    const scriptPath = path.resolve(__dirname, 'pynithy/build.mjs');
-    console.log(`Running script: ${scriptPath}`);
-    execSync(`node ${scriptPath}`, { stdio: 'inherit' });
-    console.log(`Build script finished. You can now proceed to publish: npm run ecld-publish.`);
-} else {
-    console.error("Something went wrong");
-    process.exit(1);
-}
+    if (serviceType === "Nodenithy") {
+        console.log("Adding prerequisites for Nodenithy...");
+        const scriptPath = path.resolve(__dirname, 'nodenithy/build.mjs');
+        console.log(`Running script: ${scriptPath}`);
+        execSync(`node ${scriptPath}`, { stdio: 'inherit' });
+        console.log(`Build script finished. You can now proceed to publish: npm run ecld-publish.`);
+    } else if (serviceType === "Pynithy") {
+        console.log("Adding prerequisites for Pynithy...");
+        const scriptPath = path.resolve(__dirname, 'pynithy/build.mjs');
+        console.log(`Running script: ${scriptPath}`);
+        execSync(`node ${scriptPath}`, { stdio: 'inherit' });
+        console.log(`Build script finished. You can now proceed to publish: npm run ecld-publish.`);
+    } else {
+        console.error("Something went wrong");
+        process.exit(1);
+    }
+})();

@@ -40,57 +40,15 @@ const { ethers } = require('ethers');
 try { require('dotenv').config(); } catch (e) { /* dotenv optional */ }
 const casConfig = require('./cas/config.js');
 const execution = require('./execution.js');
+const networks = require('./networks.js');
 
-// Authoritative per-network values (mirror of the Python SDK's network table).
-const NETWORKS = {
-  BLOXBERG_MAINNET: {
-    type: 'mainnet', chainId: 8995, rpc: 'https://bloxberg.ethernity.cloud',
-    protocol: '0x549A6E06BB2084100148D50F51CF77a3436C3Ae7',
-    imageRegistry: '0x15D73a742529C3fb11f3FA32EF7f0CC3870ACA31',
-    esr: '0x4Bf5cDE3BFD73dd10B707f8B123Ba631D2EBEAD2',
-  },
-  // The PoX 2.0 implementation deployed 2026-11-18 (pox-smart-contract-litvm),
-  // whose compute figures are whole GFLOPS, on the EthernityCloudStorage
-  // 0xEE3aAa1A... of 2026-11-14; the tETNY token is the legacy proxy
-  // 0x02882F03..., whose orders stay on the legacy path. The V3 registry of
-  // 2026-10-06 and the ESR.
-  BLOXBERG_TESTNET: {
-    type: 'testnet', chainId: 8995, rpc: 'https://bloxberg.ethernity.cloud',
-    protocol: '0x830c781F0352050343211B6BFA83600B3e77647C',
-    imageRegistry: '0xa372a6e1Eb7Fcf343AF6b91E809b900C55001CD1',
-    esr: '0x0Ea1728EAE108FD3B9340ae91451348E2Cc6b4E4',
-  },
-  LITVM_LITEFORGE: {
-    type: 'testnet', chainId: 4441, rpc: 'https://rpc.testnet.liteforge.zeeve.net/',
-    protocol: '0xE35991de1f2A435e29E70406FA2781b1AffCb168',
-    imageRegistry: '0xAf8Ce29103E1f59feDD49688ff070Ffc2346AF1D',
-    esr: '0x709052Fe77Af543d3d9FE2Ac06a15c635c8D4Be5',
-  },
-  // The PoX 2.0 implementation deployed 2026-11-18, whose compute figures are
-  // whole GFLOPS, on the storage and token of the implementations 1.1
-  // 0xB8f46D2B... and 0x1579b37C... (a DO request is escrowed by the
-  // implementation it was posted through, so only this one is served); the
-  // V3 registry and the ESR of 2026-10-28.
-  POLYGON_AMOY_TESTNET: {
-    type: 'testnet', chainId: 80002, rpc: 'https://polygon-amoy-bor-rpc.publicnode.com',
-    protocol: '0xd1182deA61CDa785C320cdBE5888EaC4178cAAF2',
-    imageRegistry: '0x0C0f52ebd72cd2d2cBe94F385c9e23cec528b706',
-    esr: '0x1DC58496ed1cA66FD1E0b51fA28A9E7451970843',
-  },
-  // The family of 2026-10-14, owned by 0xA247...; the previous PoX 0x29D3eC87...
-  // and V1 registry 0x55e0ad45... are abandoned.
-  ETHEREUM_SEPOLIA: {
-    type: 'testnet', chainId: 11155111, rpc: 'https://sepolia.gateway.tenderly.co',
-    protocol: '0x798975F9FdD90A21Cb11Ac26F1377e1542c58f9c',
-    imageRegistry: '0xa7E43a269E3307cf9d246b07df2B89CAA1b4C42F',
-    esr: '0x9927809B61122B2af3f3b3A3303875e0687b8eE3',
-  },
-};
-// The -unsafe networks: the chain and contracts of the network each is the
-// unsafe variant of, without a CAS.
-for (const [unsafe, sibling] of Object.entries(casConfig.UNSAFE_NETWORKS)) {
-  NETWORKS[unsafe.toUpperCase()] = { ...NETWORKS[sibling.toUpperCase()], type: 'unsafe testnet, no CAS' };
-}
+// The networks' values as this command shows them, from their rows
+// (networks.js), keyed by the row's name in capitals; the state registry of
+// a row is its ESR registry.
+const NETWORKS = Object.fromEntries(networks.ROWS.map((row) => [row.name.toUpperCase(), {
+  type: row.twinOf ? 'unsafe testnet, no CAS' : 'testnet', chainId: row.chainId, rpc: row.rpcUrl,
+  protocol: row.pox, imageRegistry: row.imageRegistry, esr: row.stateRegistry,
+}]));
 
 const IMAGE_REGISTRY_ABI = [
   'function imageDetails(string) view returns (address owner, string ipfsHash, string version, string session, uint256 fee, address rewardAddress, bool validated, bool published, string certPublicKey, string dockerComposeHash, string name)',
@@ -130,9 +88,7 @@ function resolveNetwork(name) {
   name = (name || process.env.ESR_NETWORK || process.env.BLOCKCHAIN_NETWORK || 'BLOXBERG_TESTNET')
     .toUpperCase();
   const net = NETWORKS[name];
-  if (!net) {
-    throw new Error(`Unknown network '${name}'. Known: ${Object.keys(NETWORKS).join(', ')}`);
-  }
+  if (!net) throw new Error(networks.unknownNetwork(name));
   return { name, net };
 }
 
@@ -442,7 +398,7 @@ async function main() {
   printFull(info);
 }
 
-module.exports = { lastLogs, LOG_CHUNK_BLOCKS, sectionEsr, esrQuery };
+module.exports = { lastLogs, LOG_CHUNK_BLOCKS, sectionEsr, esrQuery, resolveNetwork };
 
 if (require.main === module) {
   main().catch((e) => { console.error(`ecld-info: ${e.message}`); process.exit(1); });

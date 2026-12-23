@@ -141,17 +141,17 @@ test('the step of each recorded need', () => {
     ['none', 'write', 'none', 'keep', 'keep', 'stop']);
 });
 
-test('both image_registry.js copies hold recordEpcNeed, which exits 1 when the step fails', () => {
+test('both image_registry.js copies are one file, whose recordEpcNeed (imageRegistry.js) exits 1 when the step fails', () => {
   const read = (runner) => fs.readFileSync(path.join(__dirname, '..', runner, 'run', 'image_registry.js'), 'utf8');
-  const src = read('nodenithy');
-  assert.equal(read('pynithy'), src);
-  const action = src.slice(src.indexOf("if (action === 'recordEpcNeed')"), src.indexOf("if (action === 'setImageCert')"));
-  assert.ok(action.includes('process.env.IPFS_HASH || "", epcUnitsOfSetting(process.env[EPC_SETTING]),'));
+  assert.equal(read('pynithy'), read('nodenithy'));
+  const src = fs.readFileSync(path.join(__dirname, '..', 'imageRegistry.js'), 'utf8');
+  const action = src.slice(src.indexOf("if (action === 'recordEpcNeed')"), src.indexOf("if (action === 'writeKeySet')"));
+  assert.ok(action.includes("env.IPFS_HASH || '', epcUnitsOfSetting(env[EPC_SETTING]),"));
   assert.ok(action.includes("(method, ...args) => imageRegistry.write(method, ...args));"));
   assert.ok(/\} catch \(e\) \{\n\s*console\.error\(`Error: \$\{e\.message\}`\);\n\s*process\.exit\(1\);/.test(action));
 });
 
-test('both runners refuse the setting at the start and record the need after the registration, before the certificate', () => {
+test('both runners refuse the setting at the start and record the need once, after the registration, before the certificate', () => {
   for (const runner of ['nodenithy', 'pynithy']) {
     const src = fs.readFileSync(path.join(__dirname, '..', runner, 'run.js'), 'utf8');
     const main = src.indexOf('const main = async () => {');
@@ -159,10 +159,9 @@ test('both runners refuse the setting at the start and record the need after the
     assert.ok(setting > src.indexOf('"v3" "checkSeeding"`', main), runner);
     assert.ok(setting < src.indexOf('new LocalKubo(', main) && setting < src.indexOf('new LocalRegistry(', main), runner);
     const steps = [...src.matchAll(/"v3" "recordEpcNeed"`, \{ stdio: 'inherit', env: [^\n]*\);\n\s*\} catch \(e\) \{\n\s*process\.exit\(1\);/g)];
-    assert.equal(steps.length, 2, runner);
-    const [twoStep, oneStep] = steps.map((m) => m.index);
-    assert.ok(twoStep > src.indexOf('"v3" "registerImage"`') && twoStep < src.indexOf('uploadToIpfs();', main), runner);
-    assert.ok(twoStep < src.indexOf('"v3" "setImageCert"`'), runner);
-    assert.ok(oneStep < src.indexOf('"registerSecureLockImage"`') && oneStep > src.indexOf('registryEnv.IPFS_HASH = process.env.IPFS_HASH;'), runner);
+    assert.equal(steps.length, 1, runner);
+    const [step] = steps.map((m) => m.index);
+    assert.ok(step > src.indexOf('"v3" "registerImage"`') && step < src.indexOf('uploadToIpfs();', main), runner);
+    assert.ok(step < src.indexOf('"v3" "setImageCert"`'), runner);
   }
 });

@@ -35,8 +35,8 @@ const ENCLAVE_NAME = /^[A-Za-z0-9._-]+$/;
 
 /**
  * @param {string} template the text of build/securelock/Dockerfile.tmpl
- * @param {object} v the build's values: enclaveName, networkType ("mainnet" or
- *   "testnet"), bucket, smartContractAddress, imageRegistryAddress, rpcUrl,
+ * @param {object} v the build's values: enclaveName, networkType ("testnet_cas"
+ *   or "testnet"), bucket, smartContractAddress, imageRegistryAddress, rpcUrl,
  *   chainId, validatorRegistryAddress ("" for none), esrEnvBlock (the ENV line
  *   of the ESR registry, "" without ESR), memory (SCONE_HEAP), nodeFlags (the
  *   node flags, nodeFlags.js) and production (sign --production)

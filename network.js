@@ -11,7 +11,7 @@
 
 'use strict';
 
-const casConfig = require('./cas/config.js');
+const networks = require('./networks.js');
 
 /* Accepts a few spellings per network. Returns the normalised key, the
  * network ({ address, chainId?, unsafe? }) or null, and the known keys; rpcUrl names
@@ -42,14 +42,15 @@ function networkFor({ ECAddress, ECNetworkByChainId }, raw) {
   return { key, network: table[key] || null, known: Object.keys(table) };
 }
 
-/* The -unsafe network a network token names, or whose sibling it names; null
- * when the network has no -unsafe variant. */
+/* The -unsafe network (a twin of networks.js) a network token names, or
+ * whose row it is the twin of; null when the network has no -unsafe
+ * variant. */
 function unsafeVariant(raw) {
-  const key = String(raw || '').trim().replace(/\s+/g, '_');
-  if (casConfig.isUnsafeNetwork(key)) return key;
-  const variant = Object.keys(casConfig.UNSAFE_NETWORKS)
-    .find((name) => casConfig.UNSAFE_NETWORKS[name].toUpperCase() === key.toUpperCase());
-  return variant || null;
+  const row = networks.rowOf(String(raw || '').trim().replace(/\s+/g, '_'));
+  if (row === null) return null;
+  if (row.twinOf) return row.name;
+  const twin = networks.ROWS.find((r) => r.twinOf === row.name);
+  return twin ? twin.name : null;
 }
 
 module.exports = { networkFor, unsafeVariant };

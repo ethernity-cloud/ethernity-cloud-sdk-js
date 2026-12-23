@@ -1,188 +1,86 @@
-// image_registry.js, both copies: every registry write ecld-publish makes
-// (registerImage, setImageCert, addImage of registerSecureLockImage,
+// imageRegistry.js, the actions both run/image_registry.js copies run: every
+// registry write ecld-publish makes (registerImage, setImageCert,
 // changeImageRewardAddress) goes through write(), which simulates the call,
-// then sends it with the node's gas estimate plus 30%, on Polygon also with
-// the pending nonce and the node's gas price plus 10%; no write carries a
-// gas limit or gas price of its own. The script's declarations and its
-// ImageRegistry class are evaluated from its text, without its command-line
-// entry, with ethers' Contract, JsonRpcProvider and Wallet replaced by fakes
-// that record each call.
+// then sends it with the node's gas estimate plus 30%; a call the registry
+// refuses is not sent, and a send that reverts throws. Over the stand-in
+// chain (standin_chain.js) on the bloxberg testnet's row.
 'use strict';
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { ethers } = require('ethers');
+const { cutState, install } = require('./helpers/standin_chain.js');
+const networks = require('../networks.js');
+const { ImageRegistry } = require('../imageRegistry.js');
 
-const ROOT = path.join(__dirname, '..');
-const SCRIPTS = ['nodenithy/run/image_registry.js', 'pynithy/run/image_registry.js'];
+const ROW = networks.rowOf('Bloxberg_Testnet');
 const KEY = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
 const ADDRESS = new ethers.Wallet(KEY).address;
 const OTHER = '0x70997970C51812dc3A010C7d01b50e0d17dc79C8';
 const HASH = 'QmImage';
-const ESTIMATE = 100000;
-const GAS_PRICE = 30000000000;
-const REMOVED = ['addTrustedZoneCert', 'validateSecureLockImageCert', 'addSecureLockAndValidateImageCert'];
+const CERT = '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----';
 
-// The ImageRegistry of `script` for BLOCKCHAIN_NETWORK `network` on a fake
-// chain: `chain` answers the registry's reads by method name, may name a
-// method whose simulation the registry refuses (refuse) and gives the status
-// of every mined transaction (status, 1 when unset). `calls` records the
-// simulations, the estimates, the sends and the nonce reads in order.
-function load(script, network, chain = {}) {
-  const calls = [];
-  const provider = {
-    getTransactionCount: async (address, tag) => {
-      calls.push(['getTransactionCount', address, tag]);
-      return 7;
-    },
-    getGasPrice: async () => ethers.BigNumber.from(GAS_PRICE),
-    waitForTransaction: async () => ({ status: chain.status === undefined ? 1 : chain.status }),
-  };
-  const recorder = (kind, result) => new Proxy({}, {
-    get: (target, method) => async (...args) => {
-      calls.push([kind, method, args]);
-      return result(method);
-    },
-  });
-  class Contract {
-    constructor(address, abi) {
-      this.address = address;
-      this.provider = provider;
-      this.interface = new ethers.utils.Interface(abi);
-      this.callStatic = recorder('callStatic', (method) => {
-        if (chain.refuse === method) throw new Error('call revert exception');
-      });
-      this.estimateGas = recorder('estimateGas', () => ethers.BigNumber.from(ESTIMATE));
-      return new Proxy(this, {
-        get: (target, method) => {
-          if (typeof method !== 'string' || method in target) return target[method];
-          if (chain[method]) return async (...args) => chain[method](...args);
-          return async (...args) => {
-            calls.push(['send', method, args]);
-            return { hash: `0x${calls.length}` };
-          };
-        },
-      });
-    }
-  }
-  class Wallet {
-    constructor(key) {
-      this.address = new ethers.Wallet(key).address;
-    }
-  }
-  const fakeEthers = {
-    BigNumber: ethers.BigNumber,
-    constants: ethers.constants,
-    utils: ethers.utils,
-    Contract,
-    Wallet,
-    providers: { JsonRpcProvider: function JsonRpcProvider() { return provider; } },
-  };
-  const modules = {
-    ethers: { ethers: fakeEthers },
-    web3: {},
-    dotenv: { config() {} },
-    '../../revert.js': require('../revert.js'),
-    '../../registrySeeding.js': require('../registrySeeding.js'),
-    '../../registryEpc.js': require('../registryEpc.js'),
-    fs,
-    path,
-  };
-  const text = fs.readFileSync(path.join(ROOT, script), 'utf8');
-  const entry = text.lastIndexOf('(async () => {');
-  assert.ok(entry > 0, `${script} has no command-line entry`);
-  const ImageRegistry = new Function('require', 'process', '__dirname', `${text.slice(0, entry)}\nreturn ImageRegistry;`)(
-    (name) => modules[name],
-    { env: { PRIVATE_KEY: KEY, BLOCKCHAIN_NETWORK: network } },
-    path.join(ROOT, path.dirname(script)),
-  );
-  const registry = new ImageRegistry();
-  assert.ok(registry.imageRegistryContract, `${script}: the registry contract was not made`);
-  return { registry, calls };
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecld-registry-writes-'));
+const CHAIN = path.join(dir, 'chain.json');
+install(ethers, CHAIN);
+test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+// A chain of the cut's row where `change` was made to its state.
+function chain(change = () => {}) {
+  const state = cutState({ [ADDRESS]: 10n ** 18n });
+  change(state, state.registries[ROW.imageRegistry.toLowerCase()]);
+  fs.writeFileSync(CHAIN, JSON.stringify(state));
 }
+const state = () => JSON.parse(fs.readFileSync(CHAIN, 'utf8'));
 
-// The calls of `calls` that reach the chain for a write: its simulation, its
-// estimate and its send, with the send's overrides as plain numbers.
-function writes(calls) {
-  return calls.filter(([kind]) => kind !== 'getTransactionCount').map(([kind, method, args]) => {
-    if (kind !== 'send') return [kind, method, args];
-    const overrides = args[args.length - 1];
-    const plain = Object.fromEntries(Object.entries(overrides).map(([k, v]) => [k, ethers.BigNumber.isBigNumber(v) ? v.toNumber() : v]));
-    return [kind, method, [...args.slice(0, -1), plain]];
-  });
-}
-
-// The estimate plus 30%.
-const WITH_ESTIMATE = { gasLimit: 130000 };
-
-test('image_registry.js has no write of a fixed gas limit or gas price', () => {
-  for (const script of SCRIPTS) {
-    const text = fs.readFileSync(path.join(ROOT, script), 'utf8');
-    assert.doesNotMatch(text, /\bGAS\b|\bGAS_PRICE\b|\bgas\s*:|\bgasPrice\s*:/, script);
-    const { registry } = load(script, 'Bloxberg_Testnet');
-    for (const method of REMOVED) assert.equal(registry[method], undefined, `${script} ${method}`);
-  }
+test('a registration, the certificate and the reward address are simulated, estimated and sent with the estimate plus 30%', async () => {
+  chain();
+  const registry = new ImageRegistry(ROW, KEY);
+  assert.equal(await registry.registerImage(HASH, 'demo', 'QmCompose', 'demo_SECURELOCK_V3_testnet_2', '5', '/p2p/QmPeer'), true);
+  assert.equal(await registry.setImageCert(HASH, CERT, 0), true);
+  await registry.setRewardAddress(HASH, OTHER);
+  const s = state();
+  assert.deepEqual(s.sent.map((t) => [t.method, t.status, t.args]), [
+    ['registerImage', 1, [HASH, 'v3', 'demo', 'QmCompose', 'demo_SECURELOCK_V3_testnet_2', 5, '/p2p/QmPeer']],
+    ['setImageCert', 1, [HASH, CERT]],
+    ['changeImageRewardAddress', 1, [HASH, OTHER]],
+  ]);
+  assert.deepEqual(s.reads.filter((m) => ['registerImage', 'setImageCert', 'changeImageRewardAddress'].includes(m)),
+    ['registerImage', 'registerImage', 'setImageCert', 'setImageCert', 'changeImageRewardAddress', 'changeImageRewardAddress']);
+  const image = s.registries[ROW.imageRegistry.toLowerCase()].images[HASH];
+  assert.deepEqual([image.owner, image.fee, image.cert, image.rewardAddress], [ADDRESS, 5, CERT, OTHER]);
 });
 
-test('the securelock with its certificate (addImage, V1 registry) is simulated, then sent with the estimate plus 30%', async () => {
-  for (const script of SCRIPTS) {
-    const { registry, calls } = load(script, 'Bloxberg_Mainnet');
-    await registry.addSecureLockImageCert('CERT', HASH, 'demo', 'v3', 'QmCompose', 'session', '0');
-    const args = [HASH, 'CERT', 'v3', 'demo', 'QmCompose', 'session', '0'];
-    assert.deepEqual(writes(calls), [
-      ['callStatic', 'addImage', args],
-      ['estimateGas', 'addImage', args],
-      ['send', 'addImage', [...args, WITH_ESTIMATE]],
-    ], script);
-  }
+test('a hash this wallet registered with the same name, compose and session is left as it is; another is refused', async () => {
+  chain();
+  const registry = new ImageRegistry(ROW, KEY);
+  await registry.registerImage(HASH, 'demo', 'QmCompose', 'session', '0', '');
+  assert.equal(await registry.registerImage(HASH, 'demo', 'QmCompose', 'session', '0', ''), false);
+  await assert.rejects(registry.registerImage(HASH, 'demo', 'QmOther', 'session', '0', ''),
+    { message: `${HASH} is registered with compose QmCompose, and this publish has compose QmOther; run ecld-build to publish a new version` });
+  assert.equal(state().sent.length, 1);
 });
 
-test('on Polygon a write also carries the pending nonce and the node gas price plus 10%', async () => {
-  for (const script of SCRIPTS) {
-    const { registry, calls } = load(script, 'Polygon_Amoy_Testnet', {
-      imageDetails: async () => ({ owner: ethers.constants.AddressZero }),
-      imageNameOwner: async () => ethers.constants.AddressZero,
-    });
-    assert.equal(await registry.registerImage(HASH, 'demo', 'QmCompose', 'session', '5', '/ip4/127.0.0.1/tcp/4001'), true);
-    const args = [HASH, 'v3', 'demo', 'QmCompose', 'session', 5, '/ip4/127.0.0.1/tcp/4001'];
-    assert.deepEqual(writes(calls), [
-      ['callStatic', 'registerImage', args],
-      ['estimateGas', 'registerImage', args],
-      ['send', 'registerImage', [...args, { ...WITH_ESTIMATE, nonce: 7, gasPrice: 33000000000 }]],
-    ], script);
-    assert.deepEqual(calls.filter(([kind]) => kind === 'getTransactionCount'), [['getTransactionCount', ADDRESS, 'pending']], script);
-  }
+test('a name another wallet owns is refused before anything is sent', async () => {
+  chain((s, registry) => { registry.nameOwners.demo = OTHER; });
+  await assert.rejects(new ImageRegistry(ROW, KEY).registerImage(HASH, 'demo', 'QmCompose', 'session', '0', ''),
+    { message: `the image name demo belongs to ${OTHER}; publish under another PROJECT_NAME` });
+  assert.deepEqual(state().sent, []);
 });
 
-test('the certificate of a registered image and the reward address are written the same way', async () => {
-  for (const script of SCRIPTS) {
-    const { registry, calls } = load(script, 'Bloxberg_Testnet', {
-      imageDetails: async () => ({ owner: ADDRESS, certPublicKey: '' }),
-      getRewardAddress: async () => ADDRESS,
-    });
-    assert.equal(await registry.setImageCert(HASH, 'CERT', 0), true);
-    await registry.setRewardAddress(HASH, OTHER);
-    assert.deepEqual(writes(calls), [
-      ['callStatic', 'setImageCert', [HASH, 'CERT']],
-      ['estimateGas', 'setImageCert', [HASH, 'CERT']],
-      ['send', 'setImageCert', [HASH, 'CERT', WITH_ESTIMATE]],
-      ['callStatic', 'changeImageRewardAddress', [HASH, OTHER]],
-      ['estimateGas', 'changeImageRewardAddress', [HASH, OTHER]],
-      ['send', 'changeImageRewardAddress', [HASH, OTHER, WITH_ESTIMATE]],
-    ], script);
-  }
+test('a send mined with status 0 throws, naming the method and the transaction', async () => {
+  chain((s) => { s.revertSends = ['registerImage']; });
+  await assert.rejects(new ImageRegistry(ROW, KEY).registerImage(HASH, 'demo', 'QmCompose', 'session', '0', ''),
+    /^Error: (registerImage reverted \(0x[0-9a-f]{64}\)|transaction failed)/);
+  assert.deepEqual(state().sent.map((t) => [t.method, t.status]), [['registerImage', 0]]);
 });
 
-test('a write the registry refuses is not sent, and one that reverts throws', async () => {
-  for (const script of SCRIPTS) {
-    const refused = load(script, 'Bloxberg_Mainnet', { refuse: 'addImage' });
-    await assert.rejects(refused.registry.addSecureLockImageCert('CERT', HASH, 'demo', 'v3', 'QmCompose', 'session', '0'),
-      /^Error: the image registry refuses addImage: call revert exception$/);
-    assert.deepEqual(refused.calls.map(([kind, method]) => [kind, method]), [['callStatic', 'addImage']], script);
-    const reverted = load(script, 'Bloxberg_Mainnet', { status: 0 });
-    await assert.rejects(reverted.registry.addSecureLockImageCert('CERT', HASH, 'demo', 'v3', 'QmCompose', 'session', '0'),
-      /^Error: addImage reverted \(0x3\)$/);
-  }
+test('a write the registry refuses is not sent, with the registry\'s reason', async () => {
+  chain((s, registry) => { registry.maximumFee = 15; });
+  await assert.rejects(new ImageRegistry(ROW, KEY).registerImage(HASH, 'demo', 'QmCompose', 'session', '16', ''),
+    { message: 'the image registry refuses registerImage: Fee above maximum' });
+  assert.deepEqual(state().sent, []);
 });

@@ -83,14 +83,14 @@ test('the refusal names the registry, seedingOpen() and SeedingOpen()', () => {
   assert.ok(text.includes('SeedingOpen()'));
 });
 
-test('both image_registry.js copies are one file, whose checkSeeding exits 1 on a seeding registry and on an unread answer', () => {
+test('both image_registry.js copies are one file, whose checkSeeding (imageRegistry.js) exits 1 on a seeding registry and on an unread answer', () => {
   const read = (runner) => fs.readFileSync(path.join(__dirname, '..', runner, 'run', 'image_registry.js'), 'utf8');
-  const src = read('nodenithy');
-  assert.equal(read('pynithy'), src);
-  const action = src.slice(src.indexOf("if (action === 'checkSeeding')"), src.indexOf("if (action === 'isV2')"));
-  assert.ok(action.includes('seeding = await seedingOpen(imageRegistry.provider, IMAGE_REGISTRY_ADDRESS);'));
+  assert.equal(read('pynithy'), read('nodenithy'));
+  const src = fs.readFileSync(path.join(__dirname, '..', 'imageRegistry.js'), 'utf8');
+  const action = src.slice(src.indexOf("if (action === 'checkSeeding')"), src.indexOf("if (action === 'registerImage')"));
+  assert.ok(action.includes('seeding = await seedingOpen(imageRegistry.provider, registryAddress);'));
   assert.ok(/\} catch \(e\) \{\n[^\n]*is seeding[^\n]*\n\s*process\.exit\(1\);/.test(action));
-  assert.ok(/if \(seeding\) \{\n[^\n]*seedingRefusal\(IMAGE_REGISTRY_ADDRESS\)[^\n]*\n\s*process\.exit\(1\);/.test(action));
+  assert.ok(/if \(seeding\) \{\n[^\n]*seedingRefusal\(registryAddress\)[^\n]*\n\s*process\.exit\(1\);/.test(action));
 });
 
 test('both runners read checkSeeding at the start of the publish, before the Kubo or the registry container starts', () => {

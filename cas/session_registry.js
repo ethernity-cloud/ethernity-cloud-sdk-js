@@ -13,7 +13,7 @@
 // v3/run/register_session.py and the Python SDK's session_registry.py.
 //
 // The rules are posted in the form of the registry's `rules`, which the
-// caller names (cas/config.js SESSION_RULES_FORM): 1, the flat form (one
+// caller names (networks.js rulesForm): 1, the flat form (one
 // measurement list for the session), or 2, the per-service form (the
 // measurements of each service of the body's `services:`). Before the body is
 // pinned, the registry's RULES_FORM() is read (a revert is form 1, the
@@ -67,18 +67,20 @@ function yamlList(text) {
   return t.split(',').map((x) => x.trim().replace(/^["']|["']$/g, '')).filter((x) => x);
 }
 
-// The session's name and the SessionRules the registry stores beside it.
+// The session's name and the SessionRules the registry stores beside it. A
+// securelock session admits a production enclave alone: debugAllowed is
+// false whatever the body tolerates.
 function parseNameAndRules(text) {
   let name = '';
   let tolerate = [], ignoreAdvisories = [], mrenclaves = [];
-  let minIsvSvn = 0, debugAllowed = false, skipQuoteVerification = false;
+  let minIsvSvn = 0, skipQuoteVerification = false;
+  const debugAllowed = false;
   for (const raw of text.split('\n')) {
     const line = raw.trim();
     if (!name && line.startsWith('name:')) {
       name = line.slice('name:'.length).trim().replace(/^["']|["']$/g, '');
     } else if (line.startsWith('tolerate:')) {
       tolerate = yamlList(line.slice('tolerate:'.length));
-      debugAllowed = tolerate.some((t) => t.toLowerCase().includes('debug'));
     } else if (line.startsWith('ignore_advisories:')) {
       ignoreAdvisories = yamlList(line.slice('ignore_advisories:'.length));
     } else if (line.startsWith('mrenclaves:')) {
@@ -198,7 +200,7 @@ async function requireForm(reg, form) {
     throw new Error(`SessionRegistry ${reg.address} answers RULES_FORM ${stated}, which is no form`);
   }
   if (stated !== form) {
-    throw new Error(`SessionRegistry ${reg.address} answers rules form ${stated}, not the configured ${form} (SESSION_RULES_FORM)`);
+    throw new Error(`SessionRegistry ${reg.address} answers rules form ${stated}, not the network's ${form}`);
   }
 }
 

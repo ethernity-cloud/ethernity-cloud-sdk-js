@@ -2,13 +2,11 @@ const fs = require('fs');
 const { execSync, execFileSync } = require('child_process');
 require('dotenv').config();
 const readline = require('readline');
-const forge = require('node-forge');
-const axios = require('axios');
-const https = require('https');
 const casConfig = require('../cas/config.js');
 const casResolver = require('../cas/resolver.js');
 const sessionRegistry = require('../cas/session_registry.js');
-const { LocalKubo, ownEndpoint, exitOnInterrupt, pinOnPublicApi } = require('../localKubo.js');
+const networks = require('../networks.js');
+const { LocalKubo, ownEndpoint, exitOnInterrupt } = require('../localKubo.js');
 const { LocalRegistry, recordedSecurelockBuild, servedDigest, composeAgainst, buildGateRefusal } = require('../localRegistry.js');
 const { EPC_SETTING, epcUnitsOfSetting } = require('../registryEpc.js');
 const registryKeySet = require('../registryKeySet.js');
@@ -66,17 +64,22 @@ const writeEnv = (key, value) => {
     fs.writeFileSync(envFile, envContent);
 };
 
-let templateName = process.env.TRUSTED_ZONE_IMAGE || 'etny-pynithy-testnet';
+// The project's network (networks.js): a name of no row ends the publish
+// with the list of the rows and the 1.x line.
+const row = networks.rowOf(process.env.BLOCKCHAIN_NETWORK);
+if (row === null) {
+    console.error(`Error: ${networks.unknownNetwork(process.env.BLOCKCHAIN_NETWORK)}`);
+    process.exit(1);
+}
+const templateName = networks.trustedzoneOf(row, 'Pynithy');
 
-const isMainnet = casConfig.isMainnetNetwork(process.env.BLOCKCHAIN_NETWORK);
-// Mainnet enclaves are provisioned by the Scontain CAS. A testnet template
-// with a SessionRegistry is CAS-attested by the ethernity-cas validator set:
-// the session is registered on-chain, the enclave is provisioned from a
-// validator, and the certificate comes out of the CAS session. Every other
-// testnet's enclaves self-sign from MR_ENCLAVE and register no session.
-const cas = casConfig.casProvisioned(templateName, isMainnet);
-const casTestnet = !isMainnet && cas;
-const casChain = casConfig.CHAIN[templateName] || {};
+// A row with a SessionRegistry is CAS-attested by the ethernity-cas
+// validator set: the session is registered on-chain, the enclave is
+// provisioned from a validator, and the certificate comes out of the CAS
+// session. A twin's enclaves self-sign from MR_ENCLAVE and register no
+// session.
+const cas = casConfig.casProvisioned(row);
+const casTestnet = cas;
 // An -unsafe network is a self-signing testnet whose compose carries no LAS;
 // its securelock is registered as <project>-unsafe.
 const unsafe = casConfig.isUnsafeNetwork(process.env.BLOCKCHAIN_NETWORK);
@@ -350,13 +353,6 @@ const main = async () => {
             const regex = new RegExp(`__${key}__`, 'g');
             content = content.replace(regex, value);
         }
-        // The session's attestation rules for this network: a debug-signed
-        // enclave and every Intel advisory are tolerated on a testnet only
-        // (cas/config.js sessionAttestation).
-        const attestation = casConfig.sessionAttestation(process.env.BLOCKCHAIN_NETWORK);
-        content = content
-            .replace(/__TOLERATE__/g, attestation.tolerate)
-            .replace(/__IGNORE_ADVISORIES__/g, attestation.ignoreAdvisories);
 
         fs.writeFileSync(outputFile, content);
         // console.log(`Contents of ${outputFile}:`);
@@ -371,218 +367,43 @@ const main = async () => {
         }
     };
 
-    // const ENCLAVE_NAME_SECURELOCK = generateEnclaveName(process.env.ENCLAVE_NAME_SECURELOCK);
     const ENCLAVE_NAME_SECURELOCK = process.env.ENCLAVE_NAME_SECURELOCK;
-    // const PREDECESSOR_NAME_SECURELOCK = generateEnclaveName(`PREDECESSOR_SECURELOCK_${process.env.VERSION}_${process.env.PROJECT_NAME}`);
-
     console.log(`\nENCLAVE_NAME_SECURELOCK: ${ENCLAVE_NAME_SECURELOCK}`);
-    // console.log(`PREDECESSOR_NAME_SECURELOCK: ${PREDECESSOR_NAME_SECURELOCK}`);
-    // writeEnv('PREDECESSOR_NAME_SECURELOCK', PREDECESSOR_NAME_SECURELOCK);
-
-    process.env.ENCLAVE_NAME_SECURELOCK = ENCLAVE_NAME_SECURELOCK;
-    const envPredecessor = process.env.PREDECESSOR_HASH_SECURELOCK || 'EMPTY';
-    let PREDECESSOR_HASH_SECURELOCK = 'EMPTY';
-    let PREDECESSOR_PROJECT_NAME = 'EMPTY';
-    let PREDECESSOR_VERSION = 'EMPTY';
-    if (envPredecessor !== 'EMPTY') {
-        PREDECESSOR_HASH_SECURELOCK = envPredecessor.split("$$$%$")[0];
-        PREDECESSOR_PROJECT_NAME = process.env.PREDECESSOR_HASH_SECURELOCK.split("$$$%$")[1];
-        PREDECESSOR_VERSION = process.env.PREDECESSOR_HASH_SECURELOCK.split("$$$%$")[2];
-    }
-
-    console.log(`PREDECESSOR_HASH_SECURELOCK: ${PREDECESSOR_HASH_SECURELOCK}`);
-    console.log(`PREDECESSOR_PROJECT_NAME: ${PREDECESSOR_PROJECT_NAME}`);
-    console.log(`PREDECESSOR_VERSION: ${PREDECESSOR_VERSION}`);
     console.log(`MRENCLAVE_SECURELOCK: ${process.env.MRENCLAVE_SECURELOCK}`);
-    console.log(`ENCLAVE_NAME_SECURELOCK: ${ENCLAVE_NAME_SECURELOCK}`);
-
-    if (PREDECESSOR_HASH_SECURELOCK !== 'EMPTY' && PREDECESSOR_PROJECT_NAME !== process.env.PROJECT_NAME && PREDECESSOR_VERSION !== process.env.VERSION) {
-        PREDECESSOR_HASH_SECURELOCK = 'EMPTY';
-    }
 
     const replacementsSecurelock = {
-        PREDECESSOR: PREDECESSOR_HASH_SECURELOCK === 'EMPTY' ? `# predecessor: ${PREDECESSOR_HASH_SECURELOCK}` : `predecessor: ${PREDECESSOR_HASH_SECURELOCK}`,
         MRENCLAVE: process.env.MRENCLAVE_SECURELOCK,
         ENCLAVE_NAME: ENCLAVE_NAME_SECURELOCK,
-        ESR_ENVIRONMENT: casConfig.esrSessionEnvironment(process.env)
+        ESR_ENVIRONMENT: casConfig.esrSessionEnvironment(process.env, row)
     };
     if (cas) {
         processYamlTemplate('etny-securelock-test.yaml.tpl', 'etny-securelock-test.yaml', replacementsSecurelock);
     }
 
-    // Where the session goes depends on who provisions the securelock. On a
-    // CAS-attested testnet it is registered ON-CHAIN in the ethernity-cas
-    // SessionRegistry, which the validator set reads and which accepts no
-    // POST. That happens once the image is registered, below: the
+    // On a CAS-attested row the session is registered ON-CHAIN in the
+    // ethernity-cas SessionRegistry, which the validator set reads and which
+    // accepts no POST. That happens once the image is registered, below: the
     // SessionRegistry takes a securelock session only from the wallet that
     // owns the image name. The publish then waits until the validators serve
-    // it, because the public-key harvest provisions the enclave from them. On
-    // mainnet it is registered with the Scontain CAS. A self-signing testnet
-    // has none: a CAS-issued certificate would not match the key the enclave
-    // derives.
+    // it, because the public-key harvest provisions the enclave from them. A
+    // twin has none: a CAS-issued certificate would not match the key the
+    // enclave derives.
     const registerSessionOnChain = async () => {
         const registered = await sessionRegistry.register(
-            casChain.rpcUrl, casChain.chainId, casConfig.SESSION_REGISTRY[templateName],
-            casConfig.SESSION_RULES_FORM[templateName],
+            row.rpcUrl, row.chainId, row.sessionRegistry, row.rulesForm,
             process.env.PRIVATE_KEY, fs.readFileSync('etny-securelock-test.yaml'),
             ipfsApi, '', ipfsToken);
         if (localKubo) await localKubo.provide(registered.cid);
         if (registered.registered) {
             console.log(`\t✔  Session ${registered.name} registered on-chain (body ${registered.cid})`);
-            await sessionRegistry.waitVisible(
-                casChain.rpcUrl, casConfig.SESSION_REGISTRY[templateName], registered.name, registered.hash);
+            await sessionRegistry.waitVisible(row.rpcUrl, row.sessionRegistry, registered.name, registered.hash);
         } else {
             console.log(`\t✔  Session ${registered.name} already registered on-chain with this body (${registered.hash})`);
         }
     };
     if (!cas) {
         console.log(`\t✔  ${process.env.BLOCKCHAIN_NETWORK}: no CAS session; the securelock self-signs from MR_ENCLAVE`);
-    } else if (!casTestnet) {
-    // don't generate new keys if PREDECESSOR_HASH_SECURELOCK is not empty and the key.pem and cert.pem files exist
-    if (PREDECESSOR_HASH_SECURELOCK !== 'EMPTY' && fs.existsSync('key.pem') && fs.existsSync('cert.pem')) {
-        console.log("Skipping key pair generation and certificate creation.");
-        console.log("Using existing key.pem and cert.pem files.");
-    } else {
-        // Generate a keypair and create an X.509v3 certificate
-        const pki = forge.pki;
-        const keys = pki.rsa.generateKeyPair(4096);
-        const cert = pki.createCertificate();
-
-        cert.publicKey = keys.publicKey;
-        cert.serialNumber = '01';
-        cert.validity.notBefore = new Date();
-        cert.validity.notBefore.setFullYear(cert.validity.notBefore.getFullYear() - 1);
-        cert.validity.notAfter = new Date();
-        cert.validity.notAfter.setFullYear(cert.validity.notBefore.getFullYear() + 2);
-
-        const attrs = [
-            {
-                name: 'countryName',
-                value: 'AU'
-            },
-            {
-                shortName: 'ST',
-                value: 'Some-State'
-            },
-            {
-                name: 'organizationName',
-                value: process.env.ENCLAVE_NAME_SECURELOCK || 'Internet Widgits Pty Ltd'
-            }
-        ];
-        cert.setSubject(attrs);
-        cert.setIssuer(attrs);
-
-        cert.setExtensions([
-            {
-                name: 'subjectKeyIdentifier'
-            },
-            {
-                name: 'authorityKeyIdentifier',
-                keyIdentifier: true
-            },
-            {
-                name: 'basicConstraints',
-                cA: true,
-                critical: true
-            }
-        ]);
-
-
-        // TOdo: use same certificate for future entryes
-        // Self-sign certificate
-        cert.sign(keys.privateKey, forge.md.sha256.create());
-
-        // PEM-format keys and cert
-        const privateKeyPem = pki.privateKeyToPem(keys.privateKey, 72, { type: 'pkcs8' });
-        const certPem = pki.certificateToPem(cert);
-
-        // Write to files
-        fs.writeFileSync('key.pem', privateKeyPem);
-        fs.writeFileSync('cert.pem', certPem);
-
-        console.log("# Generated cert.pem and key.pem files");
-
-
     }
-    // Read the certificate and key files
-    const certFile = fs.readFileSync('cert.pem');
-    const keyFile = fs.readFileSync('key.pem');
-    const data = fs.readFileSync('etny-securelock-test.yaml');
-
-    // Create an HTTPS agent with the certificate and key
-    const agent = new https.Agent({
-        cert: certFile,
-        key: keyFile,
-        rejectUnauthorized: false, // This is equivalent to the `-k` option in curl
-        secureProtocol: 'TLSv1_2_method' // Ensure using TLSv1.2
-    });
-    // Perform the POST request
-    await axios.post('https://scone-cas.cf:8081/session', data, {
-        httpsAgent: agent,
-        headers: {
-            'Content-Type': 'application/octet-stream'
-        }
-    })
-        .then(response => {
-            fs.writeFileSync('predecessor.json', JSON.stringify(response.data, null, 2));
-            console.log("# Updated session file for securelock and saved to predecessor.json");
-            // console.log("predecessor.json:"+JSON.stringify(response.data, null, 2));
-            const pred = response.data.hash || 'EMPTY';
-            if (pred !== 'EMPTY') {
-                process.env.PREDECESSOR_HASH_SECURELOCK = `${pred}$$$%$${process.env.PROJECT_NAME}$$$%$${process.env.VERSION}` || 'EMPTY';
-                writeEnv('PREDECESSOR_HASH_SECURELOCK', process.env.PREDECESSOR_HASH_SECURELOCK);
-            } else {
-                process.env.PREDECESSOR_HASH_SECURELOCK = 'EMPTY';
-                writeEnv('PREDECESSOR_HASH_SECURELOCK', process.env.PREDECESSOR_HASH_SECURELOCK);
-            }
-
-            if (process.env.PREDECESSOR_HASH_SECURELOCK === 'EMPTY') {
-                console.log("Error: Could not update session file for securelock");
-                console.log("Please change the name/version of your project (using ecld-init or by editing .env file) and run the scripts again. Exiting.");
-                process.exit(1);
-            }
-            console.log()
-            console.log("Scone CAS registration successful.");
-            console.log()
-        })
-        .catch(error => {
-            console.log("Scone CAS error: ", error);
-            console.log("Error: Could not update session file for securelock");
-            console.log("Please change the name/version of your project (using ecld-init or by editing .env file) and run the scripts again. Exiting.");
-            process.exit(1);
-        });
-    }
-
-
-    // const ENCLAVE_NAME_TRUSTEDZONE = generateEnclaveName(process.env.ENCLAVE_NAME_TRUSTEDZONE);
-    // const PREDECESSOR_NAME_TRUSTEDZONE = generateEnclaveName(`PREDECESSOR_TRUSTEDZONE_${process.env.VERSION}_${process.env.PROJECT_NAME}`);
-
-
-
-    // console.log(`\ENCLAVE_NAME_TRUSTEDZONE: ${ENCLAVE_NAME_TRUSTEDZONE}`);
-    // console.log(`PREDECESSOR_NAME_TRUSTEDZONE: ${PREDECESSOR_NAME_TRUSTEDZONE}`);
-    // writeEnv('PREDECESSOR_NAME_TRUSTEDZONE', PREDECESSOR_NAME_TRUSTEDZONE);
-
-    // process.env.ENCLAVE_NAME_TRUSTEDZONE = ENCLAVE_NAME_TRUSTEDZONE;
-
-    // const PREDECESSOR_HASH_TRUSTEDZONE = process.env[PREDECESSOR_NAME_TRUSTEDZONE] || 'EMPTY';
-
-    // console.log(`PREDECESSOR_HASH_TRUSTEDZONE: ${PREDECESSOR_HASH_TRUSTEDZONE}`);
-    // console.log(`MRENCLAVE_TRUSTEDZONE: ${process.env.MRENCLAVE_TRUSTEDZONE}`);
-    // console.log(`ENCLAVE_NAME_TRUSTEDZONE: ${ENCLAVE_NAME_TRUSTEDZONE}`);
-
-    // const replacementsTrustedzone = {
-    //     PREDECESSOR: PREDECESSOR_HASH_TRUSTEDZONE === 'EMPTY' ? `# predecessor: ${PREDECESSOR_HASH_TRUSTEDZONE}` : `predecessor: ${PREDECESSOR_HASH_TRUSTEDZONE}`,
-    //     MRENCLAVE: process.env.MRENCLAVE_TRUSTEDZONE,
-    //     ENCLAVE_NAME: ENCLAVE_NAME_TRUSTEDZONE,
-    //     MRENCLAVE_VALIDATOR: process.env.MRENCLAVE_VALIDATOR
-    // };
-
-    // processYamlTemplate('etny-trustedzone-test.yaml.tpl', 'etny-trustedzone-test.yaml', replacementsTrustedzone);
-
-    // revert 'docker-compose.yml', 'docker-compose-final.yml' to the backed up ones from 'docker-compose.yml.tmpl', 'docker-compose-final.yml.tmpl'
-
-
 
     console.log("# Update docker-compose files");
 
@@ -597,8 +418,8 @@ const main = async () => {
     let publishedCasAddr = null;
     let trustedZoneSession = null;
     if (casTestnet) {
-        casAddr = await casResolver.casAddressFor(casChain.rpcUrl, casConfig.VALIDATOR_REGISTRY[templateName]);
-        publishedCasAddr = await casResolver.publishedCasAddress(casChain.rpcUrl, casConfig.VALIDATOR_REGISTRY[templateName]);
+        casAddr = await casResolver.casAddressFor(row.rpcUrl, row.validatorRegistry);
+        publishedCasAddr = await casResolver.publishedCasAddress(row.rpcUrl, row.validatorRegistry);
         console.log(`\t✔  CAS for this network: ${casAddr} (the published compose names ${publishedCasAddr})`);
         trustedZoneSession = execSync(`node ./image_registry.js "${process.env.BLOCKCHAIN_NETWORK}" ${templateName} "v3" "getTrustedZoneSession"`).toString().trim();
         if (!trustedZoneSession) {
@@ -662,56 +483,35 @@ const main = async () => {
         console.log();
     });
 
-    // let PUBLIC_KEY_SECURELOCK_RES = execSync(`docker-compose run etny-securelock 2>/dev/null | grep -v Creating | grep -v Pulling | grep -v latest | grep -v Digest | sed 's/.*PUBLIC_KEY:\\s*//' | tr -d '\\r'`).toString().trim();
-
-
     // The image and its compose go out before the certificate is extracted,
     // whichever way it is: the extraction service fetches them by these CIDs.
-    // On a two-step registry (ECImageRegistryV2 and later) the wallet records
-    // the image first (registerImage, with the publish's node), under the
-    // CIDs the upload gives, hashed before anything is stored. On
-    // ECImageRegistryV3 that binds the image name to this wallet before the
-    // upload, the session registration or anything else discloses it. The
-    // bootnode's mirror then pins the image and the extraction service queues
-    // it from the chain; the certificate is written below by the same wallet
-    // (setImageCert). A V1 registry takes both in one addImage call.
-    const registryV2 = execSync(`node ${runDir}/image_registry.js "${process.env.BLOCKCHAIN_NETWORK}" "${securelock}" "v3" "isV2"`, { env: { ...process.env, PROJECT_NAME: securelock } }).toString().trim() === 'true';
+    // The wallet records the image first (registerImage, with the publish's
+    // node), under the CIDs the upload gives, hashed before anything is
+    // stored: that binds the image name to this wallet before the upload, the
+    // session registration or anything else discloses it. The bootnode's
+    // mirror then pins the image and the extraction service queues it from
+    // the chain; the certificate is written below by the same wallet
+    // (setImageCert).
     let ipfsPeer = '';
-    if (registryV2) {
-        hashForIpfs();
-        if (localKubo) ipfsPeer = await localKubo.peerMultiaddr();
-        execSync(`node ${runDir}/image_registry.js "${process.env.BLOCKCHAIN_NETWORK}" "${securelock}" "v3" "registerImage"`, { stdio: "inherit", env: { ...process.env, PROJECT_NAME: securelock, IPFS_PEER: ipfsPeer } });
-        // From here the registered image's source is this Kubo, until its
-        // certificate is on chain.
-        if (localKubo) localKubo.serving = true;
-        // The image's EPC need (ECLD_EPC_MIB), written once, after the
-        // registration and before the certificate; image_registry.js
-        // recordEpcNeed prints why it ends the publish.
-        try {
-            execSync(`node ${runDir}/image_registry.js "${process.env.BLOCKCHAIN_NETWORK}" "${securelock}" "v3" "recordEpcNeed"`, { stdio: 'inherit', env: { ...process.env, PROJECT_NAME: securelock } });
-        } catch (e) {
-            process.exit(1);
-        }
+    hashForIpfs();
+    if (localKubo) ipfsPeer = await localKubo.peerMultiaddr();
+    execSync(`node ${runDir}/image_registry.js "${process.env.BLOCKCHAIN_NETWORK}" "${securelock}" "v3" "registerImage"`, { stdio: "inherit", env: { ...process.env, PROJECT_NAME: securelock, IPFS_PEER: ipfsPeer } });
+    // From here the registered image's source is this Kubo, until its
+    // certificate is on chain.
+    if (localKubo) localKubo.serving = true;
+    // The image's EPC need (ECLD_EPC_MIB), written once, after the
+    // registration and before the certificate; image_registry.js
+    // recordEpcNeed prints why it ends the publish.
+    try {
+        execSync(`node ${runDir}/image_registry.js "${process.env.BLOCKCHAIN_NETWORK}" "${securelock}" "v3" "recordEpcNeed"`, { stdio: 'inherit', env: { ...process.env, PROJECT_NAME: securelock } });
+    } catch (e) {
+        process.exit(1);
     }
     uploadToIpfs();
     const registryEnv = { ...process.env, PROJECT_NAME: securelock, IPFS_PEER: ipfsPeer };
-    if (registryV2 && localKubo) {
+    if (localKubo) {
         await localKubo.provide(process.env.IPFS_HASH);
         await localKubo.provide(process.env.IPFS_DOCKER_COMPOSE_HASH);
-    } else if (!registryV2 && localKubo) {
-        // On a V1 registry nothing is recorded before the certificate, so the
-        // bootnode's mirror pins nothing from this Kubo, and the certificate
-        // extraction service and the nodes, which fetch from the bootnode,
-        // would wait on an image it never receives: the compose and the image
-        // are pinned on the public API, which fetches them from this Kubo over
-        // the connection it holds. The pin takes a token (IPFS_TOKEN); without
-        // one the publish stops here, before anything is on chain.
-        try {
-            pinOnPublicApi([process.env.IPFS_DOCKER_COMPOSE_HASH, process.env.IPFS_HASH], process.env.IPFS_TOKEN);
-        } catch (e) {
-            console.error(`Error: ${e.message}`);
-            process.exit(1);
-        }
     }
     if (casTestnet) await registerSessionOnChain();
 
@@ -760,7 +560,7 @@ const main = async () => {
         } else {
             console.log("\nGenerating certificates using the Ethernity Cloud signing service...\n");
             console.log(`ENCLAVE_NAME_SECURELOCK: ${ENCLAVE_NAME_SECURELOCK}`);
-            execSync(`node ./public_key_service.js --enclave_name "${securelock}" --protocol_version "v3" --network "${process.env.BLOCKCHAIN_NETWORK}" --template_version "${process.env.VERSION}"${registryV2 ? ' --chain-registered' : ''}`, { stdio: 'inherit' });
+            execSync(`node ./public_key_service.js --enclave_name "${securelock}" --protocol_version "v3" --network "${process.env.BLOCKCHAIN_NETWORK}" --template_version "${process.env.VERSION}" --chain-registered`, { stdio: 'inherit' });
             PUBLIC_KEY_SECURELOCK_RES = fs.readFileSync('PUBLIC_KEY.txt', 'utf8').trim();
             harvestOutput = PUBLIC_KEY_SECURELOCK_RES;
             console.log(`PUBLIC_KEY_SECURELOCK_RES: ${PUBLIC_KEY_SECURELOCK_RES}`);
@@ -825,93 +625,34 @@ const main = async () => {
     fs.copyFileSync('certificate.securelock.crt', `${registryPath}/certificate.securelock.crt`);
     fs.copyFileSync('certificate.trustedzone.crt', `${registryPath}/certificate.trustedzone.crt`);
 
-    if (registryV2) {
-        // The registered hash is the tree uploaded before the extraction.
-        process.chdir(currentDir);
-        // The key set before the certificate (spec key-set.json registrant
-        // order), so the image is reachable by name with its key set there:
-        // on the attested and the unsafe road written (image_registry.js
-        // writeKeySet); on the none road no key set, and no certificate under
-        // a name whose newest certified entry holds one (checkKeySetName).
-        try {
-            if (keySetRoad === registryKeySet.ROADS.none) {
-                execSync(`node ${runDir}/image_registry.js "${process.env.BLOCKCHAIN_NETWORK}" "${securelock}" "v3" "checkKeySetName"`, { stdio: "inherit", env: registryEnv });
-            } else {
-                console.log(`Writing the suite-2 key set of SECURELOCK ${securelock} in the IMAGE REGISTRY smart contract...`);
-                execSync(`node ${runDir}/image_registry.js "${process.env.BLOCKCHAIN_NETWORK}" "${securelock}" "v3" "writeKeySet"`, {
-                    stdio: "inherit",
-                    env: {
-                        ...registryEnv,
-                        SUITE2_KEY_SET_ROAD: keySetRoad,
-                        SUITE2_PUBLIC_KEY: suite2Key.toString('hex'),
-                        VALIDATOR_REGISTRY_ADDRESS: casConfig.VALIDATOR_REGISTRY[templateName] || '',
-                        VALIDATOR_REGISTRY_RPC: casChain.rpcUrl || '',
-                    },
-                });
-            }
-        } catch (e) {
-            process.exit(1);
+    // The registered hash is the tree uploaded before the extraction.
+    process.chdir(currentDir);
+    // The key set before the certificate (spec key-set.json registrant
+    // order), so the image is reachable by name with its key set there: on
+    // the attested and the unsafe road written (image_registry.js
+    // writeKeySet); on the none road no key set, and no certificate under a
+    // name whose newest certified entry holds one (checkKeySetName).
+    try {
+        if (keySetRoad === registryKeySet.ROADS.none) {
+            execSync(`node ${runDir}/image_registry.js "${process.env.BLOCKCHAIN_NETWORK}" "${securelock}" "v3" "checkKeySetName"`, { stdio: "inherit", env: registryEnv });
+        } else {
+            console.log(`Writing the suite-2 key set of SECURELOCK ${securelock} in the IMAGE REGISTRY smart contract...`);
+            execSync(`node ${runDir}/image_registry.js "${process.env.BLOCKCHAIN_NETWORK}" "${securelock}" "v3" "writeKeySet"`, {
+                stdio: "inherit",
+                env: { ...registryEnv, SUITE2_KEY_SET_ROAD: keySetRoad, SUITE2_PUBLIC_KEY: suite2Key.toString('hex') },
+            });
         }
-        console.log(`Registering the certificate of SECURELOCK ${securelock} in the IMAGE REGISTRY smart contract...`);
-        execSync(`node ${runDir}/image_registry.js "${process.env.BLOCKCHAIN_NETWORK}" "${securelock}" "v3" "setImageCert"`, { stdio: "inherit", env: registryEnv });
-        if (localKubo) localKubo.serving = false;
-    } else if (keySetRoad !== registryKeySet.ROADS.none) {
-        // A V1 registry records an image only with its certificate and holds
-        // no key sets: on the attested and the unsafe road its image would
-        // take no order, so nothing is registered.
-        console.error(`Error: the image registry of ${process.env.BLOCKCHAIN_NETWORK} records no suite-2 key sets (ECImageRegistry V1): nothing is registered.`);
+    } catch (e) {
         process.exit(1);
-    } else {
-        // A V1 registry gets the tree that carries the certificate files,
-        // uploaded again, with the certificate, in one addImage call.
-        if (fs.existsSync('IPFS_HASH.ipfs')) {
-            fs.unlinkSync('IPFS_HASH.ipfs');
-        }
-        console.log('Upload docker registry to IPFS');
-        ipfsCli(['--action', 'upload', '--folderPath', registryPath], ['ignore', 'inherit', 'inherit']);
-        if (!fs.existsSync(`./IPFS_HASH.ipfs`)) {
-            console.error("Error: Could not upload registry to IPFS, please try again!");
-            process.exit(1);
-        }
-        process.env.IPFS_HASH = fs.readFileSync(`./IPFS_HASH.ipfs`, 'utf8').trim();
-        console.log("IPFS_HASH: ", process.env.IPFS_HASH);
-        writeEnv('IPFS_HASH', process.env.IPFS_HASH);
-        // Of the tree registered below, the publish's Kubo alone holds the
-        // certificate files, and the release at the publish's exit removes
-        // it: the public API pins the tree before it is registered, in a call
-        // made from the run directory. A pin that fails ends the publish with
-        // nothing registered.
-        try {
-            if (localKubo) pinOnPublicApi([process.env.IPFS_HASH], process.env.IPFS_TOKEN);
-        } catch (e) {
-            console.error(`Error: ${e.message}`);
-            process.exit(1);
-        }
-        if (localKubo) await localKubo.provide(process.env.IPFS_HASH);
-        process.chdir(currentDir);
-        console.log(`Adding certificates for SECURELOCK ${securelock} into IMAGE REGISTRY smart contract...`);
-        // image_registry.js registers the image under PROJECT_NAME and prints
-        // why when it cannot.
-        registryEnv.IPFS_HASH = process.env.IPFS_HASH;
-        // A V1 registry records no EPC need: recordEpcNeed tells the
-        // developer when ECLD_EPC_MIB states one above a unit.
-        try {
-            execSync(`node ${runDir}/image_registry.js "${process.env.BLOCKCHAIN_NETWORK}" "${securelock}" "v3" "recordEpcNeed"`, { stdio: 'inherit', env: registryEnv });
-        } catch (e) {
-            process.exit(1);
-        }
-        try {
-            execSync(`node ${runDir}/image_registry.js "${process.env.BLOCKCHAIN_NETWORK}" "${securelock}" "${process.env.VERSION}" "registerSecureLockImage"`, { stdio: "inherit", env: registryEnv });
-        } catch (error) {
-            console.error("Error: Could not add the certificates of the SECURELOCK to the IMAGE REGISTRY smart contract");
-            process.exit(1);
-        }
     }
+    console.log(`Registering the certificate of SECURELOCK ${securelock} in the IMAGE REGISTRY smart contract...`);
+    execSync(`node ${runDir}/image_registry.js "${process.env.BLOCKCHAIN_NETWORK}" "${securelock}" "v3" "setImageCert"`, { stdio: "inherit", env: registryEnv });
+    if (localKubo) localKubo.serving = false;
     // The on-chain session points at the image it admits, so a validator can
     // pin the image beside the body it serves.
     if (casTestnet) {
         await sessionRegistry.linkImage(
-            casChain.rpcUrl, casChain.chainId, casConfig.SESSION_REGISTRY[templateName],
+            row.rpcUrl, row.chainId, row.sessionRegistry,
             process.env.PRIVATE_KEY, ENCLAVE_NAME_SECURELOCK, process.env.IPFS_HASH);
         console.log(`\t✔  Session ${ENCLAVE_NAME_SECURELOCK} linked to image ${process.env.IPFS_HASH}`);
     }

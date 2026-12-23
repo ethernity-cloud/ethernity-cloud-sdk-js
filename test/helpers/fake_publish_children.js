@@ -1,16 +1,32 @@
-// Preloaded with `node -r` into publish.js: no child process starts.
-// execSync answers the image_registry.js actions publish.js runs before its
-// runner as a registry would for a usable, funded key (validateAddress "OK",
-// checkBalance "1 gas") and prints, on stderr, the action and the SHA-256 of
-// the PRIVATE_KEY of the environment it was given; spawn prints, on stdout,
-// the program it was asked to start and the SHA-256 of the PRIVATE_KEY of its
-// environment, and exits 0.
+// Preloaded with `node -r` into publish.js: no child process starts and no
+// chain is reached. execSync answers the image_registry.js actions publish.js
+// runs before its runner as a registry would for a usable, funded key
+// (validateAddress "OK", checkBalance "1 gas") and prints, on stderr, the
+// action and the SHA-256 of the PRIVATE_KEY of the environment it was given;
+// spawn prints, on stdout, the program it was asked to start and the SHA-256
+// of the PRIVATE_KEY of its environment, and exits 0. The chain publish.js
+// reads itself is test/helpers/standin_chain.js on the state of the file
+// ECLD_STANDIN_CHAIN names, the bloxberg testnet's cut (cutState) where it
+// names none.
 'use strict';
 
 const childProcess = require('child_process');
 const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { ethers } = require('ethers');
+const standinChain = require('./standin_chain.js');
 
 const digest = (value) => (value === undefined ? 'unset' : crypto.createHash('sha256').update(value).digest('hex'));
+
+let chainFile = process.env.ECLD_STANDIN_CHAIN;
+if (!chainFile) {
+  chainFile = path.join(os.tmpdir(), `ecld-standin-chain-${process.pid}.json`);
+  fs.writeFileSync(chainFile, JSON.stringify(standinChain.cutState()));
+  process.on('exit', () => fs.rmSync(chainFile, { force: true }));
+}
+standinChain.install(ethers, chainFile);
 
 childProcess.execSync = (command, options = {}) => {
   const action = (/"(\w+)"$/.exec(command) || [])[1] || 'unknown';

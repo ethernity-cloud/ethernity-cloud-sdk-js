@@ -4,6 +4,7 @@ const { spawn, execSync } = require("child_process");
 const path = require("path");
 const casConfig = require("./cas/config.js");
 const execution = require("./execution.js");
+const networks = require("./networks.js");
 
 // The prompt, opened by main.
 let rl = null;
@@ -107,7 +108,9 @@ const promptOptions = (message, options, defaultOption) => {
 // Env equivalents for unattended runs (RFC §9): ECLD_ESR_ENABLE,
 // ECLD_ESR_CONTRACT. Values are persisted to .env, which is how this SDK
 // carries project settings (the Python SDK uses .config.json for the same job).
-const configureEsr = async () => {
+// On a row that holds a state registry no address is asked: the row's is
+// written, and ecld-build bakes the row's alone (buildTarget.js).
+const configureEsr = async (row) => {
   const enableEnv = process.env.ECLD_ESR_ENABLE;
   let enabled;
   if (enableEnv !== undefined) {
@@ -132,7 +135,9 @@ const configureEsr = async () => {
   }
 
   let address = process.env.ECLD_ESR_CONTRACT;
-  if (address === undefined) {
+  if (address === undefined && row.stateRegistry) {
+    address = row.stateRegistry;
+  } else if (address === undefined) {
     address = await new Promise((resolve) =>
       rl.question("ESR registry contract address (0x...): ", resolve),
     );
@@ -305,26 +310,16 @@ const main = async () => {
     );
   }
   console.log();
-  const blockchainNetworkOptions = [
-    "Bloxberg Mainnet",
-    "Bloxberg Testnet",
-    "Polygon Mainnet",
-    "Polygon Amoy Testnet",
-    "IoTeX Testnet",
-    "Ethereum Sepolia",
-    "LitVM LiteForge",
-    "Bloxberg Testnet Unsafe",
-    "LitVM LiteForge Unsafe",
-    "Ethereum Sepolia Unsafe",
-    "Polygon Amoy Testnet Unsafe",
-  ];
+  // Every row of the table is offered, those without contracts too:
+  // ecld-build and ecld-publish refuse them (poxCheck.js).
   const blockchainNetwork = await promptOptions(
     "On which Blockchain network do you want to have the app set up, as a starting point? (default is Bloxberg Testnet): ",
-    blockchainNetworkOptions,
+    networks.ROWS.map((row) => row.displayName),
     "Bloxberg Testnet",
   );
   console.log();
-  const network = blockchainNetwork.replace(/ /g, "_");
+  const row = networks.ROWS.find((r) => r.displayName === blockchainNetwork);
+  const network = row.name;
   if (casConfig.isUnsafeNetwork(network)) {
     const sibling = casConfig.UNSAFE_NETWORKS[network].replace(/_/g, " ");
     console.log(`${blockchainNetwork} runs your dApp WITHOUT a CAS, on the chain and contracts of ${sibling},`);
@@ -336,44 +331,23 @@ const main = async () => {
   }
   const imageName = casConfig.nameOnNetwork(projectName.replace(/ /g, "-"), network);
 
-  console.log(
-    `Checking if the project name (image name ${imageName}) is available on the ${network} network and ownership...`,
-  );
-  const scriptPath = path.resolve(__dirname, "nodenithy/run/image_registry.js");
-  // Spawn a new process to run the image_registry.js script
-  const runChildProcess = () =>
-    new Promise((resolve, reject) => {
-      const child = spawn("node", [
-        scriptPath,
-        network,
-        imageName,
-        "v3",
-      ]);
-      // Handle stdout data
+  // The name's owner is read where the row holds an image registry; a row
+  // without one has no owner to read before its cut.
+  if (row.imageRegistry) {
+    console.log(
+      `Checking if the project name (image name ${imageName}) is available on the ${network} network and ownership...`,
+    );
+    const scriptPath = path.resolve(__dirname, "nodenithy/run/image_registry.js");
+    await new Promise((resolve, reject) => {
+      const child = spawn("node", [scriptPath, network, imageName, "v3"]);
       child.stdout.on("data", (data) => {
-        console.log(
-          `${data}`.replace("duplicate definition - constructor", ""),
-        );
+        console.log(`${data}`.replace("duplicate definition - constructor", ""));
       });
-      child.on("close", (code) => {
-        if (code === 0) {
-          resolve();
-        } else {
-          reject();
-        }
-      });
+      child.on("close", (code) => (code === 0 ? resolve() : reject()));
     });
-  await runChildProcess();
-
-  // // Handle stderr data
-  // child.stderr.on('data', (data) => {
-  //     console.error(`stderr: ${data}`);
-  // });
-
-  // Handle process exit
-  // child.on('close', (code) => {
-  //     console.log(`child process exited with code ${code}`);
-  // });
+  } else {
+    console.log(`${row.displayName} holds no image registry yet: the name ${imageName} is read at its first build and publish.`);
+  }
 
   console.log();
   const ipfsService = await promptOptions(
@@ -472,37 +446,14 @@ const main = async () => {
     writeEnv("DOCKER_LOGIN", "");
     writeEnv("DOCKER_PASSWORD", "");
   }
-  // write TRUSTED_ZONE_IMAGE {token}_{name}{networktype} with the following rules:
-  // - token should be ecld if network is polygon, etny if network is bloxberg
-  // TRUSTED_ZONE_IMAGE = <prefix>-<service>-<suffix>, matching image_name in
-  // etny-{pynithy,nodenithy}/v3/networks.yaml. The old code derived this from
-  // "Polygon?ecld:etny" + "Mainnet?'':'-testnet'", which only worked for
-  // bloxberg/polygon and produced wrong names for iotex/sepolia/litvm (all use
-  // the ecld prefix and network-specific suffixes). Use an explicit per-network
-  // map instead.
-  const svc = serviceType.toLowerCase();
-  const imageByNetwork = {
-    "Bloxberg Mainnet": `etny-${svc}`,
-    "Bloxberg Testnet": `etny-${svc}-testnet`,
-    "Polygon Mainnet": `ecld-${svc}`,
-    "Polygon Amoy Testnet": `ecld-${svc}-amoy`,
-    "IoTeX Testnet": `ecld-${svc}-iotex-testnet`,
-    "Ethereum Sepolia": `ecld-${svc}-ethereum-sepolia`,
-    "LitVM LiteForge": `ecld-${svc}-litvm-testnet`,
-    "Bloxberg Testnet Unsafe": `etny-${svc}-testnet-unsafe`,
-    "LitVM LiteForge Unsafe": `ecld-${svc}-litvm-testnet-unsafe`,
-    "Ethereum Sepolia Unsafe": `ecld-${svc}-ethereum-sepolia-unsafe`,
-    "Polygon Amoy Testnet Unsafe": `ecld-${svc}-amoy-unsafe`,
-  };
-  const trustedZoneImage = imageByNetwork[blockchainNetwork] || `etny-${svc}-testnet`;
-  writeEnv("TRUSTED_ZONE_IMAGE", trustedZoneImage);
-
-
+  // The row's trustedzone of the template, which ecld-run names; ecld-build
+  // writes it again from the row at every build.
+  if (row.trustedzones[serviceType]) writeEnv("TRUSTED_ZONE_IMAGE", networks.trustedzoneOf(row, serviceType));
   writeEnv("BLOCKCHAIN_NETWORK", network);
   writeEnv("IPFS_ENDPOINT", ipfs.IPFS_ENDPOINT);
   writeEnv("IPFS_TOKEN", ipfs.IPFS_TOKEN);
   console.log();
-  const withEsr = await configureEsr();
+  const withEsr = await configureEsr(row);
   console.log();
   await configureExecution(withEsr);
   writeEnv("VERSION", "v1");

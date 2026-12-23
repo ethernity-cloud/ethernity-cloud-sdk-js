@@ -43,6 +43,10 @@
     "registrySeeding.js",
     "registryEpc.js",
     "registryKeySet.js",
+    "networks.js",
+    "poxCheck.js",
+    "buildTarget.js",
+    "imageRegistry.js",
     "payloadLint.mjs",
     "!**/__pycache__/**",
     "!**/*.pyc"

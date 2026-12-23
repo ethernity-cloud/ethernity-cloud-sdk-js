@@ -67,8 +67,9 @@ function project(t, entry, names) {
   return dir;
 }
 
-function build(t, entry, dir) {
+function build(t, entry, dir, extra = {}) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !ENTRY_VARIABLE.test(key)));
+  Object.assign(env, extra);
   env.PATH = scratch(t);
   const run = spawnSync(process.execPath, [path.join(ROOT, entry.entry)], { cwd: dir, env, encoding: 'utf8' });
   return { status: run.status, lines: run.stderr.split(/\r?\n/).filter((line) => line !== '') };
@@ -178,7 +179,7 @@ for (const entry of ENTRIES) {
   test(`${entry.entry}: env.js, config.env.json and the project's own .env are not refused: the build copies src/serverless and goes on`, (t) => {
     const dir = project(t, entry, OTHER_NAMES);
     put(dir, '.env', 'A=1\n');
-    const run = build(t, entry, dir);
+    const run = build(t, entry, dir, { BLOCKCHAIN_NETWORK: 'Bloxberg_Testnet' });
     assert.ok(!run.lines.some((line) => line === HEAD || TAIL.includes(line)), run.lines.join('\n'));
     assert.ok(run.lines.includes('Error executing command: docker pull registry:2'), run.lines.join('\n'));
     assert.equal(run.status, 1);

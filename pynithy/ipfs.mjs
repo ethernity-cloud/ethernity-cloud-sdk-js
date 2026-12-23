@@ -17,6 +17,7 @@
 // the certex / public-key extraction flow).
 //
 // The DOWNLOAD path uses kubo-rpc-client, with the same Authorization header.
+// The action `pinned` asks the API whether it holds a CID pinned (`pin/ls`).
 import http from 'http';
 import https from 'https';
 import { URL } from 'url';
@@ -341,20 +342,9 @@ const hashForIPFS = async (p) => {
   return null;
 };
 
-// The bounds of pinOnIPFS, the values of IPFSClient.pin in the Python SDK
-// (ethernity_cloud_sdk_py/commands/pynithy/ipfs_client.py): how many times
-// `pin/add` is asked for one CID, how long the client waits before it asks
-// again, how long a `pin/ls` may stay silent, the longest silence in an
-// answer of `pin/add` (asked with progress=true, the API writes a line every
-// half second while it fetches the blocks), and the time of the whole pin.
-const PIN_ATTEMPTS = 5;
-const PIN_RETRY_MS = 10000;
+// How long a `pin/ls` may stay silent, the value of PIN_READ_SECONDS in the
+// Python SDK (ethernity_cloud_sdk_py/commands/pynithy/ipfs_client.py).
 const PIN_REQUEST_MS = 30000;
-const PIN_SILENCE_MS = 120000;
-const PIN_TIMEOUT_MS = 3600000;
-const PIN_OUT_OF_TIME = 'the pin was not complete when its time ran out';
-
-const monotonicNow = () => performance.now();
 
 // The JSON object `text` holds, or {} when it holds anything else.
 const jsonObject = (text) => {
@@ -365,9 +355,6 @@ const jsonObject = (text) => {
     return {};
   }
 };
-
-// What ended a request: the error's code, when it has one, and its message.
-const errorText = (e) => (e.code ? `${e.code}: ${e.message}` : e.message);
 
 // A POST without a body of `pathQuery` (from /api/v0/) to the API, with the
 // Authorization header and `headers`, on a connection of its own. The request
@@ -397,96 +384,15 @@ const postToApi = (pathQuery, headers, silenceMs, onResponse, onError) => {
   return req;
 };
 
-// One `pin/add` of `cid` with progress=true, asked without compression and
-// read as it arrives, until the line that reports the pin or an error (in an
-// answer that is no 200, until its first 1200 bytes), the answer's end, a
-// silence of `silenceMs` or the first piece that arrives after `deadline`.
-// Resolves { failure, refused }: failure is null when a line names the CID
-// among its Pins and says what the attempt ended with otherwise; refused is
-// true when that is a 401 or 403.
-const pinAdd = (cid, deadline, silenceMs) =>
+// Whether `pin/ls` lists `cid` among the recursive pins of the API: a 200
+// whose `Keys` holds the CID. False also when the API does not answer the
+// question within PIN_REQUEST_MS of silence.
+const pinListed = (cid) =>
   new Promise((resolve) => {
-    const left = deadline - monotonicNow();
-    if (left <= 0) {
-      resolve({ failure: PIN_OUT_OF_TIME, refused: false });
-      return;
-    }
-    let req = null;
-    const settle = (failure, refused = false) => {
-      resolve({ failure, refused });
-      if (req) req.destroy();
-    };
-    req = postToApi(
-      `pin/add?arg=${encodeURIComponent(cid)}&recursive=true&progress=true`,
-      { 'Accept-Encoding': 'identity' },
-      Math.min(silenceMs, left),
-      (res) => {
-        if (res.statusCode !== 200) {
-          const chunks = [];
-          let length = 0;
-          const status = () => settle(
-            `status ${res.statusCode}\n\t${Buffer.concat(chunks).toString('utf8').slice(0, 300)}`,
-            res.statusCode === 401 || res.statusCode === 403
-          );
-          res.on('data', (chunk) => {
-            chunks.push(chunk);
-            length += chunk.length;
-            if (length >= 1200 || monotonicNow() >= deadline) status();
-          });
-          res.on('end', status);
-          res.on('error', status);
-          res.on('close', status);
-          return;
-        }
-        res.setEncoding('utf8');
-        let pending = '';
-        // Reads the lines `text` completes; true when one of them settles the
-        // attempt.
-        const read = (text) => {
-          const lines = (pending + text).split('\n');
-          pending = lines.pop();
-          for (const line of lines) {
-            const answer = jsonObject(line);
-            if (Array.isArray(answer.Pins) && answer.Pins.includes(cid)) {
-              settle(null);
-              return true;
-            }
-            if (answer.Type === 'error') {
-              settle(String(answer.Message));
-              return true;
-            }
-          }
-          return false;
-        };
-        res.on('data', (chunk) => {
-          if (!read(chunk) && monotonicNow() >= deadline) settle(PIN_OUT_OF_TIME);
-        });
-        // The line feed after the answer's end makes a line of what the
-        // answer left without one.
-        res.on('end', () => {
-          if (!read('\n')) settle('the answer ended without the pin');
-        });
-        res.on('error', (e) => settle(errorText(e)));
-        res.on('close', () => settle('the answer broke off'));
-      },
-      (e) => settle(errorText(e))
-    );
-  });
-
-// Whether `pin/ls` lists `cid` among the recursive pins of the API. False also
-// when the API does not answer the question, and when no time is left before
-// `deadline` to ask it.
-const pinListed = (cid, deadline) =>
-  new Promise((resolve) => {
-    const left = deadline - monotonicNow();
-    if (left <= 0) {
-      resolve(false);
-      return;
-    }
     const req = postToApi(
       `pin/ls?arg=${encodeURIComponent(cid)}&type=recursive`,
       {},
-      Math.min(PIN_REQUEST_MS, left),
+      PIN_REQUEST_MS,
       (res) => {
         let text = '';
         res.setEncoding('utf8');
@@ -505,39 +411,6 @@ const pinListed = (cid, deadline) =>
       () => resolve(false)
     );
   });
-
-// Pin `cid` on the API (`pin/add`), which fetches the blocks it does not hold
-// from the peers that provide them, as IPFSClient.pin of the Python SDK does.
-// The pin is asked with progress=true: the API answers with a stream of lines,
-// one every half second while it fetches and one that names the CID among its
-// Pins once the pin is complete. An attempt that reads no such line (the
-// answer ends, breaks off, stays silent for `silenceMs`, or is an error) is
-// followed by `pin/ls` under the same Authorization header, which tells
-// whether the API holds the pin; when it does not, `pin/add` is asked again
-// after `retryMs`, PIN_ATTEMPTS times at most, and no request starts once
-// `timeoutMs` have passed. A 401 or 403, the API refusing the token, ends the
-// pin at once. Resolves true when the pin is complete, having printed the
-// number of attempts when there was more than one; otherwise prints what the
-// last attempt ended with and resolves false.
-const pinOnIPFS = async (cid, { timeoutMs = PIN_TIMEOUT_MS, silenceMs = PIN_SILENCE_MS, retryMs = PIN_RETRY_MS } = {}) => {
-  const deadline = monotonicNow() + timeoutMs;
-  let attempt = 0;
-  let failure = null;
-  while (attempt < PIN_ATTEMPTS) {
-    attempt += 1;
-    const ended = await pinAdd(cid, deadline, silenceMs);
-    failure = ended.failure;
-    if (failure === null || (!ended.refused && (await pinListed(cid, deadline)))) {
-      if (attempt > 1) console.log(`\tthe pin took ${attempt} attempts`);
-      return true;
-    }
-    if (ended.refused || attempt === PIN_ATTEMPTS || deadline - monotonicNow() <= retryMs) break;
-    await delay(retryMs);
-  }
-  const tried = attempt > 1 ? ` in ${attempt} attempts` : '';
-  console.log(`\tFailed to pin ${cid} on ${apiUrl}${tried}: ${failure}`);
-  return false;
-};
 
 // ---------------------------------------------------------------------------
 // Download helpers (kubo-rpc-client, with the Authorization header of initialize())
@@ -615,12 +488,8 @@ export {
   initialize,
   upload,
   hashForIPFS,
-  pinOnIPFS,
-  PIN_ATTEMPTS,
-  PIN_RETRY_MS,
+  pinListed,
   PIN_REQUEST_MS,
-  PIN_SILENCE_MS,
-  PIN_TIMEOUT_MS,
   uploadFileToIPFS,
   uploadFolderToIPFS,
   getFromIPFS,
@@ -637,7 +506,7 @@ program
   .option('--hhash <hhash>', 'IPFS hash')
   .option('--filePath <path>', 'Path to the file')
   .option('--folderPath <path>', 'Path to the folder')
-  .option('--action <action>', 'Action to perform (upload, hash, pin, download)')
+  .option('--action <action>', 'Action to perform (upload, hash, pinned, download)')
   .option('--token <token>', 'Authorization header value for the API (IPFS_TOKEN in the environment when absent)')
   .option('--output <path>', 'Output path for download');
 
@@ -677,14 +546,15 @@ if (isMain) {
       const hhash = await hashForIPFS(target);
       console.log(`${hhash}`);
       process.exit(hhash ? 0 : 1);
-    } else if (options.action === 'pin') {
+    } else if (options.action === 'pinned') {
+      // Whether the API holds --hhash pinned (pinListed): prints true or
+      // false, and exits 0 either way.
       if (!options.hhash) {
-        console.error('Please provide --hhash, the CID to pin.');
+        console.error('Please provide --hhash, the CID asked for.');
         process.exit(1);
       }
-      const pinned = await pinOnIPFS(options.hhash);
-      if (pinned) console.log(`${options.hhash}`);
-      process.exit(pinned ? 0 : 1);
+      console.log(String(await pinListed(options.hhash)));
+      process.exit(0);
     } else if (options.action === 'download') {
       if (options.filePath) {
         await getFromIPFS(options.hhash, options.filePath);
@@ -696,7 +566,7 @@ if (isMain) {
         console.error('Please provide a filePath or folderPath for download.');
       }
     } else {
-      console.error('Please provide a valid action (upload, hash, pin, download).');
+      console.error('Please provide a valid action (upload, hash, pinned, download).');
       process.exit(1);
     }
   };

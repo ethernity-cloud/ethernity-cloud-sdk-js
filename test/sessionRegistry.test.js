@@ -4,12 +4,12 @@
 // one form: the flat form (one measurement list, and RULES_FORM() reverting,
 // as the deployed registries answer) or the per-service form (a list per
 // service, RULES_FORM() 2, ethernity-cas contracts/SessionRegistry.sol).
-// register takes the form the caller names (cas/config.js
-// SESSION_RULES_FORM, 1 for every registry listed there): it posts the body's
-// measurements as the one list of the flat form, or each
-// service of the body's `services:` with its own list in the per-service
-// form; and it throws before it pins the body when the registry's
-// RULES_FORM() states another form, or when the form named is neither.
+// register takes the form the caller names (networks.js rulesForm, 2 for
+// every row that holds a SessionRegistry): it posts the body's measurements
+// as the one list of the flat form, or each service of the body's
+// `services:` with its own list in the per-service form; and it throws
+// before it pins the body when the registry's RULES_FORM() states another
+// form, or when the form named is neither.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -17,7 +17,7 @@ const http = require('http');
 const path = require('path');
 const { ethers } = require('ethers');
 const sessionRegistry = require('../cas/session_registry.js');
-const { SESSION_REGISTRY, SESSION_RULES_FORM } = require('../cas/config.js');
+const networks = require('../networks.js');
 
 const REGISTRY = '0x00000000000000000000000000000000000000aa';
 // Hardhat's first default account (the mnemonic "test test ... junk").
@@ -43,9 +43,8 @@ const REVERT = { code: 3, message: 'execution reverted', data: '0x' };
 // A securelock session body for `name` listing the measurements `mrs`, as
 // run.js renders the template.
 function securelockBody(name, mrs) {
-  return Buffer.from(TEMPLATE.replace('__PREDECESSOR__', '').replace('__MRENCLAVE__', mrs.join('", "'))
-    .replaceAll('__ENCLAVE_NAME__', name).replace('__TOLERATE__', '[hyperthreading, outdated-tcb]')
-    .replace('__IGNORE_ADVISORIES__', '["*"]').replace('__NODE_FLAGS__', '').replace('__ESR_ENVIRONMENT__', '# ESR not enabled'));
+  return Buffer.from(TEMPLATE.replace('__MRENCLAVE__', mrs.join('", "'))
+    .replaceAll('__ENCLAVE_NAME__', name).replace('__NODE_FLAGS__', '').replace('__ESR_ENVIRONMENT__', '# ESR not enabled'));
 }
 
 // A body of two services, the second's measurements listed with a repeat,
@@ -168,7 +167,9 @@ test('register posts the securelock session as one service, application, under f
   await register(securelockBody('demo_SECURELOCK_amoy', [MR_A, MR_B]), 2, 2);
   const rules = state.sent[0].args.rulesIn;
   assert.deepEqual(rules.services.map((s) => [s.name, [...s.mrenclaves]]), [['application', [MR_A, MR_B]]]);
-  assert.deepEqual([...rules.tolerate], ['hyperthreading', 'outdated-tcb']);
+  assert.deepEqual([...rules.tolerate], ['hyperthreading', 'outdated-tcb', 'software-hardening-needed']);
+  assert.deepEqual([...rules.ignoreAdvisories], ['*']);
+  assert.equal(rules.debugAllowed, false);
 });
 
 test('register posts the one list of the flat form to a registry of the flat rules under form 1', async () => {
@@ -184,7 +185,7 @@ test('register posts the one list of the flat form to a registry of the flat rul
 test('register throws before it pins the body when the registry states another form, or when the form named is neither', async () => {
   for (const [rulesForm, registryForm] of [[2, 1], [1, 2]]) {
     await assert.rejects(register(securelockBody('demo_SECURELOCK_amoy', [MR_A]), rulesForm, registryForm),
-      new RegExp(`answers rules form ${registryForm}, not the configured ${rulesForm}`));
+      new RegExp(`answers rules form ${registryForm}, not the network's ${rulesForm}`));
     assert.equal(state.adds, 0, 'nothing pinned');
     assert.equal(state.sent.length, 0, 'nothing sent');
   }
@@ -195,14 +196,14 @@ test('register throws before it pins the body when the registry states another f
   }
 });
 
-test('cas/config.js names the rules form, 1, of every SessionRegistry it lists, and no other', () => {
-  assert.deepEqual(Object.keys(SESSION_RULES_FORM).sort(), Object.keys(SESSION_REGISTRY).sort());
-  for (const [template, form] of Object.entries(SESSION_RULES_FORM)) assert.equal(form, 1, template);
+test('the rules form of every SessionRegistry the table lists is 2, and a row without one names no form', () => {
+  for (const row of networks.ROWS) assert.equal(row.rulesForm, row.sessionRegistry ? 2 : null, row.name);
+  assert.ok(networks.ROWS.some((row) => row.sessionRegistry));
 });
 
-test('both runners pass the template\'s rules form to register', () => {
+test('both runners pass the row\'s SessionRegistry and rules form to register', () => {
   for (const runner of ['nodenithy', 'pynithy']) {
     const src = fs.readFileSync(path.join(__dirname, '..', runner, 'run.js'), 'utf8');
-    assert.ok(src.includes('casConfig.SESSION_REGISTRY[templateName],\n            casConfig.SESSION_RULES_FORM[templateName],\n            process.env.PRIVATE_KEY'), runner);
+    assert.ok(src.includes('row.rpcUrl, row.chainId, row.sessionRegistry, row.rulesForm,\n            process.env.PRIVATE_KEY'), runner);
   }
 });

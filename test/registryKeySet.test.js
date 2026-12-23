@@ -139,22 +139,23 @@ test('the securelock prints the harvest\'s line after PUBLIC_KEY: and the certif
 });
 
 for (const runner of ['nodenithy/run.js', 'pynithy/run.js']) {
-  test(`${runner}: the session name before the image is registered, the harvest's key before the certificate, the key set before setImageCert, no V1 registration on the attested and the unsafe road`, () => {
+  test(`${runner}: the session name before the image is registered, the harvest's key before the certificate, the key set before setImageCert, no V1 registration`, () => {
     const text = fs.readFileSync(path.join(ROOT, runner), 'utf8');
     const at = (needle, from = 0) => { const i = text.indexOf(needle, from); assert.ok(i >= 0, needle); return i; };
     assert.ok(at('registryKeySet.sessionNameRefusal(keySetRoad, process.env.ENCLAVE_NAME_SECURELOCK)') < at('"registerImage"'));
     assert.ok(at('const suite2Key = registryKeySet.harvestedKey(keySetRoad, harvestOutput);') < at("fs.writeFileSync('certificate.securelock.crt'"));
     assert.ok(at('"writeKeySet"') < at('"setImageCert"'));
     assert.ok(at('"checkKeySetName"') < at('"setImageCert"'));
-    assert.ok(at('} else if (keySetRoad !== registryKeySet.ROADS.none) {') < at('"registerSecureLockImage"'));
+    assert.doesNotMatch(text, /registerSecureLockImage|"isV2"/);
     assert.match(text, /harvestOutput = output;/);
     assert.match(text, /harvestOutput = PUBLIC_KEY_SECURELOCK_RES;/);
   });
 }
 
-test('image_registry.js, both copies: the actions writeKeySet and checkKeySetName; the key set is written through write() on the registry\'s ABI copy, which holds setImageKeySet', () => {
-  const a = fs.readFileSync(path.join(ROOT, 'nodenithy/run/image_registry.js'), 'utf8');
-  assert.equal(a, fs.readFileSync(path.join(ROOT, 'pynithy/run/image_registry.js'), 'utf8'));
+test('imageRegistry.js, which both image_registry.js copies run: the actions writeKeySet and checkKeySetName; the key set is written through write() on the registry\'s ABI copy, which holds setImageKeySet', () => {
+  assert.equal(fs.readFileSync(path.join(ROOT, 'nodenithy/run/image_registry.js'), 'utf8'),
+    fs.readFileSync(path.join(ROOT, 'pynithy/run/image_registry.js'), 'utf8'));
+  const a = fs.readFileSync(path.join(ROOT, 'imageRegistry.js'), 'utf8');
   assert.match(a, /if \(action === 'writeKeySet'\) \{/);
   assert.match(a, /if \(action === 'checkKeySetName'\) \{/);
   assert.match(a, /\(method, \.\.\.args\) => imageRegistry\.write\(method, \.\.\.args\)\);\n\s+console\.log\(`The suite-2 key set/);

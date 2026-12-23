@@ -1,0 +1,359 @@
+'use strict';
+
+/* ecld-init's and ecld-publish's calls of a network's image registry
+ * (ECImageRegistryV4, the row's imageRegistry in networks.js), and the
+ * command line both run/image_registry.js copies run:
+ *
+ *   node run/image_registry.js <network> <name> <version> <action>
+ *
+ * with the wallet's key in PRIVATE_KEY of the environment, never on the
+ * command line. The network is the first argument where a name is given
+ * too, else BLOCKCHAIN_NETWORK; a name of no row ends the command with the
+ * list of the rows and the 1.x line, and a row that holds no image registry
+ * ends it with no read made. */
+
+const fs = require('fs');
+const path = require('path');
+const { ethers } = require('ethers');
+const networks = require('./networks.js');
+const poxCheck = require('./poxCheck.js');
+const { revertReason } = require('./revert.js');
+const { seedingOpen, seedingRefusal } = require('./registrySeeding.js');
+const { EPC_SETTING, epcUnitsOfSetting, recordEpcNeed } = require('./registryEpc.js');
+const registryKeySet = require('./registryKeySet.js');
+
+const REGISTRY_ABI = JSON.parse(fs.readFileSync(path.join(__dirname, 'nodenithy', 'run', 'image_registry.abi'), 'utf8'));
+
+// A private key given with or without its 0x prefix, with it.
+const keyOf = (privateKey) => (privateKey.startsWith('0x') ? privateKey : `0x${privateKey}`);
+
+// "OK" where `privateKey` is a private key, else why it is none.
+function keyCheck(privateKey) {
+  try {
+    new ethers.Wallet(keyOf(privateKey));
+    return 'OK';
+  } catch (e) {
+    return e.toString();
+  }
+}
+
+// REWARD_ADDRESS of `env`: where the image's developer fee is paid when not
+// the publishing wallet, or '' when unset. The registry refuses the zero
+// address, so it is refused here before any transaction.
+function rewardAddressFromEnv(env) {
+  const rewardAddress = String(env.REWARD_ADDRESS || '').trim();
+  if (!rewardAddress) return '';
+  if (!ethers.utils.isAddress(rewardAddress)) throw new Error(`REWARD_ADDRESS ${rewardAddress} is not an address`);
+  if (rewardAddress.toLowerCase() === ethers.constants.AddressZero) {
+    throw new Error('REWARD_ADDRESS is the zero address; leave it empty to be paid at the publishing wallet');
+  }
+  return rewardAddress;
+}
+
+class ImageRegistry {
+  // The image registry of `row`, signing with `privateKey` (a random wallet
+  // where none is given), read and written through the row's RPC.
+  constructor(row, privateKey) {
+    this.row = row;
+    this.address = row.imageRegistry;
+    this.provider = new ethers.providers.JsonRpcProvider({ url: row.rpcUrl, timeout: 30000 });
+    this.acct = privateKey ? new ethers.Wallet(keyOf(privateKey), this.provider) : ethers.Wallet.createRandom().connect(this.provider);
+    this.contract = new ethers.Contract(this.address, REGISTRY_ABI, this.acct);
+  }
+
+  // Send `method(...args)` from the publishing wallet. It is simulated
+  // first, so a call the registry refuses stops here with the registry's
+  // reason, then sent with its gas estimate plus 30%: what a registry write
+  // costs depends on the pending list, which other publishers change between
+  // the estimate and the block.
+  async write(method, ...args) {
+    try {
+      await this.contract.callStatic[method](...args);
+    } catch (e) {
+      throw new Error(`the image registry refuses ${method}: ${revertReason(e, this.contract.interface)}`);
+    }
+    const gas = await this.contract.estimateGas[method](...args);
+    const tx = await this.contract[method](...args, { gasLimit: gas.mul(13).div(10) });
+    const receipt = await this.provider.waitForTransaction(tx.hash);
+    console.log('transaction receipt: ', tx.hash);
+    if (receipt.status !== 1) throw new Error(`${method} reverted (${tx.hash})`);
+  }
+
+  // The wallet that owns the securelock name `imageName` (the zero address
+  // while nobody does). Only the owner publishes under the name, and a name
+  // and its -unsafe twin have one owner.
+  async imageNameOwner(imageName) {
+    return this.contract.imageNameOwner(imageName);
+  }
+
+  // Where the image's developer fee is paid. The registry records the
+  // publishing wallet at registration; only the image's owner changes it.
+  async setRewardAddress(ipfsHash, rewardAddress) {
+    const current = await this.contract.getRewardAddress(ipfsHash);
+    if (current.toLowerCase() === rewardAddress.toLowerCase()) {
+      console.log(`Reward address is already ${rewardAddress}`);
+      return;
+    }
+    console.log(`Setting the reward address to ${rewardAddress}`);
+    await this.write('changeImageRewardAddress', ipfsHash, rewardAddress);
+  }
+
+  // Record the securelock before its certificate exists: name, protocol
+  // version v3, compose, session, the publisher's fee and the IPFS node that
+  // holds the image (a multiaddr, or ""). A hash this wallet already
+  // registered with the same name, compose and session is left as it is; a
+  // hash another wallet registered is refused, and so is a name another
+  // wallet owns. The record cannot be changed, so a hash registered with
+  // another compose or session is refused too: the nodes would fetch the
+  // compose the record names.
+  async registerImage(ipfsHash, imageName, dockerComposeHash, session, fee, ipfsPeer) {
+    const details = await this.contract.imageDetails(ipfsHash);
+    if (details.owner !== ethers.constants.AddressZero) {
+      if (details.owner.toLowerCase() !== this.acct.address.toLowerCase()) {
+        throw new Error(`${ipfsHash} is registered by ${details.owner}, not by this wallet`);
+      }
+      const differing = [
+        ['name', details.name, imageName],
+        ['compose', details.dockerComposeHash, dockerComposeHash],
+        ['session', details.session, session],
+      ].filter(([, recorded, wanted]) => recorded !== wanted);
+      if (differing.length) {
+        const recorded = differing.map(([field, value]) => `${field} ${value}`).join(', ');
+        const wanted = differing.map(([field, , value]) => `${field} ${value}`).join(', ');
+        throw new Error(`${ipfsHash} is registered with ${recorded}, and this publish has ${wanted}; run ecld-build to publish a new version`);
+      }
+      console.log(`${ipfsHash} is already registered`);
+      return false;
+    }
+    const nameOwner = await this.imageNameOwner(imageName);
+    if (nameOwner !== ethers.constants.AddressZero && nameOwner.toLowerCase() !== this.acct.address.toLowerCase()) {
+      throw new Error(`the image name ${imageName} belongs to ${nameOwner}; publish under another PROJECT_NAME`);
+    }
+    console.log(`Registering ${imageName} v3 as ${ipfsHash} (compose ${dockerComposeHash}, peer ${ipfsPeer || 'none'})`);
+    await this.write('registerImage', ipfsHash, 'v3', imageName, dockerComposeHash, session, Number(fee), ipfsPeer || '');
+    return true;
+  }
+
+  // Write the certificate of a registered image, once, from the wallet that
+  // registered it. A certificate already there is left as it is. The RPC
+  // endpoint balances requests over nodes that can lag the chain by several
+  // blocks, and a read can fail outright, so an image this publish
+  // registered minutes earlier can read as missing, or be refused as "Image
+  // not found" by the simulation: both are tried again every 15 seconds for
+  // `waitMs` before the image is called missing.
+  async setImageCert(ipfsHash, cert, waitMs = 600000) {
+    const deadline = Date.now() + waitMs;
+    for (;;) {
+      let details = null;
+      try {
+        details = await this.contract.imageDetails(ipfsHash);
+      } catch (e) {
+        if (Date.now() >= deadline) throw e;
+      }
+      if (details && details.owner !== ethers.constants.AddressZero) {
+        if (details.certPublicKey) {
+          if (details.certPublicKey.trim() === cert.trim()) {
+            console.log(`The certificate of ${ipfsHash} is already registered`);
+            return false;
+          }
+          throw new Error(`${ipfsHash} already has a certificate, and it differs from the extracted one`);
+        }
+        try {
+          console.log(`Registering the certificate of ${ipfsHash}`);
+          await this.write('setImageCert', ipfsHash, cert);
+          return true;
+        } catch (e) {
+          if (!(e.message || '').includes('Image not found') || Date.now() >= deadline) throw e;
+        }
+      } else if (details && Date.now() >= deadline) {
+        throw new Error(`${ipfsHash} is not registered`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 15000));
+    }
+  }
+}
+
+// The row the command line names: the first argument where a name is given
+// too, else BLOCKCHAIN_NETWORK. A name of no row and a row without an image
+// registry print why and give null.
+function rowOfCommand(networkName, projectName, env) {
+  const name = networkName && projectName ? networkName : env.BLOCKCHAIN_NETWORK;
+  const row = networks.rowOf(name);
+  if (row === null) {
+    console.error(`ERROR: ${networks.unknownNetwork(name)}`);
+    return null;
+  }
+  if (!row.imageRegistry) {
+    console.error(`ERROR: ${poxCheck.noContract(row)}`);
+    return null;
+  }
+  return row;
+}
+
+// The command line of run/image_registry.js: `argv` its arguments, `env`
+// its environment. Ends the process with the action's status.
+async function main(argv, env) {
+  const [networkName, projectName, version, action] = argv;
+  const privateKey = env.PRIVATE_KEY || '';
+  if (action === 'validateAddress') {
+    if (privateKey) console.log(keyCheck(privateKey));
+    process.exit(0);
+  }
+  const row = rowOfCommand(networkName, projectName, env);
+  if (row === null) process.exit(1);
+  const imageRegistry = new ImageRegistry(row, privateKey);
+  const registryAddress = imageRegistry.address;
+  // stderr: callers read an action's result from stdout.
+  console.error('imageRegistryAddress: ', registryAddress);
+  try {
+    if (action === 'checkBalance') {
+      const balance = await imageRegistry.provider.getBalance(imageRegistry.acct.address);
+      console.log(`${ethers.utils.formatEther(balance)} gas`);
+      process.exit(0);
+    }
+    // The certificate of the newest certified image of the trustedzone name.
+    if (action === 'getTrustedZoneCert') {
+      try {
+        const latest = await imageRegistry.contract.getLatestTrustedZoneImageCertPublicKey(projectName, version);
+        console.log(latest[1]);
+      } catch (e) {
+        console.error(`No trustedzone ${projectName} (${version}) in image registry ${registryAddress}: ${e.reason || e.message}`);
+      }
+      process.exit(0);
+    }
+    // The CAS session name recorded for the trustedzone name's newest
+    // image: what the compose's SCONE_CONFIG_ID for the trustedzone names.
+    if (action === 'getTrustedZoneSession') {
+      const latest = await imageRegistry.contract.getLatestTrustedZoneImageCertPublicKey(projectName, version);
+      console.log(await imageRegistry.contract.getTrustedZoneImageSession(latest[0]));
+      process.exit(0);
+    }
+    // Exits 1 with the refusal while the registry is seeding its securelock
+    // name owners (registrySeeding.js), and when its answer cannot be read;
+    // 0 when it takes registrations.
+    if (action === 'checkSeeding') {
+      let seeding;
+      try {
+        seeding = await seedingOpen(imageRegistry.provider, registryAddress);
+      } catch (e) {
+        console.error(`Could not read whether the image registry ${registryAddress} is seeding: ${e.reason || e.message}`);
+        process.exit(1);
+      }
+      if (seeding) {
+        console.error(`Error: ${seedingRefusal(registryAddress)}`);
+        process.exit(1);
+      }
+      process.exit(0);
+    }
+    // Record the image before its certificate: IPFS_HASH,
+    // IPFS_DOCKER_COMPOSE_HASH, PROJECT_NAME (the name registered),
+    // ENCLAVE_NAME_SECURELOCK (the session), DEVELOPER_FEE and IPFS_PEER
+    // (the publish's node) come from the environment.
+    if (action === 'registerImage') {
+      try {
+        const rewardAddress = rewardAddressFromEnv(env);
+        await imageRegistry.registerImage(env.IPFS_HASH || '', env.PROJECT_NAME || '', env.IPFS_DOCKER_COMPOSE_HASH || '',
+          env.ENCLAVE_NAME_SECURELOCK || '', env.DEVELOPER_FEE || '0', env.IPFS_PEER || '');
+        if (rewardAddress) await imageRegistry.setRewardAddress(env.IPFS_HASH || '', rewardAddress);
+      } catch (e) {
+        console.error(`Could not register the image: ${e.reason || e.message}`);
+        process.exit(1);
+      }
+      process.exit(0);
+    }
+    // Record the EPC need ECLD_EPC_MIB states for the registered image
+    // IPFS_HASH (registryEpc.js recordEpcNeed): exits 1 when a need recorded
+    // already differs, when the write is refused and when the registry's
+    // answer cannot be read.
+    if (action === 'recordEpcNeed') {
+      try {
+        const told = await recordEpcNeed(imageRegistry.provider, registryAddress,
+          env.IPFS_HASH || '', epcUnitsOfSetting(env[EPC_SETTING]),
+          (method, ...args) => imageRegistry.write(method, ...args));
+        if (told) console.log(told);
+      } catch (e) {
+        console.error(`Error: ${e.message}`);
+        process.exit(1);
+      }
+      process.exit(0);
+    }
+    // The suite-2 key set of the registered image IPFS_HASH on the road
+    // SUITE2_KEY_SET_ROAD (registryKeySet.js), the key SUITE2_PUBLIC_KEY
+    // (hex) the harvest gave: on the attested road the members' record of
+    // the session ENCLAVE_NAME_SECURELOCK at the key store of the row's
+    // ValidatorRegistry, waited for; the value built and written with
+    // setImageKeySet, or left where the registry holds it. Exits 1 with why
+    // when a step refuses and when a read is not answered.
+    if (action === 'writeKeySet') {
+      try {
+        const road = env.SUITE2_KEY_SET_ROAD;
+        const key = Buffer.from(env.SUITE2_PUBLIC_KEY || '', 'hex');
+        let record = null;
+        if (road === registryKeySet.ROADS.attested) {
+          record = await registryKeySet.waitForRecord(() => registryKeySet.membersRecord(
+            imageRegistry.provider, row.validatorRegistry, env.ENCLAVE_NAME_SECURELOCK));
+        }
+        const value = registryKeySet.keySetValue(road, key, record);
+        if (value instanceof Error) throw value;
+        const done = await registryKeySet.writeKeySet(imageRegistry.provider, registryAddress, env.IPFS_HASH || '', value,
+          (method, ...args) => imageRegistry.write(method, ...args));
+        console.log(`The suite-2 key set of ${env.IPFS_HASH} is ${done} (keyVersion ${value.readUInt32BE(6)}).`);
+      } catch (e) {
+        console.error(`Error: the suite-2 key set is not written: ${e.message}`);
+        process.exit(1);
+      }
+      process.exit(0);
+    }
+    // Exits 1 where the newest certified entry of the securelock name
+    // PROJECT_NAME holds a suite-2 key set: a publish that writes none
+    // writes no certificate under such a name.
+    if (action === 'checkKeySetName') {
+      try {
+        if (await registryKeySet.newestEntryHoldsKeySet(imageRegistry.provider, registryAddress, projectName)) {
+          console.error(`Error: the newest entry of ${projectName} holds a suite-2 key set, and this publish writes none: no certificate is written.`);
+          process.exit(1);
+        }
+      } catch (e) {
+        console.error(`Could not read the key set of ${projectName}'s newest entry: ${e.reason || e.message}`);
+        process.exit(1);
+      }
+      process.exit(0);
+    }
+    // Write the extracted certificate of a registered image.
+    if (action === 'setImageCert') {
+      try {
+        const cert = fs.readFileSync('./registry/certificate.securelock.crt', 'utf8');
+        await imageRegistry.setImageCert(env.IPFS_HASH || '', cert);
+      } catch (e) {
+        console.error(`Could not register the certificate: ${e.reason || e.message}`);
+        process.exit(1);
+      }
+      process.exit(0);
+    }
+    // Who owns the name: exits 1 where another wallet than the key's does,
+    // 0 with the error printed where the owner cannot be read.
+    console.log(`Checking image: '${projectName}' on the ${row.name} blockchain...`);
+    let nameOwner;
+    try {
+      nameOwner = await imageRegistry.imageNameOwner(projectName);
+    } catch (e) {
+      console.log(`The owner of '${projectName}' could not be read: ${e.reason || e.message}`);
+      process.exit(0);
+    }
+    if (nameOwner === ethers.constants.AddressZero) {
+      console.log(`Image: '${projectName}' is available on the ${row.name} blockchain.`);
+      process.exit(0);
+    }
+    if (privateKey && keyCheck(privateKey) === 'OK' && imageRegistry.acct.address.toLowerCase() !== nameOwner.toLowerCase()) {
+      console.log(`!!! Image: '${projectName}' is owned by '${nameOwner}'.\nYou are not the account holder of the image.\nPlease change the project name and try again.\n`);
+      process.exit(1);
+    }
+    console.log(`Image: '${projectName}' is owned by '${nameOwner}'.\nIf you are not the account holder, you will not be able to publish your project with the current name. Please change the project name and try again.\n`);
+    process.exit(0);
+  } catch (e) {
+    console.error(`Error: ${e.reason || e.message}`);
+    process.exit(1);
+  }
+}
+
+module.exports = { REGISTRY_ABI, ImageRegistry, keyCheck, rewardAddressFromEnv, rowOfCommand, main };

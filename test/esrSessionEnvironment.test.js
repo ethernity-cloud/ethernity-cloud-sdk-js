@@ -1,18 +1,20 @@
 // A CAS-provisioned securelock takes its environment from its session, not
-// from the image's ENV, so the ESR registry address the build bakes must also
-// reach the session's `environment`. Both securelock session templates are
-// rendered here the way run.js renders them.
+// from the image's ENV, so the state registry the build bakes, the row's,
+// must also reach the session's `environment`. Both securelock session
+// templates are rendered here the way run.js renders them.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const { esrSessionEnvironment } = require('../cas/config.js');
+const networks = require('../networks.js');
 
-const ESR = '0x0Ea1728EAE108FD3B9340ae91451348E2Cc6b4E4';
+const ROW = networks.rowOf('Bloxberg_Testnet');
+const ESR = ROW.stateRegistry;
 const TEMPLATES = ['../nodenithy/run/etny-securelock-test.yaml.tpl', '../pynithy/run/etny-securelock-test.yaml.tpl'];
 
-const render = (template, env) => fs.readFileSync(path.join(__dirname, template), 'utf8')
-  .replace(/__ESR_ENVIRONMENT__/g, esrSessionEnvironment(env));
+const render = (template, env, row = ROW) => fs.readFileSync(path.join(__dirname, template), 'utf8')
+  .replace(/__ESR_ENVIRONMENT__/g, esrSessionEnvironment(env, row));
 
 // The lines of the `application` service's `environment` block.
 const environmentOf = (yaml) => {
@@ -29,20 +31,22 @@ const environmentOf = (yaml) => {
   return out;
 };
 
-test('an enabled ESR with a valid address sets ESR_CONTRACT_ADDRESS', () => {
-  assert.equal(esrSessionEnvironment({ ESR_ENABLED: 'true', ESR_CONTRACT_ADDRESS: ESR }), `ESR_CONTRACT_ADDRESS: "${ESR}"`);
+test('saved state on sets ESR_CONTRACT_ADDRESS to the row\'s state registry, whatever .env names', () => {
+  for (const env of [{ ESR_ENABLED: 'true' }, { ESR_ENABLED: 'YES', ESR_CONTRACT_ADDRESS: '0x' + 'ab'.repeat(20) }]) {
+    assert.equal(esrSessionEnvironment(env, ROW), `ESR_CONTRACT_ADDRESS: "${ESR}"`);
+  }
 });
 
-test('a disabled ESR, or one without a valid address, sets nothing', () => {
-  assert.equal(esrSessionEnvironment({}), '# ESR not enabled');
-  assert.equal(esrSessionEnvironment({ ESR_ENABLED: 'false', ESR_CONTRACT_ADDRESS: ESR }), '# ESR not enabled');
-  assert.equal(esrSessionEnvironment({ ESR_ENABLED: 'true', ESR_CONTRACT_ADDRESS: '' }), '# ESR not enabled');
-  assert.equal(esrSessionEnvironment({ ESR_ENABLED: 'yes', ESR_CONTRACT_ADDRESS: '0x1234' }), '# ESR not enabled');
+test('saved state off, or a row that holds no state registry, sets nothing', () => {
+  assert.equal(esrSessionEnvironment({}, ROW), '# ESR not enabled');
+  assert.equal(esrSessionEnvironment({ ESR_ENABLED: 'false', ESR_CONTRACT_ADDRESS: ESR }, ROW), '# ESR not enabled');
+  assert.equal(esrSessionEnvironment({ ESR_ENABLED: 'true' }, networks.rowOf('IoTeX_Testnet')), '# ESR not enabled');
+  assert.equal(esrSessionEnvironment({ ESR_ENABLED: 'true' }, null), '# ESR not enabled');
 });
 
 for (const template of TEMPLATES) {
   test(`${template}: the rendered session puts the address in the service environment`, () => {
-    const yaml = render(template, { ESR_ENABLED: 'true', ESR_CONTRACT_ADDRESS: ESR });
+    const yaml = render(template, { ESR_ENABLED: 'true' });
     assert.ok(!/__ESR_ENVIRONMENT__/.test(yaml));
     assert.ok(environmentOf(yaml).includes(`ESR_CONTRACT_ADDRESS: "${ESR}"`));
   });
