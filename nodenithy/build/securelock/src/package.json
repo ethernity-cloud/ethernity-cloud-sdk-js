@@ -22,12 +22,11 @@
   "dependencies": {
     "@metamask/eth-sig-util": "^5.1.0",
     "ascii85": "^1.0.2",
-    "dotenv": "^16.0.3",
     "ec-key": "^0.0.4",
     "elliptic": "^6.5.4",
-    "ethers": "^5.7.2",
+    "ethers": "5.8.0",
     "jsrsasign": "^10.6.1",
-    "minio": "^7.1.1"
+    "minio": "7.1.3"
   },
   "overrides": {
     "@metamask/eth-sig-util": {

@@ -132,10 +132,10 @@ test.describe('the key set of a publish', { skip }, () => {
 
 test('the securelock prints the harvest\'s line after PUBLIC_KEY: and the certificate where it holds a seed', () => {
   const tmpl = fs.readFileSync(path.join(ROOT, 'nodenithy', 'build', 'securelock', 'src', 'securelock.js.tmpl'), 'utf8');
-  const save = tmpl.slice(tmpl.indexOf('async savePublicCert()'), tmpl.indexOf('emitEsrWalletAddress() {'));
-  const at = (text) => { const i = save.indexOf(text); assert.ok(i >= 0, text); return i; };
-  assert.ok(at('console.log(`PUBLIC_KEY:`);') < at('console.log(content);'));
-  assert.ok(at('console.log(content);') < at('if (this.suite2_seed !== null) console.log(key_set.harvestLine(this.suite2_public_key));'));
+  const print = tmpl.slice(tmpl.indexOf('printPublicCert() {'), tmpl.indexOf('async savePublicCert()'));
+  const at = (text) => { const i = print.indexOf(text); assert.ok(i >= 0, text); return i; };
+  assert.ok(at('console.log(`PUBLIC_KEY:`);') < at('console.log(this.cert_pem);'));
+  assert.ok(at('console.log(this.cert_pem);') < at('if (this.suite2_seed !== null) console.log(key_set.harvestLine(this.suite2_public_key));'));
 });
 
 for (const runner of ['nodenithy/run.js', 'pynithy/run.js']) {

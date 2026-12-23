@@ -115,9 +115,13 @@ test.describe('suite-2 primitives of the nodenithy securelock', { skip }, () => 
     assert.equal(byName.clock.plaintext.text, v.clock.plaintext);
     assert.equal(byName.started.plaintext.text, v.clock.plaintext);
     const channel = new s2.HandoverChannel({ kf, kb });
-    assert.equal(zeroX(channel.sealBack('run.started.securelock', Buffer.from(v.clock.plaintext, 'utf8'))), byName.started.hex);
-    assert.equal(zeroX(channel.sealBack('result.txt.securelock', Buffer.from('Hello, World!', 'utf8'))), byName.result.hex);
-    assert.equal(zeroX(channel.sealBack('result_code.txt.securelock', Buffer.from('0', 'utf8'))), byName['result-code'].hex);
+    assert.equal(zeroX(channel.back('run.started.securelock', Buffer.from(v.clock.plaintext, 'utf8'))), byName.started.hex);
+    assert.equal(zeroX(channel.back('result.txt.securelock', Buffer.from('Hello, World!', 'utf8'))), byName.result.hex);
+    assert.equal(zeroX(channel.back('result_code.txt.securelock', Buffer.from('0', 'utf8'))), byName['result-code'].hex);
+    // A back object is sealed once: a second write under a name answers the
+    // bytes of its first sealing, whatever its plaintext, and takes no counter.
+    assert.equal(zeroX(channel.back('result.txt.securelock', Buffer.from('another text', 'utf8'))), byName.result.hex);
+    assert.equal(channel.backCounter, 3n);
     const reads = {
       clock: [hex(byName.clock.hex), forward('task.clock.securelock')],
       payload: [payload, forward('payload.etny.securelock')],

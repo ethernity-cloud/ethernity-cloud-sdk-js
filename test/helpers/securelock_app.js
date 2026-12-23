@@ -130,17 +130,37 @@ class StubApp {
     this.probe = null;
   }
 
-  // The securelock's put for the trustedzone and its read of the
-  // trustedzone's objects, as securelock.js makes them.
+  // The securelock's calls of the store, its put for the trustedzone, its
+  // read of the trustedzone's objects and its mark of the program's start:
+  // securelock.js's own methods.
+  answer(...args) {
+    return securelockTemplate().prototype.answer.apply(this, args);
+  }
+
+  storedBytes(name) {
+    return securelockTemplate().prototype.storedBytes.call(this, name);
+  }
+
+  present(name) {
+    return securelockTemplate().prototype.present.call(this, name);
+  }
+
+  putUntilTaken(name, bytes) {
+    return securelockTemplate().prototype.putUntilTaken.call(this, name, bytes);
+  }
+
   async pushForTrustedzone(data, baseName) {
-    await this.channel.push(this.swiftStreamService, this.etny_bucket, baseName, data);
+    return securelockTemplate().prototype.pushForTrustedzone.call(this, data, baseName);
+  }
+
+  async forwardBytes(baseName) {
+    return securelockTemplate().prototype.forwardBytes.call(this, baseName);
   }
 
   async readFromTrustedzone(baseName) {
-    return this.channel.pull(this.swiftStreamService, this.etny_bucket, baseName);
+    return securelockTemplate().prototype.readFromTrustedzone.call(this, baseName);
   }
 
-  // The securelock's mark of the program's start: securelock.js's markStart.
   async markStart() {
     return securelockTemplate().prototype.markStart.call(this);
   }
@@ -165,16 +185,19 @@ class StubApp {
     await this.stageFromTrustedzone(text, 'task.clock');
   }
 
-  // The text of an object the store holds as it stands.
+  // The text of an object the store holds as it stands; null where it holds
+  // none.
   async object(name) {
-    return this.swiftStreamService.getFileContent(this.etny_bucket, name);
+    const bytes = this.swiftStreamService._store.get(`${this.etny_bucket}/${name}`);
+    return bytes === undefined ? null : bytes.toString('utf8');
   }
 
   // The text of the securelock's back object `name`, opened under Kb as the
-  // trustedzone opens it; null where it does not open.
+  // trustedzone opens it; null where the store holds none or it does not
+  // open.
   async opened(name) {
-    const bytes = await this.swiftStreamService.getFileContentBytes(this.etny_bucket, name);
-    if (bytes === null || bytes === undefined) return null;
+    const bytes = this.swiftStreamService._store.get(`${this.etny_bucket}/${name}`);
+    if (bytes === undefined) return null;
     const read = s2.readObject(Buffer.from(bytes), { key: this.kb, direction: s2.BACK, name, last: null });
     return read.why === null ? read.plaintext.toString('utf8') : null;
   }
@@ -191,7 +214,7 @@ function objectNames(swift, bucket) {
 }
 
 // Lets started work run up to its next timer.
-async function settle(turns = 64) {
+async function settle(turns = 512) {
   for (let i = 0; i < turns; i += 1) await Promise.resolve();
 }
 

@@ -73,19 +73,10 @@ function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 /* The fence signal. Returns the parsed signal, false when the object is
    absent; throws when it does not open or its plaintext is malformed. */
 async function readFence(app) {
-    if (!(await present(app, FENCE_BASE + '.securelock'))) return false;
+    if (!(await app.present(FENCE_BASE + '.securelock'))) return false;
     const data = await app.readFromTrustedzone(FENCE_BASE);
-    if (data === false) throw new Error(`${FENCE_BASE} does not open under the hand-over's key`);
+    if (data === null || data === false) throw new Error(`${FENCE_BASE} does not open under the hand-over's key`);
     return parseFence(data, app.task_binding.order_id);
-}
-
-async function present(app, name) {
-    try {
-        const r = await app.swiftStreamService.isObjectInBucket(app.etny_bucket, name);
-        return Boolean(r[1]);
-    } catch (e) {
-        return false;
-    }
 }
 
 /* {"order_id":<n>,"bound":<block>,"kind":"toBlock"|"resultBlock"|"none"}:
@@ -277,7 +268,7 @@ class SecureLockSession {
         if (this.control !== null) return this.control;
         if (!(await this.present('session.control.securelock'))) return null;
         const control = await this.app.readFromTrustedzone('session.control');
-        if (control === false) return null;
+        if (control === null || control === false) return null;
         const value = String(control).trim();
         if (!CONTROLS.has(value)) {
             console.log('session: unknown control -- ignoring');
@@ -288,8 +279,10 @@ class SecureLockSession {
         return value;
     }
 
+    // Whether the store holds `name`, the check made again until answered
+    // (the app's present).
     async present(name) {
-        return present(this.app, name);
+        return this.app.present(name);
     }
 
     /* Before the first input: waits for session.fence for READY_WINDOW at
@@ -378,12 +371,7 @@ class SecureLockSession {
             }
             if (nextSeq >= this.maxMessages) { this.reason = 'MESSAGE_CAP'; break; }
             const obj = `session.input.${nextSeq}.securelock`;
-            let present;
-            try {
-                const r = await this.app.swiftStreamService.isObjectInBucket(this.app.etny_bucket, obj);
-                present = r[1];
-            } catch (e) { present = false; }
-            if (!present) { await sleep(TICK_MS); continue; }
+            if (!(await this.present(obj))) { await sleep(TICK_MS); continue; }
             if (now >= this.cutoffAt) {
                 // Delivered past the cutoff: the trustedzone answers these
                 // with late notices; we only stop consuming.
@@ -391,7 +379,7 @@ class SecureLockSession {
                 break;
             }
             const data = await this.app.readFromTrustedzone(`session.input.${nextSeq}`);
-            if (data === false) {
+            if (data === null || data === false) {
                 console.log(`session: input ${nextSeq} not verifiable yet; retrying`);
                 await sleep(TICK_MS);
                 continue;
@@ -456,7 +444,7 @@ async function runSession(app, payloadData, inputData) {
     let session = null;
     try {
         const raw = await app.readFromTrustedzone('session.config');
-        if (raw === false) throw new Error('session config does not open under the hand-over\'s key');
+        if (raw === null || raw === false) throw new Error('session config does not open under the hand-over\'s key');
         session = new SecureLockSession(app, JSON.parse(String(raw)));
         return await session.run(payloadData, inputData);
     } catch (e) {

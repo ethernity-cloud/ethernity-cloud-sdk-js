@@ -209,11 +209,11 @@ test('the template and its modules write to stdout and stderr only through conso
   }
 });
 
-// The commented-out console calls the template and its modules hold, by
-// file: public keys and certificates, the order and its metadata from the
-// chain, fixed texts, a file error, a store answer, and the fixed message of
-// a commented-out encryption example. None prints the environment, a private
-// key, the challenge, a stored object, the payload, the input or the result.
+// The commented-out console calls the template's modules hold, by file:
+// public keys and certificates, fixed texts, a file error, a store answer,
+// and the fixed message of a commented-out encryption example. None prints
+// the environment, a private key, the challenge, a stored object, the
+// payload, the input or the result. The template holds none.
 const COMMENTED_CONSOLE = {
   'etny_crypto.js': [
     '//console.log(certificate)',
@@ -223,11 +223,6 @@ const COMMENTED_CONSOLE = {
     '//         console.log(encryptedDataToBase64Json(encrypted_message));',
     "//         // console.log('decrypted message:', messageDecrypted);",
     '//         console.log(e);',
-  ],
-  'securelock.js.tmpl': [
-    "//console.log('order', order);",
-    "//console.log('metadata', this._metadata);",
-    '//console.log(`Public certificate saved to ${this.pub_cert_file}`);',
   ],
 };
 
@@ -323,7 +318,8 @@ test('a run that fails and a failure report that fails are logged by class', asy
   const failing = loadTemplate({ store: () => { throw new Error(`the store refused ${RESULT}`); } });
   const run = await written(() => failing.main());
   assertNothingOf(run.lines, SECRETS, 'a run that fails');
-  assert.equal(failing.process.exitCode, 1);
+  // Before the ready object nothing is written, and the exit status is 0.
+  assert.equal(failing.process.exitCode, undefined);
   assert.ok(run.lines.includes('securelock failed: Error'));
   assert.ok(run.lines.includes('cannot report failure: enclave died before initialization'));
 

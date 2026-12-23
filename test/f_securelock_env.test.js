@@ -166,25 +166,35 @@ function storeWith(network, integration) {
   return new Store(objects);
 }
 
-// ethers as the template uses it: a provider, and contracts that record
-// each call made of them (`chain`: {address, name, args}) and answer none.
+// The order's request the stand-in chain answers: strings of no suite 2,
+// which the request's reading refuses.
+const REFUSED_STRINGS = Object.freeze({ metadata1: 'v3:QmSecurelock:etny-suite-trustedzone:QmCompose:QmChallenge:', metadata2: 'v1:QmPayload:aa11', metadata3: 'v1:QmInput:bb22', metadata4: NODE });
+
+// ethers as the template uses it: contracts that record each call made of
+// them (`chain`: {address, name, args}) and answer the order's facts, its
+// request's strings REFUSED_STRINGS, so an order that starts ends before its
+// ready object.
 function ethersStandIn(chain) {
   const contract = (address) => {
-    const call = (name) => async (...args) => {
+    const call = (name, answer) => async (...args) => {
       chain.push({ address, name, args });
-      throw new Error('the suite answers no chain read');
+      return answer;
     };
     return {
-      functions: new Proxy({}, { get: (target, name) => call(name) }),
-      getLatestTrustedZoneImageCertPublicKey: call('getLatestTrustedZoneImageCertPublicKey'),
+      functions: { _getOrder: call('_getOrder', [NODE, NODE, 12, 0, 1]) },
+      getDORequestStamp: call('getDORequestStamp', { createdBlock: 100 }),
+      filters: { DORequestData: (doReq) => ({ doReq }) },
+      queryFilter: call('queryFilter', [{ args: REFUSED_STRINGS }]),
     };
   };
   return {
-    providers: { JsonRpcProvider: class JsonRpcProvider { constructor(url) { this.url = url; } } },
     Contract: function Contract(address) { return contract(address); },
     utils: realEthers.utils,
   };
 }
+
+// chain_rpc.js as the template uses it: a provider that numbers block 100.
+const chainRpcStandIn = Object.freeze({ provider: (url, chainId) => ({ url, chainId, getBlockNumber: async () => 100 }) });
 
 // The template compiled off SGX over `store`, with `env` as its process
 // environment and node's path and global folder as the image's fixed start
@@ -208,6 +218,7 @@ function loadTemplate({ store = new Store(), env = {} } = {}) {
   const required = [];
   const standIns = {
     ethers: ethersStandIn(chain),
+    './chain_rpc': chainRpcStandIn,
     './etny_crypto': cryptoStub,
     './swift_stream_service': class SwiftStreamService {
       constructor() { return store; }
@@ -248,15 +259,18 @@ async function logged(fn) {
 }
 
 // The template's run to its end over `L`'s store: the calls of
-// savePublicCert (recorded, then made), the lines logged, the enclave object.
+// printPublicCert and savePublicCert (recorded, then made), the lines
+// logged, the enclave object.
 async function runTemplate(L) {
   const proto = L.EtnySecureLock.prototype;
   const calls = [];
-  const savePublicCert = proto.savePublicCert;
-  proto.savePublicCert = async function () {
-    calls.push('savePublicCert');
-    return savePublicCert.call(this);
-  };
+  for (const name of ['printPublicCert', 'savePublicCert']) {
+    const made = proto[name];
+    proto[name] = function (...args) {
+      calls.push(name);
+      return made.apply(this, args);
+    };
+  }
   const { lines } = await logged(() => L.main());
   return { calls, lines, app: L.app() };
 }
@@ -275,14 +289,15 @@ const taken = (L) => Object.fromEntries(TASK_KEYS.filter((key) => key in L.proce
 // The lines the agent's chain entries are logged with.
 const chainIgnored = () => CHAIN_KEYS.map((key) => `Ignoring non-allowlisted .env key from the node bucket: ${key}`);
 
-// A start that ends on the road of a .env that cannot be read: the rule's
-// line, then execute()'s 'Failed reading .env file.' and savePublicCert;
-// nothing of the file set in process.env, nothing read from the chain,
-// nothing stored, no key of the file logged and no value of it.
+// A start that ends on the road of a .env that cannot be read: the
+// harvest's lines printed before the read, the rule's line, then
+// execute()'s 'Failed reading .env file.'; no put of cert.pem, nothing of
+// the file set in process.env, nothing read from the chain, nothing stored,
+// no key of the file logged and no value of it, the exit status 0.
 function assertRefused(L, run, rule, values = []) {
   assert.ok(run.lines.includes(rule), rule);
   assert.ok(run.lines.includes('Failed reading .env file.'));
-  assert.deepEqual(run.calls, ['savePublicCert']);
+  assert.deepEqual(run.calls, ['printPublicCert']);
   assert.ok(!run.lines.includes('Creating the application...'));
   assert.deepEqual(run.lines.filter((line) => line.startsWith('Ignoring') || line.startsWith('ETNY Nodenithy')), []);
   assert.deepEqual(L.process.env, L.env);
@@ -299,20 +314,21 @@ function assertRefused(L, run, rule, values = []) {
 const fileValues = (challenge = CHALLENGE) => [challenge.slice(0, 16), String(ORDER_ID), NODE];
 
 // A start that takes the order: the order's id and challenge in process.env
-// and on the enclave object, the chain read with that id and nothing else
-// (the stand-in answers no read, so the order ends without its metadata).
+// and on the enclave object, the chain read with that id, at the block the
+// provider numbers, then the request's stamp and its log (the stand-in
+// answers strings the reading refuses, so the order ends before its ready
+// object), the exit status 0.
 function assertOrderStarted(L, run, orderId, challenge) {
   assert.ok(run.lines.includes('Creating the application...'));
   assert.ok(!run.lines.includes('Failed reading .env file.'));
+  assert.deepEqual(run.calls, ['printPublicCert', 'savePublicCert']);
   assert.deepEqual(taken(L), { ETNY_CLIENT_CHALLENGE: challenge, ETNY_ORDER_ID: String(orderId) });
   assert.equal(run.app.order_id, BigInt(orderId));
   assert.equal(run.app.client_challenge, challenge);
-  assert.ok(L.chain.length > 0);
-  for (const call of L.chain) {
-    assert.equal(call.name, '_getOrder');
-    assert.equal(call.args[0], BigInt(orderId));
-  }
-  assert.ok(run.lines.includes('Hand-over: the order is not read; no ready object is written'));
+  assert.deepEqual(L.chain.map((call) => call.name), ['_getOrder', 'getDORequestStamp', 'queryFilter']);
+  assert.deepEqual(L.chain[0].args, [BigInt(orderId), { blockTag: 100 }]);
+  assert.ok(run.lines.includes('Hand-over: the request\'s strings are refused (Error); no ready object is written'));
+  assert.equal(L.process.exitCode, undefined);
 }
 
 // ------------------------------------------------------------- the template
@@ -675,7 +691,7 @@ function streamingStore(objects) {
     getObject(bucket, name, callback) {
       const chunks = (objects[bucket] || {})[name];
       if (chunks === undefined) {
-        callback(Object.assign(new Error('The specified key does not exist.'), { code: 'NoSuchKey' }));
+        callback(Object.assign(new Error('The specified key does not exist.'), { name: 'S3Error', code: 'NoSuchKey' }));
         return;
       }
       callback(null, Readable.from(chunks));

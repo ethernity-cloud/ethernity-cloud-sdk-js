@@ -67,14 +67,15 @@ class MemSwift {
     return true;
   }
 
+  /** The object's bytes; an absent one rejects with NoSuchKey, as the store answers. */
   async getFileContentBytes(bucket, name) {
     const v = this._store.get(`${bucket}/${name}`);
-    return v === undefined ? null : v;
+    if (v === undefined) throw Object.assign(new Error('The specified key does not exist.'), { code: 'NoSuchKey' });
+    return v;
   }
 
   async getFileContent(bucket, name) {
-    const v = await this.getFileContentBytes(bucket, name);
-    return v === null ? null : v.toString('utf8');
+    return (await this.getFileContentBytes(bucket, name)).toString('utf8');
   }
 
   /** [stat, present], as SwiftStreamService answers it. */

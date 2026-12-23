@@ -209,14 +209,18 @@ function readObject(bytes, { key, direction, name, last }) {
 
 // The securelock's end of the channel of one run: the forward objects it
 // reads under Kf, each above the last counter it took under the object's
-// name, and the back objects it seals under Kb with a counter that never
-// returns to a value it used. Kf and Kb are held in memory alone.
+// name, and the back objects it seals under Kb, each once (handover.json
+// objects.backSealed): the first write under a name seals its plaintext
+// under the next counter, a counter never used twice, and every later write
+// under that name answers the bytes of that first sealing. Kf and Kb are
+// held in memory alone.
 class HandoverChannel {
     constructor({ kf, kb }) {
         this.kf = kf;
         this.kb = kb;
         this.lastForward = new Map();
         this.backCounter = 0n;
+        this.sealedBack = new Map();
     }
 
     // { plaintext } of the forward object `bytes` read under `name`, its
@@ -228,40 +232,15 @@ class HandoverChannel {
         return { plaintext: read.plaintext, why: null };
     }
 
-    // The ECH2 bytes of `plaintext` as the back object `name`.
-    sealBack(name, plaintext) {
-        const bytes = sealObject({ key: this.kb, direction: BACK, name, counter: this.backCounter, plaintext });
-        this.backCounter += 1n;
-        return bytes;
-    }
-
-    // Seals the text `data` as the back object <baseName>.securelock and puts
-    // it in `bucket` of the store `swift`. A `data` that is no string throws
-    // a TypeError.
-    async push(swift, bucket, baseName, data) {
-        const name = `${baseName}.securelock`;
-        if (typeof data !== 'string') throw new TypeError(`${name} is text`);
-        await swift.putFileContent(bucket, name, '', this.sealBack(name, Buffer.from(data, 'utf8')));
-    }
-
-    // The text of the forward object <baseName>.securelock of `bucket`, read
-    // as its bytes; false where the store answers none and where it does not
-    // read under Kf, which is logged with the test that failed.
-    async pull(swift, bucket, baseName) {
-        const name = `${baseName}.securelock`;
-        let bytes;
-        try {
-            bytes = await swift.getFileContentBytes(bucket, name);
-        } catch (e) {
-            return false;
+    // The ECH2 bytes of the back object `name`: `plaintext` sealed under the
+    // next counter at the first write under `name`, the bytes of that
+    // sealing at every later one.
+    back(name, plaintext) {
+        if (!this.sealedBack.has(name)) {
+            this.sealedBack.set(name, sealObject({ key: this.kb, direction: BACK, name, counter: this.backCounter, plaintext }));
+            this.backCounter += 1n;
         }
-        if (bytes === null || bytes === undefined) return false;
-        const read = this.readForward(name, Buffer.from(bytes));
-        if (read.why !== null) {
-            console.log(`${name} does not open under the hand-over's key (${read.why})`);
-            return false;
-        }
-        return read.plaintext.toString('utf8');
+        return this.sealedBack.get(name);
     }
 }
 

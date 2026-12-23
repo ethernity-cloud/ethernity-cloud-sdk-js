@@ -236,14 +236,15 @@ test('the template answers the hand-over and starts the probe before the payload
   assert.match(tmpl, /require\("\.\/securelock_probe"\)/);
   const main = tmpl.slice(tmpl.indexOf('async function execute()'));
   const at = (re) => { const i = main.search(re); assert.ok(i >= 0, String(re)); return i; };
-  assert.ok(at(/app\.loadSuite2Seed\(\)/) < at(/await app\.readEnv\(\)/));
+  assert.ok(at(/app\.holdKeys\(\)/) < at(/app\.printPublicCert\(\)/));
+  assert.ok(at(/app\.printPublicCert\(\)/) < at(/await app\.readEnv\(\)/));
   assert.ok(at(/await app\.answerHandover\(\)/) < at(/await app\.waitForPayloadAndInput\(\)/));
   assert.ok(at(/await app\.waitForPayloadAndInput\(\)/) < at(/await app\.execute\(\)/));
   assert.ok(at(/await reportFailure\(currentApp, e\)/) < at(/await currentApp\.stopProbe\(\)/));
   assert.match(main, /if \(app\.transferred\) \{/);
   assert.match(main, /currentApp\.transferred\) process\.exit\(0\)/);
-  const push = tmpl.slice(tmpl.indexOf('async pushForTrustedzone'), tmpl.indexOf('async readFromTrustedzone'));
-  assert.match(push, /await this\.channel\.push\(/);
+  const push = tmpl.slice(tmpl.indexOf('async pushForTrustedzone'), tmpl.indexOf('async forwardBytes'));
+  assert.match(push, /await this\.putUntilTaken\(name, this\.channel\.back\(name, /);
   assert.doesNotMatch(push, /try \{/);
   const exec = tmpl.slice(tmpl.indexOf('async execute() {'), tmpl.indexOf('async function execute()'));
   assert.match(exec, /task_result === TRANSFERRED/);
@@ -264,15 +265,15 @@ test('the template answers the hand-over and starts the probe before the payload
   assert.ok(first(/await this\.app\.markStart\(\)/) < first(/this\.busy\(\)/));
   assert.ok(first(/this\.busy\(\)/) < first(/etny_exec\.exec\(/));
   // The waits have no end of their own.
-  assert.match(tmpl, /async waitForObjectInBucket\(bucketName, objectName\) \{/);
+  assert.match(tmpl, /async waitForObjectInBucket\(objectName\) \{/);
   // The hand-over: the order, task.securelock, the trustedzone's key set,
   // the ready object, then the beats.
   const handover = tmpl.slice(tmpl.indexOf('async answerHandover()'), tmpl.indexOf('async stopProbe()'));
   const step = (re) => { const i = handover.search(re); assert.ok(i >= 0, String(re)); return i; };
   assert.ok(step(/await this\.loadOrderMetadata\(\)/) < step(/this\.suite2_seed === null/));
-  assert.ok(step(/this\.suite2_seed === null/) < step(/waitForObjectInBucket\(this\.etny_bucket, s2\.TASK_OBJECT\)/));
+  assert.ok(step(/this\.suite2_seed === null/) < step(/waitForObjectInBucket\(s2\.TASK_OBJECT\)/));
   assert.ok(step(/s2\.openEnvelope\(taskBytes/) < step(/await trustedzoneKeySet\(/));
   assert.ok(step(/await trustedzoneKeySet\(/) < step(/s2\.sealEnvelope\(/));
-  assert.ok(step(/putFileContent\(this\.etny_bucket, s2\.READY_OBJECT, '', ready\.envelope\)/) < step(/probe\.start\(\)/));
+  assert.ok(step(/await this\.putUntilTaken\(s2\.READY_OBJECT, ready\.envelope\)/) < step(/probe\.start\(\)/));
   assert.match(handover, /randomness: hybrid_kem\.freshRandomness\(\)/);
 });

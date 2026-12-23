@@ -212,14 +212,12 @@ test('the store checks find each name of a store and pass a comment', () => {
   ]) assert.deepEqual(storeLines(line), [], line);
 });
 
-test('initWeb3 gives the provider the chain\'s RPC URL alone, so node\'s https verifies the server against node\'s roots', () => {
+test('initWeb3 gives the provider the chain\'s RPC URL and the baked chain id alone, so node\'s https verifies the server against node\'s roots', () => {
   const url = 'https://rpc.example.invalid';
   const made = [];
-  const ethers = {
-    providers: { JsonRpcProvider: class JsonRpcProvider { constructor(...args) { made.push(args); } } },
-    Contract: class Contract {},
-  };
-  const loaded = loadTemplate(FIXED_START, { rendered: { ...RENDERED, __ETNY_WEB3_PROVIDER__: url }, more: { ethers } });
+  const chainRpc = { provider: (...args) => { made.push(args); return { provider: true }; } };
+  const ethers = { Contract: class Contract {} };
+  const loaded = loadTemplate(FIXED_START, { rendered: { ...RENDERED, __ETNY_WEB3_PROVIDER__: url }, more: { ethers, './chain_rpc': chainRpc } });
   const log = console.log;
   console.log = () => {};
   try {
@@ -227,5 +225,28 @@ test('initWeb3 gives the provider the chain\'s RPC URL alone, so node\'s https v
   } finally {
     console.log = log;
   }
-  assert.deepEqual(made, [[url]]);
+  assert.deepEqual(made, [[url, 8995]]);
+});
+
+test('the provider\'s exchange dials an https URL with node\'s https and gives it no ca, no agent and no option of the server check', async () => {
+  const https = require('https');
+  const bounded_http = require(path.join(SRC, 'bounded_http.js'));
+  const request = https.request;
+  const given = [];
+  https.request = (options) => {
+    given.push(options);
+    const req = new (require('events').EventEmitter)();
+    req.end = () => req.emit('error', Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }));
+    req.destroy = () => {};
+    return req;
+  };
+  try {
+    await assert.rejects(bounded_http.exchange({ url: 'https://rpc.example.invalid/path?x=1', method: 'POST', body: '{}', deadlineMs: 1000 }),
+      (e) => e.type === bounded_http.TYPES.noAnswer);
+  } finally {
+    https.request = request;
+  }
+  assert.equal(given.length, 1);
+  assert.deepEqual(Object.keys(given[0]).sort(), ['agent', 'headers', 'hostname', 'method', 'path', 'port']);
+  assert.deepEqual([given[0].hostname, given[0].port, given[0].path, given[0].agent], ['rpc.example.invalid', 443, '/path?x=1', false]);
 });

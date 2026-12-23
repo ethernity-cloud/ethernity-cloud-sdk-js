@@ -27,7 +27,11 @@ const IFACE = new ethers.utils.Interface([
 ]);
 
 // `chain`: { latest: { [name]: hash }, keySets: { [hash]: Buffer },
-// sessions: { [hash]: string }, records: { [recordName]: { version, key } } }.
+// sessions: { [hash]: string }, records: { [recordName]: { version, key } },
+// and, where given, reverting: [function names] whose calls revert,
+// noData: [function names] whose calls answer no data (0x), unanswered:
+// { [function name]: n } whose first n calls answer a JSON-RPC error that
+// names no revert, the count going down at each }.
 async function startKeySetChain(chain) {
   const calls = [];
   const answer = (call) => {
@@ -37,6 +41,12 @@ async function startKeySetChain(chain) {
     const to = call.params[0].to.toLowerCase();
     const tx = IFACE.parseTransaction({ data: call.params[0].data });
     calls.push([to, tx.name, tx.args.map(String)]);
+    if (chain.unanswered && chain.unanswered[tx.name] > 0) {
+      chain.unanswered[tx.name] -= 1;
+      throw new Error('header not found');
+    }
+    if ((chain.reverting || []).includes(tx.name)) throw new Error('execution reverted');
+    if ((chain.noData || []).includes(tx.name)) return '0x';
     const out = (values) => IFACE.encodeFunctionResult(tx.name, values);
     switch (tx.name) {
       case 'getLatestTrustedZoneImageCertPublicKey':

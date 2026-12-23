@@ -36,6 +36,10 @@ const s2 = require("./suite2_handover");
 const {trustedzoneKeySet} = require("./trustedzone_key_set");
 const key_set = require("./key_set");
 const sgx_report = require("./sgx_report");
+const answered = require("./answered");
+const bounded_http = require("./bounded_http");
+const call_revert = require("./call_revert");
+const chain_rpc = require("./chain_rpc");
 
 // An error a network socket emits after its request's caller has moved on
 // (a connection the server closed, ECONNRESET) reaches no handler of the
@@ -61,6 +65,60 @@ const esr_wallet = require("./esr_wallet");
 // cert/key are provisioned by CAS into the injection paths.
 const NETWORK_TYPE = "__ETNY_NETWORK_TYPE__";
 
+// The attempts of a read of the CAS check (casRead) and the seconds between
+// two; the seconds of one endpoint's challenge, its whole exchange, and the
+// most bytes of its answer.
+const CAS_READ_ATTEMPTS = 3;
+const CAS_READ_PAUSE_SECONDS = 5;
+const CAS_CHALLENGE_SECONDS = 20;
+const CAS_ANSWER_MAX_BYTES = 1048576;
+// An endpoint's answer to the challenge: a JSON object holding `quote`, a
+// string of pairs of hex digits.
+const QUOTE_FORM = /^(?:[0-9a-fA-F]{2})*$/;
+
+// A refusing answer of the CAS check: the process ends with status 0 before
+// the ready object, nothing written.
+class CasRefused extends Error {
+    constructor(reason) {
+        super(reason);
+        this.name = 'CasRefused';
+    }
+}
+
+// A CAS check that got no answer: a read of the ValidatorRegistry or of the
+// CAS's endpoints that no attempt of casRead answered, or a challenge no
+// endpoint of the CAS answered. The process ends with status 1 before the
+// ready object, nothing written, so that the next start attests anew.
+class CasUnanswered extends Error {
+    constructor(what) {
+        super(`the CAS check got no answer: ${what}`);
+        this.name = 'CasUnanswered';
+    }
+}
+
+// What the read of the bucket's .env answers where the store's host name is
+// one the resolver does not know: the start runs on a network with no store,
+// the certificate harvest's.
+const NO_STORE = Object.freeze({ store: false });
+
+// The content of the key file `file` as `encoding` text, the file emptied
+// once read, whatever ETNY_MODE names (fs.truncateSync); null where it is
+// not read. An emptying that fails is logged by its class.
+function readAndEmpty(file, encoding) {
+    let content;
+    try {
+        content = fs.readFileSync(file, encoding);
+    } catch (e) {
+        return null;
+    }
+    try {
+        fs.truncateSync(file, 0);
+    } catch (e) {
+        console.log('a key file read was not emptied:', errorClass(e));
+    }
+    return content;
+}
+
 class EtnySecureLock {
     static debug = false;
 
@@ -74,16 +132,17 @@ class EtnySecureLock {
 
     setInitializers() {
         this.is_valid_client_data = true;
-        // Testnet holds the self-derived identity key HERE, in memory only, and
-        // never writes it. Stays null on mainnet, where CAS injects the key into
-        // key_file and every consumer reads that path exactly as before.
+        // The identity key's PEM and the certificate, held in memory from the
+        // start on (holdKeys): on a CAS-provisioned build read from the
+        // session's injection files, key_file emptied once read; on a
+        // self-signing build derived from MR_ENCLAVE. null where there is
+        // none.
         this.identity_private_key_pem = null;
+        this.cert_pem = null;
         this.key_file = "/private/__ENCLAVE_NAME_SECURELOCK__/key.pem";
         this.cert_file = "/app/__ENCLAVE_NAME_SECURELOCK__/cert.pem";
-        this.pub_cert_file = "/app/__ENCLAVE_NAME_SECURELOCK__/enclave_pub_cert.pem";
         this.payload = "payload.etny.securelock";
         this.input = "input.txt.securelock";
-        this.transaction_file = "/app/transaction.txt";
         this.smart_contract_address = "__ETNY_SMART_CONTRACT_ADDRESS__";
         this.image_registry_address = '__ETNY_IMAGE_REGISTRY_ADDRESS__';
         // ethernity-cas ValidatorRegistry, substituted at BUILD (never CAS- or
@@ -92,7 +151,6 @@ class EtnySecureLock {
         this.validator_registry_address = '__ETNY_VALIDATOR_REGISTRY_ADDRESS__';
         this.chain_id = __ETNY_CHAIN_ID__;
         this.web3_provider = "__ETNY_WEB3_PROVIDER__";
-        this.signed_tx_as_bytes = null;
         this.client_challenge = "";
         // The suite-2 seed (loadSuite2Seed): on a CAS-provisioned build the
         // session injects its secret SUITE2_KEY into suite2_seed_file as 64
@@ -100,6 +158,9 @@ class EtnySecureLock {
         // session names its own.
         this.suite2_seed_file = "/private/__ENCLAVE_NAME_SECURELOCK__/SUITE2_KEY";
         this.suite2_seed = null;
+        // The block the first answer of the order's facts was read at; every
+        // later read of them names a block not below it (factRead).
+        this.facts_block = null;
         // The hand-over (answerHandover): the task binding of task.securelock
         // and the channel of the two directions' keys, held in memory alone.
         this.task_binding = null;
@@ -108,63 +169,70 @@ class EtnySecureLock {
         // control ended the session (execute).
         this.probe = null;
         this.transferred = false;
-
-        if (this.etny_mode === "TEST") {
-            this.key_file = "/private/key.pem";
-            this.cert_file = "/app/cert.pem";
-            this.payload = "./app/payload.js";
-            this.input = "./app/input.txt";
-            this.transaction_file = "./app/transaction.txt";
-            this.pub_cert_file = "./app/enclave_pub_cert.pem";
-        }
-
-        if (this.etny_mode === "LOCAL_TEST") {
-            this.key_file = "./certs/key.pem";
-            this.cert_file = "./certs/cert.pem";
-            this.payload = "./app/payload.js";
-            this.input = "./app/input.txt";
-            this.transaction_file = "./app/transaction.txt";
-            this.pub_cert_file = "./app/enclave_pub_cert.pem";
-        }
     }
 
+    // `call()` made again every second until it answers (answered.js), the
+    // pause this object's own wait; `options` as untilAnswered takes them.
+    answer(call, what, options = {}) {
+        return answered.untilAnswered(call, what, { wait: (ms) => this.wait(ms), ...options });
+    }
+
+    // The bytes the store holds under `name` in the bucket, null where it
+    // answers that it holds none; the read made again until answered.
+    storedBytes(name) {
+        return this.answer(() => answered.stored(this.swiftStreamService, this.etny_bucket, name), `the read of ${name}`);
+    }
+
+    // Whether the store holds `name` in the bucket, the presence check made
+    // again until answered.
+    present(name) {
+        return this.answer(() => answered.present(this.swiftStreamService, this.etny_bucket, name), `the presence check of ${name}`);
+    }
+
+    // `bytes` put as `name` in the bucket, the put made again with the same
+    // bytes until the store takes them.
+    async putUntilTaken(name, bytes) {
+        await this.answer(() => answered.taken(this.swiftStreamService, this.etny_bucket, name, bytes), `the put of ${name}`);
+    }
+
+    // The values of the order's .env, the chain's provider and contracts,
+    // then the CAS check (verifyCasAttestation), before the order is read.
     async create() {
-        //overriding default values with those read from .env file
         this.loadEnv();
         this.printEnv();
-        await this.savePublicCert();
         this.initWeb3();
         await this.verifyCasAttestation();
-        if (this.etny_mode === "PRODUCTION") {
-            this.resetPrivateCertFile();
-        }
+    }
 
-        return true;
+    // `read()` of the CAS check, in CAS_READ_ATTEMPTS attempts
+    // CAS_READ_PAUSE_SECONDS apart (answered.untilAnswered): its first
+    // answer; CasUnanswered once no attempt answered.
+    async casRead(what, read) {
+        try {
+            return await this.answer(read, what, { attempts: CAS_READ_ATTEMPTS, pauseSeconds: CAS_READ_PAUSE_SECONDS });
+        } catch (e) {
+            if (e instanceof answered.Unanswered) throw new CasUnanswered(what);
+            throw e;
+        }
     }
 
     /**
-     * Endpoints for a CAS, read FROM CHAIN -- never from the environment.
-     *
-     * The node operator controls the host and everything the enclave is
-     * handed, so the address we dial must come from the ValidatorRegistry
-     * itself. ENS names are tried first, then literal multiaddrs, /onion3
-     * preferred (matching the node-side resolver). Returns REST base URLs.
+     * The REST origins of a CAS, read FROM CHAIN -- never from the
+     * environment: the multiaddrs of `casAddress` in the CasKeyStore the
+     * baked ValidatorRegistry names (keyStore(), multiaddrsOf), read through
+     * casRead. A multiaddr /<kind>/<host>/tcp/<enclave port> of kind dns4,
+     * dns6, dns or ip4 gives http://<host>:<8081 + (enclave port - 18765)>,
+     * its REST port 1 to 65535; one of kind onion3 gives the same of
+     * <host>.onion, after every other; an ip6 multiaddr gives none.
      */
     async casEndpointsFromChain(casAddress) {
-        // Endpoints live in the CasKeyStore the registry names via keyStore();
-        // the registry's own forwarders were removed when it reached the
-        // EIP-170 size limit.
         const registryAbi = ['function keyStore() view returns (address)'];
         const storeAbi = ['function multiaddrsOf(address) view returns (string[])'];
-        let mas;
-        try {
+        const mas = await this.casRead(`the endpoints of the CAS ${casAddress}`, async () => {
             const vr = new ethers.Contract(this.validator_registry_address, registryAbi, this.w3);
             const store = new ethers.Contract(await vr.keyStore(), storeAbi, this.w3);
-            mas = await store.multiaddrsOf(casAddress);
-        } catch (e) {
-            console.warn(`CAS attestation: reading the CAS endpoints from chain failed: ${e.message || e}`);
-            return [];
-        }
+            return store.multiaddrsOf(casAddress);
+        });
         const onion = [], rest = [];
         for (const ma of mas) {
             const parts = String(ma).split('/').filter((p) => p);
@@ -173,19 +241,50 @@ class EtnySecureLock {
             let host = parts[1];
             const port = parseInt(parts[3], 10);
             if (!Number.isInteger(port)) continue;
-            // REST pairing convention: a CAS publishes its enclave port only,
-            // and its REST port sits at the same offset from the in-container
-            // pair 18765/8081 (19768 -> 9084).
+            // A CAS publishes its enclave port only, and its REST port sits
+            // at the same offset from the in-container pair 18765/8081
+            // (19768 -> 9084).
             const restPort = 8081 + (port - 18765);
             if (restPort < 1 || restPort > 65535) continue;
             if (kind === 'onion3') {
                 if (!host.endsWith('.onion')) host += '.onion';
                 onion.push(`http://${host}:${restPort}`);
-            } else if (['dns4', 'dns6', 'dns', 'ip4', 'ip6'].includes(kind)) {
+            } else if (['dns4', 'dns6', 'dns', 'ip4'].includes(kind)) {
                 rest.push(`http://${host}:${restPort}`);
             }
         }
-        return onion.concat(rest);
+        return rest.concat(onion);
+    }
+
+    // The quote of one endpoint's answer to the challenge `payload`: one
+    // exchange (bounded_http), CAS_CHALLENGE_SECONDS for the whole of it and
+    // at most CAS_ANSWER_MAX_BYTES of answer. Its bytes where the answer is
+    // a 200 whose body is a JSON object holding `quote` of QUOTE_FORM; null
+    // for no answer, an answer of another status or a body out of that form.
+    async challengeAnswer(url, payload) {
+        let answer;
+        try {
+            answer = await bounded_http.exchange({
+                url, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: payload,
+                deadlineMs: CAS_CHALLENGE_SECONDS * 1000, maxBodyBytes: CAS_ANSWER_MAX_BYTES, what: `the challenge of ${url}`,
+            });
+        } catch (e) {
+            console.log(`CAS check: ${url} gave no answer (${errorClass(e)} ${e.type || ''})`);
+            return null;
+        }
+        let doc = null;
+        if (answer.status === 200) {
+            try {
+                doc = JSON.parse(answer.body.toString('utf8'));
+            } catch (e) {
+                doc = null;
+            }
+        }
+        if (doc === null || typeof doc !== 'object' || Array.isArray(doc) || typeof doc.quote !== 'string' || !QUOTE_FORM.test(doc.quote)) {
+            console.log(`CAS check: ${url} gave no answer of the form (status ${answer.status})`);
+            return null;
+        }
+        return Buffer.from(doc.quote, 'hex');
     }
 
     /**
@@ -206,7 +305,11 @@ class EtnySecureLock {
      *
      * A captured environment is useless once its session closes (the CAS
      * refuses to mint), and a captured RESPONSE is useless because our nonce
-     * differs every time. Resolves to null on success, else a failure reason.
+     * differs every time. Resolves to null on success, else the reason of a
+     * refusing answer. The challenge is asked of each endpoint once; an
+     * endpoint that gives no answer of the form (challengeAnswer) is passed
+     * over for the next, and with none left that answered the check throws
+     * CasUnanswered.
      */
     async challengeCas(casAddress, registeredMrenclave, registeredCert) {
         const sessionId = process.env.ECAS_ATTEST_SESSION || '';
@@ -226,17 +329,10 @@ class EtnySecureLock {
         if (!endpoints.length) {
             return 'the CAS publishes no dialable endpoint on chain';
         }
-        let last = 'no endpoint answered';
         for (const base of endpoints) {
             const url = `${base}/attest/session`;
-            let doc;
-            try {
-                doc = await this.postJson(url, payload, 20000);
-            } catch (e) {
-                last = `${url}: ${e.message || e}`;
-                continue;
-            }
-            const quote = Buffer.from(String(doc.quote || ''), 'hex');
+            const quote = await this.challengeAnswer(url, payload);
+            if (quote === null) continue;
             if (quote.length < 48 + 384) {
                 return `${url}: challenge quote too short (${quote.length} bytes)`;
             }
@@ -283,71 +379,33 @@ class EtnySecureLock {
                         `fresh quote (MRENCLAVE ${qmr.slice(0, 16)}...)`);
             return null;
         }
-        return `CAS challenge failed: ${last}`;
-    }
-
-    /** Minimal JSON POST over plain http -- the CAS REST port is http. */
-    postJson(url, body, timeoutMs) {
-        return new Promise((resolve, reject) => {
-            const http = require('http');
-            const u = new URL(url);
-            const req = http.request({
-                hostname: u.hostname,
-                port: u.port || 80,
-                path: u.pathname,
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Content-Length': Buffer.byteLength(body),
-                },
-                timeout: timeoutMs,
-            }, (res) => {
-                const chunks = [];
-                res.on('data', (c) => chunks.push(c));
-                res.on('end', () => {
-                    const text = Buffer.concat(chunks).toString('utf8');
-                    try {
-                        resolve(JSON.parse(text));
-                    } catch (e) {
-                        reject(new Error(`HTTP ${res.statusCode}: ${text.slice(0, 200)}`));
-                    }
-                });
-            });
-            req.on('timeout', () => req.destroy(new Error('timeout')));
-            req.on('error', reject);
-            req.write(body);
-            req.end();
-        });
+        console.log(`CAS check: no endpoint of the CAS ${casAddress} answered the challenge`);
+        throw new CasUnanswered(`the attestation challenge of the CAS ${casAddress}`);
     }
 
     /**
-     * Verify the CAS that provisioned this enclave. The CAS injects
-     * ECAS_CAS_QUOTE, a DCAP quote of itself, in one of two report_data
-     * layouts (fresh: commitment at [0:32], address at [32:52]; legacy:
-     * address at [0:20], cert hash at [20:52]). We check it against the
-     * ValidatorRegistry baked into this build: active validator, registered
-     * MRENCLAVE match, registered certHash match. Evicting a CAS on-chain
-     * revokes it here on the next task. STRICT: a missing quote, an invalid
-     * one, and an unreachable registry (after retries) are all the same
-     * terminal fault (refund); there is no softening knob -- the session env
-     * comes from the CAS itself. The quote's ECDSA/PCK chain is not verified
-     * in-enclave yet; the binding is quote-contents <-> on-chain record (the
-     * revocation path).
+     * Verify the CAS that provisioned this enclave, where the build bakes a
+     * ValidatorRegistry. The CAS injects ECAS_CAS_QUOTE, a DCAP quote of
+     * itself, in one of two report_data layouts (fresh: commitment at
+     * [0:32], address at [32:52]; legacy: address at [0:20], cert hash at
+     * [20:52]). We check it against the ValidatorRegistry baked into this
+     * build: active validator, registered MRENCLAVE match, registered
+     * certHash match, no debug-signed CAS; then the CAS is challenged
+     * (challengeCas). Evicting a CAS on-chain revokes it here on the next
+     * task. A missing quote, an invalid one and a debug-signed CAS are
+     * refusing answers: CasRefused. A read of the registry no attempt of
+     * casRead answers, and a challenge no endpoint answers, throw
+     * CasUnanswered. The quote's ECDSA/PCK chain is not verified in-enclave;
+     * the binding is quote-contents <-> on-chain record (the revocation
+     * path).
      */
     async verifyCasAttestation() {
         const registry = this.validator_registry_address;
-        this.cas_attestation_fault = null;
         const fault = (reason) => {
-            // TERMINAL. A network that carries a ValidatorRegistry EXPECTS an
-            // attested CAS, so a MISSING quote is as damning as a wrong one --
-            // the operator provisioned this task outside the validator set.
-            // Recorded here and adjudicated before the payload is handled --
-            // the task then ends with CAS_ATTESTATION_FAULT (40). The
-            // trustedzone adopts no refund code from the securelock
-            // (its SECURELOCK_CODES exclude 40), so the order ends as a dApp
-            // fault, SECURITY_VIOLATION (35), without a refund.
+            // A network that carries a ValidatorRegistry expects an attested
+            // CAS, so a missing quote is as damning as a wrong one.
             console.error(`CAS ATTESTATION INVALID: ${reason}`);
-            this.cas_attestation_fault = reason;
+            throw new CasRefused(reason);
         };
 
         if (!registry || registry.startsWith('__')) {
@@ -387,40 +445,18 @@ class EtnySecureLock {
             // its platform width (32 for SGX MRENCLAVE), not bytes32.
             'function validators(address) view returns (bytes measurement, bytes32 certHash, bool active, uint64 admittedBlock, uint64 lastVoteBlock, uint16 teeType, address operator)',
         ];
-        let active = false, record = null, lastErr = null;
-        let casAddress = null, boundCert = null;
-        for (let attempt = 0; attempt < 3; attempt++) {
-            try {
-                const vr = new ethers.Contract(registry, vrAbi, this.w3);
-                // Whichever layout names an ACTIVE validator is the real one.
-                for (const [candAddr, candCert] of casCandidates) {
-                    if (await vr.isValidator(candAddr)) {
-                        casAddress = candAddr;
-                        boundCert = candCert;
-                        active = true;
-                        record = await vr.validators(candAddr);
-                        break;
-                    }
+        const { casAddress, boundCert, active, record } = await this.casRead(`the ValidatorRegistry ${registry}`, async () => {
+            const vr = new ethers.Contract(registry, vrAbi, this.w3);
+            // Whichever layout names an ACTIVE validator is the real one.
+            for (const [candAddr, candCert] of casCandidates) {
+                if (await vr.isValidator(candAddr)) {
+                    return { casAddress: candAddr, boundCert: candCert, active: true, record: await vr.validators(candAddr) };
                 }
-                if (!active) {
-                    // Both layouts resolved to non-validators: report the
-                    // fresh-layout address, which is what a current CAS sends.
-                    [casAddress, boundCert] = casCandidates[0];
-                }
-                lastErr = null;
-                break;
-            } catch (e) {
-                lastErr = e;
-                await new Promise((r) => setTimeout(r, 5000));
             }
-        }
-        if (lastErr !== null) {
-            // The enclave already depends on this chain for its order
-            // metadata, so an unreachable registry is not a new fragility --
-            // and treating it softly would let an operator bypass the check
-            // by firewalling the RPC.
-            return fault(`ValidatorRegistry ${registry} unreachable after 3 attempts: ${lastErr.message || lastErr}`);
-        }
+            // Both layouts resolved to non-validators: report the
+            // fresh-layout address, which is what a current CAS sends.
+            return { casAddress: casCandidates[0][0], boundCert: casCandidates[0][1], active: false, record: null };
+        });
         if (!active) {
             return fault(`CAS ${casAddress} is NOT an active validator`);
         }
@@ -487,10 +523,9 @@ class EtnySecureLock {
         }
         // SGX ATTRIBUTES.FLAGS bit 1 = DEBUG. A debug CAS protects nothing: its
         // memory is readable from outside the enclave, so its keys and the
-        // session it serves are not secret. Both CAS modes (mainnet and
-        // testnet_cas) REFUSE one. Only plain 'testnet' tolerates it, and there
-        // the enclave never contacts a CAS at all so the check never runs.
-        if ((attributes[0] & 0x02) && NETWORK_TYPE !== 'testnet') {
+        // session it serves are not secret. It is refused wherever the check
+        // runs, on every build that bakes a ValidatorRegistry.
+        if (attributes[0] & 0x02) {
             return fault('CAS enclave runs in SGX DEBUG mode');
         }
         console.log(`CAS ATTESTATION VERIFIED: validator ${casAddress}, ` +
@@ -499,8 +534,7 @@ class EtnySecureLock {
         // LIVENESS. Everything above proves the injected quote matches an
         // on-chain record -- but the environment was handed to us by the node.
         // Challenge the CAS ourselves over an endpoint resolved FROM CHAIN,
-        // with a nonce we pick, so nothing replayed can pass. Same terminal
-        // fault (refund) as any other CAS-attestation failure.
+        // with a nonce we pick, so nothing replayed can pass.
         const challengeError = await this.challengeCas(
             casAddress, registeredMr, registeredCert);
         if (challengeError !== null) {
@@ -535,20 +569,19 @@ class EtnySecureLock {
     }
 
     initWeb3() {
-        // The provider dials web3_provider, the chain's RPC URL baked at build
-        // (an https URL), with node's https, which verifies the server against
-        // the root certificates compiled into node. The enclave's root holds no
-        // certificate store of the system (its /etc admits hosts and
-        // resolv.conf alone, and --openssl-config names an empty file), and no
-        // code of the entry points node at one: no NODE_EXTRA_CA_CERTS,
-        // SSL_CERT_FILE or SSL_CERT_DIR is passed by the fixed start, no
-        // --use-openssl-ca or --use-system-ca is in its vector, and the
-        // provider is given the URL alone, no ca read from a file.
-        this.w3 = new ethers.providers.JsonRpcProvider(this.web3_provider);
-        // Create an instance of the contract using the ABI and address
+        // The provider (chain_rpc.js) dials web3_provider, the chain's RPC URL
+        // baked at build (an https URL), on the baked chain id, with node's
+        // https, which verifies the server against the root certificates
+        // compiled into node. The enclave's root holds no certificate store of
+        // the system (its /etc admits hosts and resolv.conf alone, and
+        // --openssl-config names an empty file), and no code of the entry
+        // points node at one: no NODE_EXTRA_CA_CERTS, SSL_CERT_FILE or
+        // SSL_CERT_DIR is passed by the fixed start, no --use-openssl-ca or
+        // --use-system-ca is in its vector, and the provider is given the URL
+        // and the chain id alone, no ca read from a file.
+        this.w3 = chain_rpc.provider(this.web3_provider, this.chain_id);
         this.etny = new ethers.Contract(this.smart_contract_address, contract_abi, this.w3);
         this.image_registry = new ethers.Contract(this.image_registry_address, image_registry_abi, this.w3);
-        // this.iamge_registry_signer = new ethers.Contract(this.image_registry_address, image_registry_abi.abi, this.walletSigner);
     }
 
     // The node-supplied bucket .env may only contribute these per-task values.
@@ -712,74 +745,93 @@ class EtnySecureLock {
     }
 
     // Reads the .env of the network's bucket as the bytes the store holds
-    // (readEnvFile). Answers false and sets nothing when the store answers
-    // no .env; when readEnvFile refuses the file, logged as `.env refused:
-    // <rule>`; and when a value process.env holds for a key of
+    // (readEnvFile), the read made again until the store answers. Answers
+    // false and sets nothing when the store answers no .env; when the
+    // store's host name is one the resolver does not know (an error whose
+    // code is ENOTFOUND, itself or a cause of it: the network has no store),
+    // logged as such; when readEnvFile refuses the file, logged as `.env
+    // refused: <rule>`; and when a value process.env holds for a key of
     // NODE_ENV_ALLOWLIST is outside its form, logged as `process environment
     // refused: <rule>`. A rule names no value. Otherwise sets in process.env
     // each taken key that process.env does not hold, sets etny_mode from
     // process.env, logs the keys of the lines not taken (a key of
     // WRITTEN_ENV_KEYS by name, the others counted) and answers true.
     async readEnv() {
-        try {
-            console.log('Getting .env if exists...');
-            const envFile = await this.swiftStreamService.getFileContentBytes(this.etny_bucket, ".env");
-            const read = EtnySecureLock.readEnvFile(envFile);
-            if (read.refused) {
-                console.log(`.env refused: ${read.refused}`);
-                return false;
+        console.log('Getting .env if exists...');
+        const envFile = await this.answer(async () => {
+            try {
+                return await answered.stored(this.swiftStreamService, this.etny_bucket, '.env');
+            } catch (e) {
+                if (answered.unresolvedHost(e)) return NO_STORE;
+                throw e;
             }
-            const environmentRefused = EtnySecureLock.processEnvRefusal();
-            if (environmentRefused !== null) {
-                console.log(`process environment refused: ${environmentRefused}`);
-                return false;
-            }
-            let others = 0;
-            for (const key of read.ignored) {
-                if (EtnySecureLock.WRITTEN_ENV_KEYS.has(key)) {
-                    console.log(`Ignoring non-allowlisted .env key from the node bucket: ${key}`);
-                } else {
-                    others += 1;
-                }
-            }
-            if (others > 0) {
-                console.log(`Ignoring ${others} .env lines whose key no writer writes`);
-            }
-            for (const [key, value] of read.taken) {
-                if (!Object.prototype.hasOwnProperty.call(process.env, key)) {
-                    process.env[key] = value;
-                }
-            }
-
-            this.version = 'v3';
-            this.etny_mode = process.env.ETNY_MODE;
-            console.log(`ETNY Nodenithy [${this.version}] - running in ${this.etny_mode} MODE`);
-
-            return true;
-        } catch (e) {
+        }, 'the read of the bucket .env');
+        if (envFile === NO_STORE) {
+            console.log('No store on this network: the start ends with the certificate printed');
             return false;
         }
-    }
-
-    // The order metadata, from the chain, retried over transient RPC failures.
-    // It names the trustedzone whose key set the hand-over answers, so
-    // without it no hand-over is answered. Returns whether it was loaded; a
-    // persistent failure sets SYSTEM_ERROR.
-    async loadOrderMetadata() {
-        const maxRetries = 5;
-        for (let attempt = 1; ; attempt++) {
-            try {
-                await this.getDORequestMetadata();
-                return true;
-            } catch (e) {
-                if (attempt === maxRetries) {
-                    this.task_code = TaskStatus.SYSTEM_ERROR;
-                    this.task_result = `Failed to fetch metadata after ${maxRetries} attempts: ${e && e.message ? e.message : e}`;
-                    this.is_valid_client_data = false;
-                    return false;
-                }
+        if (envFile === null) return false;
+        const read = EtnySecureLock.readEnvFile(envFile);
+        if (read.refused) {
+            console.log(`.env refused: ${read.refused}`);
+            return false;
+        }
+        const environmentRefused = EtnySecureLock.processEnvRefusal();
+        if (environmentRefused !== null) {
+            console.log(`process environment refused: ${environmentRefused}`);
+            return false;
+        }
+        let others = 0;
+        for (const key of read.ignored) {
+            if (EtnySecureLock.WRITTEN_ENV_KEYS.has(key)) {
+                console.log(`Ignoring non-allowlisted .env key from the node bucket: ${key}`);
+            } else {
+                others += 1;
             }
         }
+        if (others > 0) {
+            console.log(`Ignoring ${others} .env lines whose key no writer writes`);
+        }
+        for (const [key, value] of read.taken) {
+            if (!Object.prototype.hasOwnProperty.call(process.env, key)) {
+                process.env[key] = value;
+            }
+        }
+
+        this.version = 'v3';
+        this.etny_mode = process.env.ETNY_MODE;
+        console.log(`ETNY Nodenithy [${this.version}] - running in ${this.etny_mode} MODE`);
+
+        return true;
+    }
+
+    // The order (_getOrder) and its DO request's strings (requestStrings),
+    // each read through factRead; the request's owner is the order's data
+    // owner. It names the trustedzone whose key set the hand-over answers.
+    // Strings the request's reading refuses (models.js: a payload or an
+    // input string that is not of suite 2) are an answer: DOReqMetadata
+    // throws.
+    async loadOrderMetadata() {
+        const order = new Order(await this.factRead('_getOrder', (blockTag) => this.etny.functions._getOrder(this.order_id, { blockTag })), this.order_id);
+        const strings = await this.factRead('the DO request\'s strings', (blockTag) => this.requestStrings(order.do_req, blockTag));
+        this._order_metadata = order;
+        this._metadata = new DOReqMetadata([order.do_owner, ...strings], order.do_req);
+    }
+
+    // `read(blockTag)`, a read of the order's facts, made again until it
+    // answers (handover.json start.reads): each attempt names a block, the
+    // newest the RPC numbers or facts_block, the block the first answer was
+    // read at, where that is higher. An attempt that rejects, a revert of a
+    // read of an order or a request the answering replica does not know
+    // among them, is no answer.
+    async factRead(what, read) {
+        return this.answer(async () => {
+            const newest = Number(await this.w3.getBlockNumber());
+            const blockTag = this.facts_block === null ? newest : Math.max(newest, this.facts_block);
+            const answer = await read(blockTag);
+            if (this.facts_block === null) this.facts_block = blockTag;
+            return answer;
+        }, what);
     }
 
     // v4 checksum validation: the DO-request is submitted on-chain by the owner,
@@ -846,45 +898,60 @@ class EtnySecureLock {
         });
     }
 
-    // Waits until `objectName` is in `bucketName`, looking once a second,
-    // with no end of its own: the node agent stops the run of an order that
-    // ended (pox-smart-contract-litvm spec handover.json securelock[0]). A
-    // presence check the store does not answer is an absent object at that
-    // second.
-    async waitForObjectInBucket(bucketName, objectName) {
-        console.log(`Checking if object ${objectName} exists in bucket ${bucketName}`);
+    // Waits until `objectName` is in the bucket, one presence check (present,
+    // made again until answered) a second, with no end of its own: the node
+    // agent stops the run of an order that ended (pox-smart-contract-litvm
+    // spec handover.json securelock[0]).
+    async waitForObjectInBucket(objectName) {
+        console.log(`Checking if object ${objectName} exists in bucket ${this.etny_bucket}`);
         for (let i = 1; ; i++) {
             await this.wait(1000);
-            let present = false;
-            try {
-                [, present] = await this.swiftStreamService.isObjectInBucket(bucketName, objectName);
-            } catch (e) {
-                present = false;
-            }
-            if (present) break;
+            if (await this.present(objectName)) break;
             if (i % 20 === 0)
-                console.log(`Checking if object ${objectName} exists in bucket ${bucketName}`);
+                console.log(`Checking if object ${objectName} exists in bucket ${this.etny_bucket}`);
         }
         console.log(`${objectName} is in the bucket`);
     }
 
     async waitForPayloadAndInput() {
         console.log('Waiting for payload and input');
-        await this.waitForObjectInBucket(this.etny_bucket, this.payload);
-        await this.waitForObjectInBucket(this.etny_bucket, this.input);
+        await this.waitForObjectInBucket(this.payload);
+        await this.waitForObjectInBucket(this.input);
     }
 
-    // Seals the text `data` for the trustedzone as the ECH2 back object
-    // <baseName>.securelock under Kb and puts it. A failed put rejects.
+    // The text `data` written for the trustedzone as the ECH2 back object
+    // <baseName>.securelock under Kb, sealed once (HandoverChannel.back) and
+    // put until the store takes it. A `data` that is no string throws a
+    // TypeError.
     async pushForTrustedzone(data, baseName) {
-        await this.channel.push(this.swiftStreamService, this.etny_bucket, baseName, data);
-        console.log(`${baseName}.securelock sealed for the trustedzone and saved`);
+        const name = `${baseName}.securelock`;
+        if (typeof data !== 'string') throw new TypeError(`${name} is text`);
+        await this.putUntilTaken(name, this.channel.back(name, Buffer.from(data, 'utf8')));
+        console.log(`${name} sealed for the trustedzone and saved`);
     }
 
-    // The text of the trustedzone's ECH2 forward object <baseName>.securelock,
-    // read under Kf; false where it is absent or does not open.
+    // The plaintext of the trustedzone's ECH2 forward object
+    // <baseName>.securelock, read under Kf, the read made again until the
+    // store answers: its bytes; null where the store answers that it holds
+    // none; false where it does not open, which is logged with the test that
+    // failed.
+    async forwardBytes(baseName) {
+        const name = `${baseName}.securelock`;
+        const bytes = await this.storedBytes(name);
+        if (bytes === null) return null;
+        const read = this.channel.readForward(name, bytes);
+        if (read.why !== null) {
+            console.log(`${name} does not open under the hand-over's key (${read.why})`);
+            return false;
+        }
+        return read.plaintext;
+    }
+
+    // forwardBytes of <baseName>.securelock as UTF-8 text; null and false as
+    // forwardBytes answers them.
     async readFromTrustedzone(baseName) {
-        return this.channel.pull(this.swiftStreamService, this.etny_bucket, baseName);
+        const bytes = await this.forwardBytes(baseName);
+        return bytes === null || bytes === false ? bytes : bytes.toString('utf8');
     }
 
     // The mark of the program's start (pox-smart-contract-litvm spec
@@ -895,8 +962,7 @@ class EtnySecureLock {
     //   1. the clock's object task.clock.securelock, which the trustedzone
     //      writes before the payload's, read once as a forward object under
     //      Kf and held to its form for this order (readClockPlaintext); a
-    //      presence check or a read the store does not answer is made again
-    //      every second;
+    //      read the store does not answer is made again every second;
     //   2. its plaintext, the bytes as read, sealed once under Kb as
     //      run.started.securelock, the first back object of the run, so at
     //      counter 0;
@@ -908,41 +974,16 @@ class EtnySecureLock {
     // (SIGNATURE_ERROR), with no mark written and nothing run. Of the mark
     // only the block's number is logged.
     async markStart() {
-        let bytes = null;
-        for (;;) {
-            let present;
-            try {
-                [, present] = await this.swiftStreamService.isObjectInBucket(this.etny_bucket, s2.CLOCK_OBJECT);
-            } catch (e) {
-                await this.wait(1000);
-                continue;
-            }
-            if (!present) break;
-            try {
-                bytes = await this.swiftStreamService.getFileContentBytes(this.etny_bucket, s2.CLOCK_OBJECT);
-                break;
-            } catch (e) {
-                await this.wait(1000);
-            }
-        }
-        const read = bytes === null || bytes === undefined
+        const bytes = await this.storedBytes(s2.CLOCK_OBJECT);
+        const read = bytes === null
             ? { plaintext: null, why: 'absent' }
-            : this.channel.readForward(s2.CLOCK_OBJECT, Buffer.from(bytes));
+            : this.channel.readForward(s2.CLOCK_OBJECT, bytes);
         const clock = read.why === null ? s2.readClockPlaintext(read.plaintext, this.order_id) : null;
         if (clock === null) {
             console.log(`${s2.CLOCK_OBJECT} is not read (${read.why || 'plaintext'}): no mark is written and nothing is run`);
             return [TaskStatus.SIGNATURE_ERROR, 'INVALID CLOCK SIGNATURE'];
         }
-        const mark = this.channel.sealBack(s2.STARTED_OBJECT, read.plaintext);
-        for (let attempt = 1; ; attempt++) {
-            try {
-                await this.swiftStreamService.putFileContent(this.etny_bucket, s2.STARTED_OBJECT, '', mark);
-                break;
-            } catch (e) {
-                if (attempt % 60 === 1) console.log(`${s2.STARTED_OBJECT} is not taken by the store (${errorClass(e)}); it is put again every second`);
-            }
-            await this.wait(1000);
-        }
+        await this.putUntilTaken(s2.STARTED_OBJECT, this.channel.back(s2.STARTED_OBJECT, read.plaintext));
         console.log(`Program start marked at block ${clock.block}`);
         return null;
     }
@@ -953,49 +994,51 @@ class EtnySecureLock {
         return this._metadata.image_metadata.split(':')[2];
     }
 
-    // The order (_getOrder) and its DO request's strings (requestStrings);
-    // the request's owner is the order's data owner.
-    async getDORequestMetadata() {
-        const o_result = await this.etny.functions._getOrder(this.order_id);
-        const order = new Order(o_result, this.order_id);
-        //console.log('order', order);
-        this._order_metadata = order;
-        const strings = await this.requestStrings(order.do_req);
-        this._metadata = new DOReqMetadata([order.do_owner, ...strings], order.do_req);
-        //console.log('metadata', this._metadata);
-    }
-
-    // The four strings of DO request `doReq` (pox-smart-contract-litvm spec
-    // abi-selectors.json removed _getDORequestMetadata: "DORequestData, in
-    // the block of getDORequestStamp's createdBlock"): the DORequestData log
-    // of the request in the block its stamp names. A block that holds no
-    // such log, or more than one, rejects.
-    async requestStrings(doReq) {
-        const block = Number((await this.etny.getDORequestStamp(doReq)).createdBlock);
+    // The four strings of DO request `doReq` read at `blockTag`
+    // (pox-smart-contract-litvm spec abi-selectors.json removed
+    // _getDORequestMetadata: "DORequestData, in the block of
+    // getDORequestStamp's createdBlock"): the DORequestData log of the
+    // request in the block its stamp names. A block that holds no such log,
+    // or more than one, rejects: no answer.
+    async requestStrings(doReq, blockTag) {
+        const block = Number((await this.etny.getDORequestStamp(doReq, { blockTag })).createdBlock);
         const logs = await this.etny.queryFilter(this.etny.filters.DORequestData(doReq), block, block);
         if (logs.length !== 1) throw new Error(`block ${block} holds ${logs.length} DORequestData logs of DO request ${doReq}`);
         const { metadata1, metadata2, metadata3, metadata4 } = logs[0].args;
         return [metadata1, metadata2, metadata3, metadata4];
     }
 
-    resetPrivateCertFile() {
-        // Wipes the CAS-injected key and suite-2 seed from disk after they
-        // have been loaded (PRODUCTION hygiene). On a self-signing testnet
-        // neither was written -- both live only in memory -- so there is
-        // nothing on disk to wipe.
-        //
-        // The in-memory identity key is not cleared here: the ESR wallet and
-        // the state registry derive from it after create() has called this.
-        if (this.identity_private_key_pem) {
+    // The key material of the run, held in memory from here on and read from
+    // no file after: the identity key and the certificate (loadIdentity),
+    // the suite-2 seed (loadSuite2Seed). The main block calls it first.
+    holdKeys() {
+        this.loadIdentity();
+        this.loadSuite2Seed();
+    }
+
+    // The identity key's PEM and the certificate. On a CAS-provisioned build
+    // the session's injection files: key_file read once and emptied at once
+    // (readAndEmpty), cert_file, which is public, read. On a self-signing
+    // testnet build both derived from MR_ENCLAVE (self_sign.js) and written
+    // to no file: on testnet there is no CAS and no attestation, so nothing
+    // provisions or protects a key at rest. The derivation is a function of
+    // the enclave's identity, the same at every start.
+    loadIdentity() {
+        if (this.casProvisioned()) {
+            this.identity_private_key_pem = readAndEmpty(this.key_file, 'utf8');
+            try {
+                this.cert_pem = fs.readFileSync(this.cert_file, 'utf8');
+            } catch (e) {
+                console.log(`this securelock holds no certificate (${errorClass(e)})`);
+            }
             return;
         }
-        for (const file of [this.key_file, this.suite2_seed_file]) {
-            try {
-                fs.truncate(file, 0, function () {});
-            } catch (e) {
-                // A file the session does not inject has nothing to wipe.
-            }
-        }
+        if (NETWORK_TYPE !== "testnet") return;
+        console.log("[SecureLock] TESTNET: self-signing certificate from MR_ENCLAVE (no CAS) [TESTNET-INSECURE]");
+        const {privateKeyPem, certPem, mrEnclaveHex} = generateCertFromMrEnclave("SecureLock Enclave");
+        console.log(`[SecureLock] MR_ENCLAVE: ${mrEnclaveHex}`);
+        this.identity_private_key_pem = privateKeyPem;
+        this.cert_pem = certPem;
     }
 
     // The securelock's suite-2 seed, the 32 bytes that are its MLKEM1024-P384
@@ -1005,17 +1048,21 @@ class EtnySecureLock {
     // derived where the certificate's key is; on a CAS-provisioned build the
     // session's secret of kind hybrid-kem-seed and key type MLKEM1024-P384,
     // which the session template injects into suite2_seed_file as 64
-    // lower-case hex (secret-kinds.json injection). Stays null where there is
-    // none: the securelock then prints no harvest line and answers no
-    // hand-over.
+    // lower-case hex (secret-kinds.json injection), the file read once and
+    // emptied at once (readAndEmpty). Stays null where there is none: the
+    // securelock then prints no harvest line and answers no hand-over.
     loadSuite2Seed() {
         let seedHex;
         try {
             seedHex = this.casProvisioned()
-                ? fs.readFileSync(this.suite2_seed_file, 'utf8')
+                ? readAndEmpty(this.suite2_seed_file, 'utf8')
                 : sgx_report.deriveSuite2Seed(0);
         } catch (e) {
             console.log(`suite 2: this securelock holds no seed (${errorClass(e)})`);
+            return;
+        }
+        if (seedHex === null) {
+            console.log('suite 2: this securelock holds no seed (no SUITE2_KEY file)');
             return;
         }
         if (!/^[0-9a-f]{64}$/.test(seedHex)) {
@@ -1034,39 +1081,6 @@ class EtnySecureLock {
         this.suite2_seed = seed;
     }
 
-    // Testnet non-CAS mode: derive a deterministic self-signed cert/key from this
-    // enclave's identity. The CERTIFICATE is written (it is public, and
-    // savePublicCert reads it back to publish it); the PRIVATE KEY is kept ONLY
-    // in memory and never touches the filesystem.
-    //
-    // Why memory-only: on testnet there is no CAS and no attestation, so nothing
-    // provisions or protects the key from outside the enclave. Not writing it at
-    // all removes every at-rest attack on it outright, instead of relying on the
-    // file protection being keyed by something trustworthy on this path.
-    //
-    // On mainnet this method returns at once: the CAS injects cert+key into
-    // key_file/cert_file, and every consumer reads key_file
-    // (this.identity_private_key_pem stays null).
-    //
-    // Idempotent: the key is a pure function of the enclave identity, so it is
-    // identical across restarts without needing to persist it.
-    generateSelfSignedCertIfTestnet() {
-        // A testnet build with a ValidatorRegistry baked in is CAS-provisioned
-        // (ethernity-cas): its key and cert are injected into key_file and
-        // cert_file by the CAS session, exactly as on mainnet, and the same
-        // registry is what verifyCasAttestation checks the CAS against.
-        if (NETWORK_TYPE !== "testnet" || this.casProvisioned()) return;
-        console.log("[SecureLock] TESTNET: self-signing certificate from MR_ENCLAVE (no CAS) [TESTNET-INSECURE]");
-        const {privateKeyPem, certPem, mrEnclaveHex} = generateCertFromMrEnclave("SecureLock Enclave");
-        console.log(`[SecureLock] MR_ENCLAVE: ${mrEnclaveHex}`);
-        for (const f of [this.cert_file, this.pub_cert_file]) {
-            try { fs.mkdirSync(require('path').dirname(f), {recursive: true}); } catch (e) {}
-        }
-        // Private key: memory only. Deliberately NOT written to this.key_file.
-        this.identity_private_key_pem = privateKeyPem;
-        fs.writeFileSync(this.cert_file, certPem);
-    }
-
     // Whether this build's certificate comes from a CAS session: mainnet, or a
     // testnet with a ValidatorRegistry baked in.
     casProvisioned() {
@@ -1074,47 +1088,39 @@ class EtnySecureLock {
         return NETWORK_TYPE === "mainnet" || (registry !== '' && !registry.startsWith('__'));
     }
 
-    async savePublicCert() {
-        try {
-            const content = await fs.promises.readFile(this.cert_file, 'utf8');
-            await fs.promises.writeFile(this.pub_cert_file, content);
-            //console.log(`Public certificate saved to ${this.pub_cert_file}`);
+    // The harvest's lines, printed before the bucket's .env is read: the
+    // certificate after the line PUBLIC_KEY:, the line of the suite-2 public
+    // key where a seed is held (pox-smart-contract-litvm spec key-set.json
+    // harvest: SUITE2_KEY:0051: and 3,330 lower-case hex digits), and the ESR
+    // wallet's address (emitEsrWalletAddress).
+    printPublicCert() {
+        if (this.cert_pem !== null) {
             console.log(`PUBLIC_KEY:`);
-            console.log(content);
-            // The harvest's line of the suite-2 public key, where a seed is
-            // held (pox-smart-contract-litvm spec key-set.json harvest:
-            // SUITE2_KEY:0051: and 3,330 lower-case hex digits).
-            if (this.suite2_seed !== null) console.log(key_set.harvestLine(this.suite2_public_key));
-
-            // ESR (RFC §5.2): emit the enclave's ESR wallet ADDRESS on the same
-            // harvest channel as the cert, so publish (or the remote extraction
-            // service) can capture it. It MUST be derived here rather than by the
-            // service: on mainnet the identity key is CAS-provisioned and exists
-            // only inside this enclave, so nobody outside can compute the address.
-            // Only the address is emitted — the private key never leaves.
-            this.emitEsrWalletAddress();
-
-            await this.swiftStreamService.putFileContent(this.etny_bucket, 'cert.pem', this.pub_cert_file);
-        } catch (err) {
-            console.error(err);
+            console.log(this.cert_pem);
         }
+        if (this.suite2_seed !== null) console.log(key_set.harvestLine(this.suite2_public_key));
+        this.emitEsrWalletAddress();
+    }
+
+    // The certificate put as cert.pem from memory, until the store takes it;
+    // nothing where the securelock holds none.
+    async savePublicCert() {
+        if (this.cert_pem === null) return;
+        await this.putUntilTaken('cert.pem', Buffer.from(this.cert_pem, 'utf8'));
     }
 
     // ESR wallet address emission (RFC §5.2). Gated on ESR_CONTRACT_ADDRESS being
     // set, exactly like the Python securelock, so non-ESR images print nothing.
-    // Derived from the enclave's own identity private key (the certificate key);
-    // only the ADDRESS is logged, never the key. Any failure is reported as
-    // ESR_WALLET_ERROR and never breaks cert harvest or a task.
+    // Derived from the enclave's own identity private key (the certificate key)
+    // as held in memory: on mainnet the identity key is CAS-provisioned and
+    // exists only inside this enclave, so nobody outside can compute the
+    // address. Only the ADDRESS is logged, never the key. Any failure is
+    // reported as ESR_WALLET_ERROR and never breaks cert harvest or a task.
     emitEsrWalletAddress() {
         if (!String(process.env.ESR_CONTRACT_ADDRESS || "").trim()) return;
         try {
-            // The identity key the enclave actually holds: the CAS-provisioned
-            // key_file on mainnet (nothing in-enclave can re-derive it), or the
-            // in-memory PEM on testnet (never written to disk). Hashed as-is,
-            // matching the Python SDK.
-            const identityPriv = this.identity_private_key_pem
-                || fs.readFileSync(this.key_file, 'utf8');
-            const esrAddress = esr_wallet.deriveWalletAddress(identityPriv);
+            if (this.identity_private_key_pem === null) throw new Error('this securelock holds no identity key');
+            const esrAddress = esr_wallet.deriveWalletAddress(this.identity_private_key_pem);
             console.log(`ESR_WALLET_ADDRESS: ${esrAddress}`);
             if (!esr_wallet.isSecretIdentity(NETWORK_TYPE, this.casProvisioned())) {
                 console.warn(esr_wallet.INSECURE_IDENTITY_WARNING);
@@ -1136,6 +1142,8 @@ class EtnySecureLock {
     // The trustedzone seals the result to the customer.
     // Without a hand-over nothing is written: the trustedzone ends the order
     // by its rules for a securelock that does not answer.
+    // Each is sealed once and put until the store takes it; the result's put
+    // ends before the code's begins.
     async saveResult() {
         if (!this.channel) {
             console.log('Save result: no hand-over with the trustedzone; nothing is written');
@@ -1170,7 +1178,7 @@ class EtnySecureLock {
         try {
             const ecld_state = require("./ecld_state");
             ecld_state.configure({
-                identityPriv: this.identity_private_key_pem || fs.readFileSync(this.key_file, 'utf8'),
+                identityPriv: this.identity_private_key_pem,
                 swiftStreamService: this.swiftStreamService,
                 bucket: this.etny_bucket,
                 contractAddress: contractAddress,
@@ -1198,30 +1206,28 @@ class EtnySecureLock {
     //      task.securelock's context, with fresh encapsulation randomness;
     //      Kf and Kb exported from its context, in memory alone; then the
     //      beats start.
-    // Answers false at the first step that fails, with nothing written and
+    // Each read and put is made again until answered; the key set's views
+    // answer null for a revert or no data (call_revert.answered). Answers
+    // false at the first step whose answer refuses, with nothing written and
     // nothing run: the trustedzone ends the order by its rules for a
     // securelock that does not answer.
     async answerHandover() {
-        if (!(await this.loadOrderMetadata())) {
-            console.log('Hand-over: the order is not read; no ready object is written');
+        try {
+            await this.loadOrderMetadata();
+        } catch (e) {
+            console.log(`Hand-over: the request's strings are refused (${errorClass(e)}); no ready object is written`);
             return false;
         }
         if (this.suite2_seed === null) {
             console.log('Hand-over: this securelock holds no suite-2 seed; it answers no hand-over');
             return false;
         }
-        await this.waitForObjectInBucket(this.etny_bucket, s2.TASK_OBJECT);
-        let taskBytes = null;
-        try {
-            taskBytes = await this.swiftStreamService.getFileContentBytes(this.etny_bucket, s2.TASK_OBJECT);
-        } catch (e) {
-            taskBytes = null;
-        }
-        if (!taskBytes) {
+        await this.waitForObjectInBucket(s2.TASK_OBJECT);
+        const taskBytes = await this.storedBytes(s2.TASK_OBJECT);
+        if (taskBytes === null) {
             console.log('Hand-over: no task.securelock; no ready object is written');
             return false;
         }
-        taskBytes = Buffer.from(taskBytes);
         const task = s2.openEnvelope(taskBytes, {
             kind: s2.KIND_TASK, orderId: this.order_id, seed: this.suite2_seed,
             chainId: this.chain_id, pox: this.smart_contract_address, mlkem,
@@ -1231,19 +1237,14 @@ class EtnySecureLock {
             console.log(`Hand-over: task.securelock is not this order's (${task.why || 'plaintext'}); no ready object is written`);
             return false;
         }
-        let trustedzone;
-        try {
-            trustedzone = await trustedzoneKeySet({
-                provider: this.w3,
-                registryAddress: this.image_registry_address,
-                validatorRegistryAddress: this.validator_registry_address,
-                trustedZoneName: this.trustedZoneName(),
-                unsafe: !this.casProvisioned(),
-            });
-        } catch (e) {
-            console.log(`Hand-over: the trustedzone's key set is not read (${errorClass(e)}); no ready object is written`);
-            return false;
-        }
+        const trustedzone = await trustedzoneKeySet({
+            provider: this.w3,
+            registryAddress: this.image_registry_address,
+            validatorRegistryAddress: this.validator_registry_address,
+            trustedZoneName: this.trustedZoneName(),
+            unsafe: !this.casProvisioned(),
+            view: (what, call) => this.answer(() => call_revert.answered(call, null), what),
+        });
         if (trustedzone.refusal !== null) {
             console.log(`Hand-over: the trustedzone's key set fails ${trustedzone.refusal}; no ready object is written`);
             return false;
@@ -1261,7 +1262,7 @@ class EtnySecureLock {
             chainId: this.chain_id, pox: this.smart_contract_address, plaintext: Buffer.from(probe.readyPlaintext(), 'utf8'),
             psk: s2.pskOf(task.context), pskId: s2.pskIdOf(taskBytes), randomness: hybrid_kem.freshRandomness(), mlkem,
         });
-        await this.swiftStreamService.putFileContent(this.etny_bucket, s2.READY_OBJECT, '', ready.envelope);
+        await this.putUntilTaken(s2.READY_OBJECT, ready.envelope);
         this.channel = new s2.HandoverChannel(s2.directionKeysOf(ready.context));
         console.log(`Hand-over answered: order ${binding.orderId}, caller ${binding.caller}`);
         probe.start();
@@ -1276,31 +1277,21 @@ class EtnySecureLock {
     }
 
     async execute() {
-        // ADJUDICATE the CAS attestation verdict recorded at startup. An
-        // INVALID CAS quote terminates the task before the payload is
-        // handled; the failure result (CAS_ATTESTATION_FAULT, 40) is handed
-        // to the trustedzone, which ends the order as a dApp fault
-        // (SECURITY_VIOLATION 35): a securelock code is never a refund code.
-        if (this.cas_attestation_fault) {
-            this.task_code = String(TaskStatus.CAS_ATTESTATION_FAULT);
-            this.task_result = `CAS_ATTESTATION_FAULT: ${this.cas_attestation_fault} -- ` +
-                `the CAS this task was provisioned through failed the securelock's ` +
-                `attestation check against ValidatorRegistry ${this.validator_registry_address}; ` +
-                `the trustedzone ends the order as a dApp fault.`;
-            return;
-        }
         // Nothing runs before the payload's object opens under Kf: only the
         // trustedzone that wrote this run's task.securelock and opened its
         // ready object derives Kf. An object that does not open is code 20,
         // SIGNATURE_ERROR, as an object whose signature does not verify is
-        // in the hand-over of suite 1.
+        // in the hand-over of suite 1. An object the store answers absent
+        // once its presence was seen is a failure of the securelock's own.
         const payload_data = await this.readFromTrustedzone('payload.etny');
+        if (payload_data === null) throw new Error(`the store holds no ${this.payload}`);
         if (payload_data === false) {
             this.task_code = TaskStatus.SIGNATURE_ERROR;
             this.task_result = 'INVALID PAYLOAD SIGNATURE';
             return false;
         }
         const input_data = await this.readFromTrustedzone('input.txt');
+        if (input_data === null) throw new Error(`the store holds no ${this.input}`);
         if (input_data === false) {
             this.task_code = TaskStatus.SIGNATURE_ERROR;
             this.task_result = 'INVALID INPUT SIGNATURE';
@@ -1328,13 +1319,7 @@ class EtnySecureLock {
         // context alive, streams inputs/outputs, and finalizes with a SUCCESS
         // summary when the running period completes (see etny_session_exec).
         let task_result;
-        let sessionMode = false;
-        try {
-            const r = await this.swiftStreamService.isObjectInBucket(
-                this.etny_bucket, 'session.config.securelock');
-            sessionMode = Boolean(r[1]);
-        } catch (e) { sessionMode = false; }
-        if (sessionMode) {
+        if (await this.present('session.config.securelock')) {
             console.log('Interactive session mode');
             task_result = await runSession(this, payload_data, input_data);
             if (task_result === TRANSFERRED) {
@@ -1448,10 +1433,11 @@ let currentApp = null;
  *
  * Securelock only publishes the result and its code; the trustedzone reads
  * those and builds the signed transaction. Without them that wait runs to its
- * timeout and the whole order stalls with no diagnosis.
+ * timeout and the whole order stalls with no diagnosis. Before the ready
+ * object nothing is written (saveResult).
  *
  * Guarded throughout: this runs while already handling a failure, so it must
- * never throw or hang.
+ * never throw.
  */
 async function reportFailure(app, err) {
     if (!app) {
@@ -1490,66 +1476,61 @@ async function execute() {
     // anything below throws (see reportFailure).
     currentApp = app;
 
-    // Testnet: materialize the self-signed cert/key from MR_ENCLAVE into the
-    // file paths before anything reads them (harvest + decrypt). No-op on mainnet
-    // (CAS provides those files).
-    app.generateSelfSignedCertIfTestnet();
-    app.loadSuite2Seed();
+    // The key files, read and emptied before anything else, and the
+    // harvest's lines, printed before any call of the store.
+    app.holdKeys();
+    app.printPublicCert();
 
+    // No .env, a refused one, a refused value of the environment and a
+    // network with no store end the start here: nothing read from the chain,
+    // nothing written.
     const hasReadEnvFile = await app.readEnv();
     if (!hasReadEnvFile && !EtnySecureLock.debug) {
         console.log(`Failed reading .env file.`);
-        await app.savePublicCert();
         return;
     }
 
-    if (process.env.ETNY_MODE === "PUBLIC_KEY") {
-        await app.savePublicCert();
-    } else {
-        console.log('Creating the application...');
-        const created = await app.create();
+    await app.savePublicCert();
+    if (process.env.ETNY_MODE === "PUBLIC_KEY") return;
 
-        if (!created) {
-            console.log(`Failed at creation step, not able decoding input metadata, exiting.`);
-            return;
-        }
+    console.log('Creating the application...');
+    await app.create();
 
-        // The hand-over comes before the payload wait: the ready object and
-        // the heartbeat need task.securelock's challenge, and every later
-        // object travels under its keys.
-        if (!(await app.answerHandover())) {
-            console.log('No hand-over: nothing is run and nothing is written.');
-            return;
-        }
-
-        console.log('Waiting for payload and input to be downloaded...');
-        await app.waitForPayloadAndInput();
-
-        if (app.is_valid_client_data) {
-            console.log('Executing client code...');
-            const wasExecuted = await app.execute();
-            if (!wasExecuted) {
-                console.log('Failed execution of SecureLock enclave.')
-                // Still hand over the sealed failure result -- the
-                // trustedzone must see the task code (e.g. SIGNATURE_ERROR)
-                // instead of waiting for a result that never comes.
-                await app.saveResult();
-                return;
-            }
-            if (app.transferred) {
-                console.log('Service transferred: exiting without a result.');
-                return;
-            }
-        } else {
-            console.log(`Failed client payload and input validation, ${app.task_result}, exiting.`);
-            return;
-        }
-
-        await app.saveResult();
-        console.log('Finished process.');
+    // The hand-over comes before the payload wait: the ready object and the
+    // heartbeat need task.securelock's challenge, and every later object
+    // travels under its keys.
+    if (!(await app.answerHandover())) {
+        console.log('No hand-over: nothing is run and nothing is written.');
+        return;
     }
+
+    console.log('Waiting for payload and input to be downloaded...');
+    await app.waitForPayloadAndInput();
+
+    console.log('Executing client code...');
+    const wasExecuted = await app.execute();
+    if (!wasExecuted) {
+        console.log('Failed execution of SecureLock enclave.');
+        // The sealed failure result is handed over: the trustedzone reads
+        // the task code (e.g. SIGNATURE_ERROR) instead of waiting for a
+        // result that never comes.
+        await app.saveResult();
+        return;
+    }
+    if (app.transferred) {
+        console.log('Service transferred: exiting without a result.');
+        return;
+    }
+
+    await app.saveResult();
+    console.log('Finished process.');
 }
 
+// The exit status: 1 where the CAS check got no answer (CasUnanswered), so
+// that the container is started again and attests anew; 0 at every other
+// end the securelock makes itself: before the ready object with nothing
+// written (a refusing answer, no .env, no store), from the ready object on
+// after the result, the failure report or a transfer.
 (async () => {
     let failed = false;
     try {
@@ -1557,8 +1538,8 @@ async function execute() {
     } catch (e) {
         // Logged by class: its message and stack can quote the order's data.
         console.log('securelock failed:', errorClass(e));
-        await reportFailure(currentApp, e);
-        failed = true;
+        failed = e instanceof CasUnanswered;
+        if (!failed) await reportFailure(currentApp, e);
     }
     // The heartbeat's idle tail follows the result (or the failure report) on
     // every exit path.

@@ -41,13 +41,20 @@ const STRINGS = ['v3:QmSecurelock:etny-suite-trustedzone:v3:sha256', 'v4:QmPaylo
 const OTHER = ['v3:QmOther:etny-other-trustedzone:v3:sha256', 'v4:QmOtherPayload:cc33', 'v4:QmOtherInput:dd44', NODE];
 const hexOf = (n) => `0x${n.toString(16)}`;
 
-// The release's PoX at POX over JSON-RPC: _getOrder answers `chain.order`,
-// getDORequestStamp a stamp whose createdBlock is `chain.createdBlock`,
-// eth_getLogs the DORequestData logs of `chain.logs` ({ doReq, block,
-// strings }) that the filter's address, topics and blocks match; any other
-// call reverts. `calls` records each call's function name and arguments
-// (the selector where the release's ABI names none) and each log filter.
+// The release's PoX at POX over JSON-RPC: eth_blockNumber answers the
+// first of `chain.heads` not yet answered, then its last; _getOrder answers
+// `chain.order`, but reverts its first `chain.orderReverts` calls (an order
+// the answering replica does not know); getDORequestStamp a stamp whose
+// createdBlock is `chain.createdBlock`; eth_getLogs the DORequestData logs
+// of `chain.logs` ({ doReq, block, strings }), or of `chain.later.logs` from
+// the `chain.later.from`-th getLogs on, that the filter's address, topics
+// and blocks match; any other call reverts. `calls` records each call's
+// function name, arguments and block tag (the selector where the release's
+// ABI names none) and each log filter.
 async function startPox(chain) {
+  const heads = [...(chain.heads || [CREATED_BLOCK + 10])];
+  let orderReverts = chain.orderReverts || 0;
+  let getLogs = 0;
   const iface = new ethers.utils.Interface(release);
   const event = iface.getEvent('DORequestData');
   const calls = [];
@@ -70,10 +77,13 @@ async function startPox(chain) {
     switch (call.method) {
       case 'eth_chainId': return '0x7a69';
       case 'net_version': return '31337';
-      case 'eth_blockNumber': return hexOf(CREATED_BLOCK + 10);
-      case 'eth_getLogs':
+      case 'eth_blockNumber': return hexOf(heads.length > 1 ? heads.shift() : heads[0]);
+      case 'eth_getLogs': {
         calls.push(['logs', call.params[0]]);
-        return chain.logs.map(logOf).filter((log) => matches(log, call.params[0]));
+        getLogs += 1;
+        const logs = chain.later && getLogs >= chain.later.from ? chain.later.logs : chain.logs;
+        return logs.map(logOf).filter((log) => matches(log, call.params[0]));
+      }
       case 'eth_call': {
         let tx = null;
         try {
@@ -82,7 +92,11 @@ async function startPox(chain) {
           calls.push(['call', call.params[0].data.slice(0, 10)]);
           throw new Error('execution reverted');
         }
-        calls.push(['call', tx.name, tx.args.map(String)]);
+        calls.push(['call', tx.name, tx.args.map(String), Number(call.params[1])]);
+        if (tx.name === '_getOrder' && orderReverts > 0) {
+          orderReverts -= 1;
+          throw new Error('execution reverted: The order id does not exist');
+        }
         if (tx.name === '_getOrder') return iface.encodeFunctionResult('_getOrder', chain.order);
         if (tx.name === 'getDORequestStamp') {
           return iface.encodeFunctionResult('getDORequestStamp', [2, 4, 10, 100, 3600, 1, 1765843200, chain.createdBlock, `0x${'00'.repeat(22)}`, 1]);
@@ -151,6 +165,8 @@ function securelockOn(url) {
   const app = new compiled.exports.EtnySecureLock(null);
   app.order_id = 7n;
   app.initWeb3();
+  // The pause between two attempts of a read, a second in the enclave.
+  app.wait = async () => {};
   return app;
 }
 
@@ -181,10 +197,12 @@ test.describe('the order\'s request on a PoX 2.0 network', { skip }, () => {
     });
     try {
       const app = securelockOn(pox.url);
-      assert.equal(await app.loadOrderMetadata(), true);
+      await app.loadOrderMetadata();
       assert.deepEqual(pox.names(), ['_getOrder', 'getDORequestStamp']);
       assert.deepEqual(pox.calls[0][2], ['7']);
       assert.deepEqual(pox.calls[1][2], [String(DO_REQ)]);
+      // Each read names the block the RPC numbers.
+      assert.deepEqual([pox.calls[0][3], pox.calls[1][3]], [CREATED_BLOCK + 10, CREATED_BLOCK + 10]);
       const filter = pox.calls[2][1];
       assert.equal(filter.address.toLowerCase(), POX);
       assert.equal(Number(filter.fromBlock), CREATED_BLOCK);
@@ -202,22 +220,49 @@ test.describe('the order\'s request on a PoX 2.0 network', { skip }, () => {
     }
   });
 
-  test('a block that holds no DORequestData log of the request, or two, fails every attempt as a failed read does: the order is not read', async () => {
-    for (const [what, logs, count] of [
-      ['no log', [{ doReq: DO_REQ, block: CREATED_BLOCK - 1, strings: STRINGS }], 0],
-      ['two logs', [{ doReq: DO_REQ, block: CREATED_BLOCK, strings: STRINGS }, { doReq: DO_REQ, block: CREATED_BLOCK, strings: OTHER }], 2],
+  test('a block that holds no DORequestData log of the request, or two, is no answer: the strings are read again until the block holds one, each attempt at a block not below the one the order was read at', async () => {
+    const one = [{ doReq: DO_REQ, block: CREATED_BLOCK, strings: STRINGS }];
+    for (const [what, logs] of [
+      ['no log', [{ doReq: DO_REQ, block: CREATED_BLOCK - 1, strings: STRINGS }]],
+      ['two logs', [{ doReq: DO_REQ, block: CREATED_BLOCK, strings: STRINGS }, { doReq: DO_REQ, block: CREATED_BLOCK, strings: OTHER }]],
     ]) {
-      const pox = await startPox({ order: order(), createdBlock: CREATED_BLOCK, logs });
+      // The first answer is read at CREATED_BLOCK + 10; a replica behind
+      // numbers CREATED_BLOCK + 4 at the next attempt, then the chain moves on.
+      const heads = [CREATED_BLOCK + 10, CREATED_BLOCK + 4, CREATED_BLOCK + 4, CREATED_BLOCK + 12];
+      const pox = await startPox({ order: order(), createdBlock: CREATED_BLOCK, logs, later: { from: 3, logs: one }, heads });
       try {
         const app = securelockOn(pox.url);
-        assert.equal(await app.loadOrderMetadata(), false, what);
-        assert.equal(app.task_code, 1, what);
-        assert.equal(app.task_result, `Failed to fetch metadata after 5 attempts: block ${CREATED_BLOCK} holds ${count} DORequestData logs of DO request ${DO_REQ}`, what);
-        assert.equal(app._metadata, undefined, what);
-        assert.deepEqual(pox.names(), Array(5).fill(['_getOrder', 'getDORequestStamp']).flat(), what);
+        await app.loadOrderMetadata();
+        assert.deepEqual(pox.names(), ['_getOrder', 'getDORequestStamp', 'getDORequestStamp', 'getDORequestStamp'], what);
+        assert.deepEqual(pox.calls.filter((c) => c[0] === 'call').map((c) => c[3]), [CREATED_BLOCK + 10, CREATED_BLOCK + 10, CREATED_BLOCK + 10, CREATED_BLOCK + 12], what);
+        assert.deepEqual([app._metadata.image_metadata, app._metadata.payload_metadata, app._metadata.input_metadata, app._metadata.node_address], STRINGS, what);
       } finally {
         await pox.close();
       }
+    }
+  });
+
+  test('a revert of _getOrder, an order the answering replica does not know, is no answer: the order is read again', async () => {
+    const pox = await startPox({ order: order(), createdBlock: CREATED_BLOCK, orderReverts: 2, logs: [{ doReq: DO_REQ, block: CREATED_BLOCK, strings: STRINGS }] });
+    try {
+      const app = securelockOn(pox.url);
+      await app.loadOrderMetadata();
+      assert.deepEqual(pox.names(), ['_getOrder', '_getOrder', '_getOrder', 'getDORequestStamp']);
+      assert.equal(app._metadata.do_owner, OWNER);
+    } finally {
+      await pox.close();
+    }
+  });
+
+  test('strings the request\'s reading refuses are an answer: the read is not made again and the order is refused', async () => {
+    const pox = await startPox({ order: order(), createdBlock: CREATED_BLOCK, logs: [{ doReq: DO_REQ, block: CREATED_BLOCK, strings: OTHER.map((s, i) => (i === 1 ? 'v1:QmPayload:cc33' : s)) }] });
+    try {
+      const app = securelockOn(pox.url);
+      await assert.rejects(app.loadOrderMetadata(), /^Error: Invalid payload metadata type$/);
+      assert.deepEqual(pox.names(), ['_getOrder', 'getDORequestStamp']);
+      assert.equal(app._metadata, undefined);
+    } finally {
+      await pox.close();
     }
   });
 });

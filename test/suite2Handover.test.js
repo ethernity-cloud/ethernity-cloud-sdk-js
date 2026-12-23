@@ -31,6 +31,8 @@ const SRC = path.join(__dirname, '..', 'nodenithy', 'build', 'securelock', 'src'
 const s2 = require(path.join(SRC, 'suite2_handover.js'));
 const key_set = require(path.join(SRC, 'key_set.js'));
 const { trustedzoneKeySet } = require(path.join(SRC, 'trustedzone_key_set.js'));
+const answered = require(path.join(SRC, 'answered.js'));
+const call_revert = require(path.join(SRC, 'call_revert.js'));
 
 const handover = specJson('handover.json');
 const keySet = specJson('key-set.json');
@@ -47,13 +49,19 @@ test.describe('trustedzone_key_set.js', { skip }, () => {
   const state = {};
   test.before(async () => { chain = await startKeySetChain(state); });
   test.after(() => chain.close());
-  const read = (unsafe) => trustedzoneKeySet({ provider: chain.provider, registryAddress: REGISTRY, validatorRegistryAddress: VALIDATOR_REGISTRY, trustedZoneName: TZ_NAME, unsafe });
+  // Each view made again until answered, a revert answering null, as the
+  // template's answerHandover reads them.
+  const view = (what, call) => answered.untilAnswered(() => call_revert.answered(call, null), what, { wait: () => new Promise((r) => setTimeout(r, 10)) });
+  const read = (unsafe) => trustedzoneKeySet({ provider: chain.provider, registryAddress: REGISTRY, validatorRegistryAddress: VALIDATOR_REGISTRY, trustedZoneName: TZ_NAME, unsafe, view });
   const reset = (over = {}) => {
     Object.assign(state, {
       latest: { [TZ_NAME]: TZ_HASH },
       keySets: { [TZ_HASH]: value },
       sessions: { [TZ_HASH]: images.trustedzone.session },
       records: { [images.trustedzone.recordName]: { version: images.trustedzone.record.version, key: images.trustedzone.record.key } },
+      reverting: [],
+      noData: [],
+      unanswered: {},
     }, over);
     chain.calls.length = 0;
   };
@@ -92,6 +100,33 @@ test.describe('trustedzone_key_set.js', { skip }, () => {
     const other = await read(false);
     assert.equal(other.refusal, 'K7b');
     assert.equal(other.publicKey, null);
+  });
+
+  test('each view is made again until it answers: two calls of each the RPC does not answer, then the value of the attested road', async () => {
+    const names = ['getLatestTrustedZoneImageCertPublicKey', 'trustedZoneImageKeySet', 'getTrustedZoneImageSession', 'keyStore', 'identityKey'];
+    reset({ unanswered: Object.fromEntries(names.map((name) => [name, 2])) });
+    const got = await read(false);
+    assert.equal(got.refusal, null);
+    assert.ok(got.publicKey.equals(hex(images.trustedzone.publicKey)));
+    assert.deepEqual(chain.calls.map((c) => c[1]), names.flatMap((name) => [name, name, name]));
+  });
+
+  test('a view that reverts or answers no data is an answer: no newest entry an empty key set (K1), no session name the empty one (K6), no key store or no record the record of version 0 (K7a)', async () => {
+    for (const [what, over, refusal] of [
+      ['the newest entry reverts', { reverting: ['getLatestTrustedZoneImageCertPublicKey'] }, 'K1'],
+      ['the key set reverts', { reverting: ['trustedZoneImageKeySet'] }, 'K1'],
+      ['the key set answers no data', { noData: ['trustedZoneImageKeySet'] }, 'K1'],
+      ['the session name reverts', { reverting: ['getTrustedZoneImageSession'] }, 'K6'],
+      ['the key store reverts', { reverting: ['keyStore'] }, 'K7a'],
+      ['the record reverts', { reverting: ['identityKey'] }, 'K7a'],
+      ['the record answers no data', { noData: ['identityKey'] }, 'K7a'],
+    ]) {
+      reset(over);
+      const got = await read(false);
+      assert.equal(got.refusal, refusal, what);
+      const name = (over.reverting || over.noData)[0];
+      assert.equal(chain.calls.filter((c) => c[1] === name).length, 1, `${what}: read once`);
+    }
   });
 });
 
@@ -550,7 +585,7 @@ test.describe('the mark of the program\'s start', { skip }, () => {
     assert.equal(s2.readClockPlaintext(Buffer.from([...Buffer.from(text, 'utf8')].map((b) => (b === 0x37 ? 0xb7 : b))), v.orderId), null);
   });
 
-  test('the waits for task.securelock, the payload and the input have no end of their own: they go on past 3,600 seconds, a presence check the store does not answer counting as an absent object', async (t) => {
+  test('the waits for task.securelock, the payload and the input have no end of their own: they go on past 3,600 seconds, a presence check the store does not answer made again a second later', async (t) => {
     t.mock.method(console, 'log', () => {});
     const r = run();
     let checks = 0;
@@ -560,36 +595,30 @@ test.describe('the mark of the program\'s start', { skip }, () => {
       const at = { [s2.TASK_OBJECT]: 3700, 'payload.etny.securelock': 7300, 'input.txt.securelock': 7400 }[name];
       return [null, r.clock.seconds >= at];
     };
-    await r.app.waitForObjectInBucket(BUCKET, s2.TASK_OBJECT);
+    await r.app.waitForObjectInBucket(s2.TASK_OBJECT);
     assert.equal(r.clock.seconds, 3700);
     await r.app.waitForPayloadAndInput();
     assert.equal(r.clock.seconds, 7400);
     assert.equal(checks, 7400);
   });
 
-  test('a presence check or a read of the clock that the store does not answer is made again every second; the mark and the program follow once it answers', async () => {
+  test('a read of the clock that the store does not answer is made again every second; the mark and the program follow once it answers', async () => {
     const r = run();
     stagePlain(r);
-    let presence = 0;
     let reads = 0;
-    const isIn = r.swift.isObjectInBucket.bind(r.swift);
     const getBytes = r.swift.getFileContentBytes.bind(r.swift);
-    r.swift.isObjectInBucket = async (bucket, name) => {
-      if (name === s2.CLOCK_OBJECT && ++presence <= 2) throw storeError('connect ECONNREFUSED', 'ECONNREFUSED');
-      return isIn(bucket, name);
-    };
     r.swift.getFileContentBytes = async (bucket, name) => {
-      if (name === s2.CLOCK_OBJECT && ++reads === 1) throw storeError('socket hang up', 'ECONNRESET');
+      if (name === s2.CLOCK_OBJECT && ++reads <= 2) throw storeError('socket hang up', reads === 1 ? 'ECONNREFUSED' : 'ECONNRESET');
       return getBytes(bucket, name);
     };
     assert.equal(await finish(r), true);
-    assert.deepEqual([presence, reads, r.clock.seconds], [4, 2, 3]);
+    assert.deepEqual([reads, r.clock.seconds], [3, 2]);
     assert.equal(Number(r.app.task_code), 0);
     assert.equal(r.read(s2.STARTED_OBJECT).plaintext.toString('utf8'), v.clock.plaintext);
     assert.ok(r.programRan());
   });
 
-  test('every end before the program writes no mark and seals the result at counter 0 and its code at 1: a payload or an input that does not open (20), a checksum (6, 7), the CAS refused (40), session.config that does not open (1), a failure of the securelock\'s own (1)', async () => {
+  test('every end before the program writes no mark and seals the result at counter 0 and its code at 1: a payload or an input that does not open (20), a checksum (6, 7), session.config that does not open (1), a failure of the securelock\'s own (1)', async () => {
     const other = { key: crypto.randomBytes(32) };
     const clockFirst = (r) => r.stage(s2.CLOCK_OBJECT, v.clock.plaintext);
     const ends = {
@@ -597,7 +626,6 @@ test.describe('the mark of the program\'s start', { skip }, () => {
       'the input not opening': [20, (r) => { clockFirst(r); r.stage('payload.etny.securelock', r.payload); r.stage('input.txt.securelock', r.input, other); }],
       'the payload\'s checksum': [6, (r) => { clockFirst(r); r.stage('payload.etny.securelock', `${r.payload};`); r.stage('input.txt.securelock', r.input); }],
       'the input\'s checksum': [7, (r) => { clockFirst(r); r.stage('payload.etny.securelock', r.payload); r.stage('input.txt.securelock', `${r.input}.`); }],
-      'the CAS refused': [40, (r) => { stagePlain(r); r.app.cas_attestation_fault = 'the quote names no active validator'; }],
       'session.config not opening': [1, (r) => { r.stage('session.config.securelock', sessionConfig(), other); stagePlain(r); }],
     };
     for (const [what, [code, prepare]] of Object.entries(ends)) {
