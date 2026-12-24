@@ -178,11 +178,31 @@ test('the certificate on chain is the PEM block alone; the harvest\'s container 
 test('the extraction service\'s answer is read by its two members, neither out of the other', () => {
   for (const copy of ['nodenithy', 'pynithy']) {
     const { answerOf } = require(`../${copy}/run/public_key_service.js`);
-    assert.deepEqual(answerOf({ publicKey: PEM, suite2Key: KEY_LINE, esrWalletAddress: '0xabc' }), { certificate: PEM, keyLine: KEY_LINE, esrWalletAddress: '0xabc' });
-    assert.deepEqual(answerOf({ publicKey: `${PEM}\n${KEY_LINE}` }), { certificate: `${PEM}\n${KEY_LINE}`, keyLine: '', esrWalletAddress: '' });
+    assert.deepEqual(answerOf({ publicKey: PEM, suite2Key: KEY_LINE, esrWalletAddress: '0xabc' }), { certificate: PEM, keyLine: KEY_LINE });
+    assert.deepEqual(answerOf({ publicKey: `${PEM}\n${KEY_LINE}` }), { certificate: `${PEM}\n${KEY_LINE}`, keyLine: '' });
   }
   assert.equal(fs.readFileSync(path.join(__dirname, '..', 'nodenithy', 'run', 'public_key_service.js'), 'utf8'),
     fs.readFileSync(path.join(__dirname, '..', 'pynithy', 'run', 'public_key_service.js'), 'utf8'));
+});
+
+test('the extraction service\'s finished answer is written to its two files alone, PUBLIC_KEY.txt and SUITE2_KEY.txt', (t) => {
+  const { spawnSync } = require('node:child_process');
+  for (const copy of ['nodenithy', 'pynithy']) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecld-service-answer-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    fs.writeFileSync(path.join(dir, 'IPFS_HASH.ipfs'), 'QmTree\n');
+    fs.writeFileSync(path.join(dir, 'IPFS_DOCKER_COMPOSE_HASH.ipfs'), 'QmCompose\n');
+    const answer = { publicKey: PEM, suite2Key: KEY_LINE, esrWalletAddress: `0x${'ab'.repeat(20)}` };
+    const run = spawnSync(process.execPath, ['-r', path.join(__dirname, 'helpers', 'service_standin.js'),
+      path.join(__dirname, '..', copy, 'run', 'public_key_service.js'), '--enclave_name', 'demo', '--protocol_version', 'v3',
+      '--network', 'Bloxberg_Testnet', '--template_version', '1', '--chain-registered'],
+    { cwd: dir, encoding: 'utf8', timeout: 60000, env: { ...process.env, ECLD_SERVICE_ANSWER: JSON.stringify(answer) } });
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['IPFS_DOCKER_COMPOSE_HASH.ipfs', 'IPFS_HASH.ipfs', 'PUBLIC_KEY.txt', 'SUITE2_KEY.txt'], copy);
+    assert.equal(fs.readFileSync(path.join(dir, 'PUBLIC_KEY.txt'), 'utf8'), PEM);
+    assert.equal(fs.readFileSync(path.join(dir, 'SUITE2_KEY.txt'), 'utf8'), KEY_LINE);
+    assert.ok(!run.stdout.includes(answer.esrWalletAddress), copy);
+  }
 });
 
 test('a member\'s REST port is 8081 + (the enclave port - 18765), none outside 1 to 65,535: the three members of the cut', () => {

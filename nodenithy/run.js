@@ -739,7 +739,7 @@ const main = async () => {
             }
         }
         console.log("\nGenerating certificates using the Ethernity Cloud signing service...\n");
-        for (const file of ['PUBLIC_KEY.txt', 'SUITE2_KEY.txt', 'ESR_WALLET_ADDRESS.txt']) fs.rmSync(file, { force: true });
+        for (const file of ['PUBLIC_KEY.txt', 'SUITE2_KEY.txt']) fs.rmSync(file, { force: true });
         try {
             execSync(`node ./public_key_service.js --enclave_name "${securelock}" --protocol_version "v3" --network "${process.env.BLOCKCHAIN_NETWORK}" --template_version "${process.env.VERSION}" --chain-registered`, { stdio: 'inherit' });
         } catch (e) {

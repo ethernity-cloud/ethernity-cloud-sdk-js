@@ -433,7 +433,7 @@ const getFromIPFS = async (hhash, filePath, maxRetries = process.env.REACT_APP_I
         await delay(getRetryDelay(retryCount));
         continue;
       } else {
-        throw new Error('ECError.IPFS_DOWNLOAD_ERROR');
+        throw new Error(`${hhash} could not be read from the IPFS API in ${maxRetries} attempts`);
       }
     }
   }

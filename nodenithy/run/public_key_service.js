@@ -29,14 +29,12 @@ const RESUBMIT_GRACE_SECONDS = 60;
 const failed = (answer) => answer !== null && answer.publicKey === -1;
 
 // The finished extraction `answer` by its members (pox-smart-contract-litvm
-// spec key-set.json harvest.readerRule): `publicKey` the certificate,
+// spec key-set.json harvest.readerRule): `publicKey` the certificate and
 // `suite2Key` the harvest's SUITE2_KEY:0051: line as the enclave printed it,
-// absent where its output held none, and `esrWalletAddress`. Neither is read
-// out of the other.
+// absent where its output held none. Neither is read out of the other.
 const answerOf = (answer) => ({
     certificate: typeof answer.publicKey === 'string' ? answer.publicKey : '',
     keyLine: typeof answer.suite2Key === 'string' ? answer.suite2Key : '',
-    esrWalletAddress: typeof answer.esrWalletAddress === 'string' ? answer.esrWalletAddress : '',
 });
 
 async function submitIpfsHash(hash, enclaveName, protocolVersion, network, templateVersion, dockerComposerHash) {
@@ -164,15 +162,11 @@ async function main() {
             } else {
                 const answer = answerOf(checkResponse);
                 console.log("Public Key:", answer.certificate);
-                // The certificate, the suite-2 key's line as the harvest
-                // printed it (absent where the output held none) and the ESR
-                // wallet's address, each in a file of its own the publish reads.
+                // The certificate and the suite-2 key's line as the harvest
+                // printed it (absent where the output held none), each in a
+                // file of its own the publish reads.
                 fs.writeFileSync('PUBLIC_KEY.txt', answer.certificate);
                 if (answer.keyLine) fs.writeFileSync('SUITE2_KEY.txt', answer.keyLine);
-                if (answer.esrWalletAddress) {
-                    console.log("ESR Wallet Address:", answer.esrWalletAddress);
-                    fs.writeFileSync('ESR_WALLET_ADDRESS.txt', answer.esrWalletAddress);
-                }
                 break;
             }
         } else {

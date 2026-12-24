@@ -74,8 +74,8 @@ test.describe(`the runner at ${RUNNER_COMMIT}`, { skip }, () => {
     assert.deepEqual(Object.values(run.SWITCH_FLAGS).filter((key) => !lists.OPTIONS.includes(key)), []);
   });
 
-  test('the template\'s resources are the runner\'s, its run() takes no options, and it calls no payload intake', () => {
-    const source = fs.readFileSync(path.join(ROOT, 'nodenithy', 'src', 'ec_helloworld_example.js'), 'utf8');
+  for (const road of ['nodenithy', 'pynithy']) test(`the ${road} template's resources are the runner's, its run() takes no options, and it calls no payload intake`, () => {
+    const source = fs.readFileSync(path.join(ROOT, road, 'src', 'ec_helloworld_example.js'), 'utf8');
     const tree = Parser.extend(jsx()).parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
     const found = { resources: null, run: null, calls: [] };
     const walk = (node) => {
