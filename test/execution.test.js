@@ -1,8 +1,8 @@
 // execution.js against pox-smart-contract-litvm spec/execution-spec.json at
-// SOURCE_COMMIT (test/helpers/litvmCheckout.js): the defaults, the
-// normalization cases, the ten validation cases with their exact messages,
-// the EXEC_* parsing of fromEnv and the EXEC_* strings of toEnv, and the
-// relaysPerHour default (1 + expectedInputs rows, plus 10 commits with ESR).
+// SOURCE_COMMIT (test/helpers/litvmCheckout.js): the defaults, the three
+// normalization cases, the eleven validation cases with their exact
+// messages, the EXEC_* parsing of fromEnv and the eleven EXEC_* strings of
+// toEnv, and relaysPerHour by the file's relays.rule over its seven cases.
 // The tests that read the file skip where no checkout holds the commit.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -31,6 +31,12 @@ test('the schema keys, types, bounds and defaults are the fixture schema', { ski
   }
 });
 
+test('the file holds three normalization cases, eleven validation cases and seven relays cases, each replayed below', { skip }, () => {
+  assert.equal(spec.normalization.cases.length, 3);
+  assert.equal(spec.validationCases.length, 11);
+  assert.equal(spec.relays.cases.length, 7);
+});
+
 for (const c of spec === null ? [] : spec.normalization.cases) {
   test(`normalize: ${c.name}`, () => {
     assert.deepEqual(execution.normalize(c.input), c.output);
@@ -40,6 +46,13 @@ for (const c of spec === null ? [] : spec.normalization.cases) {
 for (const c of spec === null ? [] : spec.validationCases) {
   test(`validate: ${c.name}`, () => {
     assert.throws(() => execution.validate(c.input), { message: c.error });
+  });
+}
+
+for (const c of spec === null ? [] : spec.relays.cases) {
+  test(`relaysPerHour: ${c.name}`, () => {
+    const given = { mode: c.mode, durationHours: c.durationHours, session: { expectedInputs: c.expectedInputs }, esr: { expectedCommits: c.expectedCommits } };
+    assert.equal(execution.relaysPerHour(given), c.relaysPerHour);
   });
 }
 
@@ -96,11 +109,11 @@ test('normalize refuses a resources argument that is not an object', () => {
   }
 });
 
-test('ENV_KEYS are the ten EXEC_* keys in schema order', { skip }, () => {
+test('ENV_KEYS are the eleven EXEC_* keys in schema order', { skip }, () => {
   assert.deepEqual(execution.ENV_KEYS.map(([name]) => name), [
     'EXEC_MODE', 'EXEC_DURATION_HOURS', 'EXEC_PARALLELISM', 'EXEC_MAX_GFLOPS', 'EXEC_HEADROOM_PERCENT',
     'EXEC_SESSION_EXPECTED_INPUTS', 'EXEC_SESSION_KEEP_OPEN', 'EXEC_SESSION_RENEW',
-    'EXEC_SESSION_MAX_RENEWALS', 'EXEC_ESR_EXPECTED_COMMITS',
+    'EXEC_SESSION_MAX_RENEWALS', 'EXEC_ESR_EXPECTED_COMMITS', 'EXEC_ESR_EXPECTED_NEW_KEYS',
   ]);
   assert.deepEqual(execution.ENV_KEYS.map(([, key]) => key), spec.schema.map((f) => f.key));
   assert.equal(execution.ENV_PREFIX, 'EXEC_');
@@ -109,7 +122,7 @@ test('ENV_KEYS are the ten EXEC_* keys in schema order', { skip }, () => {
 
 const EXECUTION_VARIABLES = 'EXEC_MODE, EXEC_DURATION_HOURS, EXEC_PARALLELISM, EXEC_MAX_GFLOPS, '
   + 'EXEC_HEADROOM_PERCENT, EXEC_SESSION_EXPECTED_INPUTS, EXEC_SESSION_KEEP_OPEN, EXEC_SESSION_RENEW, '
-  + 'EXEC_SESSION_MAX_RENEWALS, EXEC_ESR_EXPECTED_COMMITS';
+  + 'EXEC_SESSION_MAX_RENEWALS, EXEC_ESR_EXPECTED_COMMITS, EXEC_ESR_EXPECTED_NEW_KEYS';
 
 test('an execution env carrying EXEC_MAX_CU is refused naming the key and listing the execution variables', () => {
   const message = `execution has an unknown variable "EXEC_MAX_CU" (the execution variables: ${EXECUTION_VARIABLES})`;
@@ -132,12 +145,12 @@ test('fromEnv parses the EXEC_* strings to numbers and booleans and skips blank 
     EXEC_MODE: 'session', EXEC_DURATION_HOURS: '3', EXEC_PARALLELISM: ' 2 ', EXEC_MAX_GFLOPS: '',
     EXEC_HEADROOM_PERCENT: '10', EXEC_SESSION_EXPECTED_INPUTS: '5', EXEC_SESSION_KEEP_OPEN: 'true',
     EXEC_SESSION_RENEW: '1', EXEC_SESSION_MAX_RENEWALS: '2', EXEC_ESR_EXPECTED_COMMITS: '4',
-    PROJECT_NAME: 'demo',
+    EXEC_ESR_EXPECTED_NEW_KEYS: '3', PROJECT_NAME: 'demo',
   };
   assert.deepEqual(execution.fromEnv(env), {
     mode: 'session', durationHours: 3, parallelism: 2, headroomPercent: 10,
     session: { expectedInputs: 5, keepOpen: true, renew: true, maxRenewals: 2 },
-    esr: { expectedCommits: 4 },
+    esr: { expectedCommits: 4, expectedNewKeys: 3 },
   });
   assert.deepEqual(execution.fromEnv({}), {});
   assert.deepEqual(execution.fromEnv({ EXEC_SESSION_KEEP_OPEN: 'no', EXEC_SESSION_RENEW: 'off' }),
@@ -174,6 +187,7 @@ test('toEnv writes every EXEC_* key of the completed object, and fromEnv reads i
     EXEC_MODE: 'session', EXEC_DURATION_HOURS: '1', EXEC_PARALLELISM: '1', EXEC_MAX_GFLOPS: '0',
     EXEC_HEADROOM_PERCENT: '25', EXEC_SESSION_EXPECTED_INPUTS: '5', EXEC_SESSION_KEEP_OPEN: 'false',
     EXEC_SESSION_RENEW: 'true', EXEC_SESSION_MAX_RENEWALS: '1', EXEC_ESR_EXPECTED_COMMITS: '0',
+    EXEC_ESR_EXPECTED_NEW_KEYS: '0',
   });
   assert.deepEqual(execution.validate(execution.fromEnv(strings)), execution.validate({
     mode: 'session', session: { expectedInputs: 5, renew: true, maxRenewals: 1 },
@@ -181,20 +195,27 @@ test('toEnv writes every EXEC_* key of the completed object, and fromEnv reads i
   assert.throws(() => execution.toEnv({ mode: 'batch' }), { message: spec.validationCases[0].error });
 });
 
-test('esrEnabled reads ESR_ENABLED as ecld-init writes it', () => {
-  assert.equal(execution.esrEnabled({ ESR_ENABLED: 'true' }), true);
-  assert.equal(execution.esrEnabled({ ESR_ENABLED: 'false' }), false);
-  assert.equal(execution.esrEnabled({}), false);
+test('relaysPerHour counts a save row for each 16 records of a session and none of a plain task\'s inputs; an object outside the schema throws its message', { skip }, () => {
+  assert.equal(execution.RECORDS_PER_ROW, 16);
+  assert.equal(execution.relaysPerHour({}), 0);
+  assert.equal(execution.relaysPerHour({ session: { expectedInputs: 256 } }), 0);
+  assert.equal(execution.relaysPerHour({ mode: 'session', esr: { expectedCommits: 15 } }), 2);
+  assert.equal(execution.relaysPerHour({ mode: 'session', esr: { expectedCommits: 16 } }), 3);
+  assert.equal(execution.relaysPerHour({ esr: { expectedCommits: 5 }, durationHours: 2 }), 3);
+  assert.throws(() => execution.relaysPerHour({ session: { expectedInputs: 0 } }),
+    { message: spec.validationCases[6].error });
+  assert.throws(() => execution.relaysPerHour({ esr: { expectedCommits: 1, expectedNewKeys: 2 } }),
+    { message: spec.validationCases[10].error });
 });
 
-test('relaysPerHour is 1 + expectedInputs rows, plus 10 commits with ESR', { skip }, () => {
-  assert.equal(execution.ESR_COMMITS_PER_HOUR, 10);
-  assert.equal(execution.relaysPerHour({}, false), 2);
-  assert.equal(execution.relaysPerHour({}, true), 12);
-  assert.equal(execution.relaysPerHour({ session: { expectedInputs: 5 } }, false), 6);
-  assert.equal(execution.relaysPerHour({ mode: 'session', session: { expectedInputs: 256 } }, true), 267);
-  assert.throws(() => execution.relaysPerHour({ session: { expectedInputs: 0 } }, false),
-    { message: spec.validationCases[6].error });
+test('esr.expectedNewKeys takes 0 to esr.expectedCommits, and its own bound of 256 before that', { skip }, () => {
+  const message = spec.validationCases[10].error;
+  assert.deepEqual(execution.validate({ esr: { expectedCommits: 256, expectedNewKeys: 256 } }).esr, { expectedCommits: 256, expectedNewKeys: 256 });
+  assert.deepEqual(execution.validate({ esr: { expectedCommits: 3, expectedNewKeys: 0 } }).esr, { expectedCommits: 3, expectedNewKeys: 0 });
+  assert.throws(() => execution.validate({ esr: { expectedNewKeys: 1 } }), { message });
+  assert.throws(() => execution.validate({ esr: { expectedCommits: 256, expectedNewKeys: 257 } }), { message });
+  assert.throws(() => execution.validate({ esr: { expectedCommits: 2, expectedNewKeys: -1 } }), { message });
+  assert.throws(() => execution.validate({ esr: { expectedCommits: 2, expectedNewKeys: 1.5 } }), { message });
 });
 
 test('validate returns a fresh object: DEFAULTS stay frozen and untouched', () => {

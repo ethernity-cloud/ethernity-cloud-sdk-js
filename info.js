@@ -14,7 +14,8 @@
  *                 events
  *   EXECUTION     the order's execution object from the EXEC_* keys of .env
  *                 (execution.js; the defaults where .env has none) and the
- *                 relays-per-hour default it gives with ESR_ENABLED
+ *                 relays per hour its orders need (execution-spec.json
+ *                 relays.rule)
  *
  * Subcommands (default: the full summary):
  *   ecld-info                       full summary
@@ -206,7 +207,8 @@ async function sectionEsr(prov, net, enclaveWallet, eventsN) {
 }
 
 // The execution object of the EXEC_* keys in env (.env is loaded into
-// process.env above) and the relays-per-hour default for it; an invalid key,
+// process.env above), whether saved state is on, and addDORequestV2's
+// relaysPerHour of the object (execution.js relaysPerHour); an invalid key,
 // or an EXEC_* variable outside the execution keys, is reported with
 // execution.js's message.
 function sectionExecution(env) {
@@ -223,8 +225,8 @@ function sectionExecution(env) {
     out.error = e.message;
     return out;
   }
-  out.esr_enabled = execution.esrEnabled(env);
-  out.relays_per_hour = execution.relaysPerHour(out.execution, out.esr_enabled);
+  out.esr_enabled = networks.stateOn(env);
+  out.relays_per_hour = execution.relaysPerHour(out.execution);
   return out;
 }
 
@@ -237,10 +239,12 @@ function printExecution(x) {
   console.log(`  duration:     ${e.durationHours} h`);
   console.log(`  parallelism:  ${e.parallelism}`);
   console.log(`  max gflops:   ${e.maxGflops === 0 ? '0 (any node)' : `${e.maxGflops} GFLOPS`}`);
-  console.log(`  headroom:     ${e.headroomPercent} %`);
+  console.log(`  headroom:     ${e.headroomPercent} % on top of the quote's price where no bid is given`);
   console.log(`  session:      expected inputs ${e.session.expectedInputs}, keep open ${e.session.keepOpen}, renew ${e.session.renew}, max renewals ${e.session.maxRenewals}${e.mode === 'session' ? '' : ' (applied in mode session)'}`);
-  console.log(`  esr commits:  ${e.esr.expectedCommits} expected per order`);
-  console.log(`  relays/hour:  ${x.relays_per_hour} (1 + expected inputs rows, plus ${execution.ESR_COMMITS_PER_HOUR} commits with ESR enabled; ESR_ENABLED=${x.esr_enabled})`);
+  console.log(`  esr:          expected commits ${e.esr.expectedCommits}, expected new keys ${e.esr.expectedNewKeys} (ESR ${x.esr_enabled ? 'enabled' : 'disabled'})`);
+  console.log(`  relays/hour:  ${x.relays_per_hour} (${e.mode === 'session'
+    ? `ceil((expected inputs + 1 + floor(expected commits / ${execution.RECORDS_PER_ROW})) / hours)`
+    : '0 without a commit, else ceil(expected commits / hours), at least 1'})`);
 }
 
 async function esrQuery(prov, name, net, args) {
@@ -367,7 +371,14 @@ function printFull(info) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  const section = args._[0];               // network | trustedzone | securelock | esr | undefined
+  const section = args._[0];               // network | trustedzone | securelock | esr | execution | undefined
+  // The execution section reads .env alone: no network is resolved and no
+  // chain is read for it.
+  if (section === 'execution') {
+    const x = sectionExecution(process.env);
+    if (args.json) console.log(JSON.stringify(x, null, 2)); else printExecution(x);
+    return;
+  }
   const { name: netName, net } = resolveNetwork(args.network);
   const prov = provider(net.rpc);
 
@@ -386,11 +397,6 @@ async function main() {
   if (section === 'network') { emit(await sectionNetwork(prov, netName, net), args.json); return; }
   if (section === 'trustedzone') { emit(await sectionRegistration(prov, net, 'trustedzone', ...trustedzone), args.json); return; }
   if (section === 'securelock') { emit(await sectionRegistration(prov, net, 'securelock', ipfs, projName), args.json); return; }
-  if (section === 'execution') {
-    const x = sectionExecution(process.env);
-    if (args.json) console.log(JSON.stringify(x, null, 2)); else printExecution(x);
-    return;
-  }
 
   const info = {
     project: { name: projName || '(unknown)', dapp_type: process.env.SERVICE_TYPE || process.env.DAPP_TYPE, version: process.env.VERSION },
@@ -406,7 +412,7 @@ async function main() {
   printFull(info);
 }
 
-module.exports = { lastLogs, LOG_CHUNK_BLOCKS, sectionEsr, esrQuery, resolveNetwork, sectionRegistration };
+module.exports = { lastLogs, LOG_CHUNK_BLOCKS, sectionEsr, esrQuery, resolveNetwork, sectionRegistration, sectionExecution };
 
 if (require.main === module) {
   main().catch((e) => { console.error(`ecld-info: ${e.message}`); process.exit(1); });

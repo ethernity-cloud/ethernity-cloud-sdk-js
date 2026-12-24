@@ -246,9 +246,10 @@ function executionFor(opts, env) {
   });
 }
 
-/* --relays-per-hour, else execution.js's default for the order and ESR_ENABLED. */
-function relaysPerHourFor(opts, env, exec) {
-  return opts.relaysPerHour === undefined ? execution.relaysPerHour(exec, execution.esrEnabled(env)) : opts.relaysPerHour;
+/* --relays-per-hour, else addDORequestV2's relaysPerHour of the execution
+ * (execution.js relaysPerHour). */
+function relaysPerHourFor(opts, exec) {
+  return opts.relaysPerHour === undefined ? execution.relaysPerHour(exec) : opts.relaysPerHour;
 }
 
 const HELP = `ecld-run — submit a payload to the Ethernity Cloud network (costs gas; needs a funded key).
@@ -268,7 +269,7 @@ resources: --task-price 3 (ECLD, fractional allowed: 2.5) --cpu 1 --memory 1 --s
 execution: each flag overrides its EXEC_* key in .env (ecld-init writes them; the defaults otherwise)
            --mode task|session  --duration-hours 1 (alias --duration)  --parallelism 1  --max-gflops 0  --headroom 25
            --expected-inputs 1  --keep-open / --no-keep-open  --renew / --no-renew  --max-renewals 0
-           --expected-commits 0  --relays-per-hour <n> (default 1 + expected inputs, plus 10 with ESR_ENABLED)
+           --expected-commits 0  --relays-per-hour <n> (default: the execution's, execution-spec.json relays.rule)
 claims:    --bid-wei <wei>: the bid per CU-hour; the request is added with V2 terms, with --max-gflops as
            its GFLOPS ceiling and --relays-per-hour; a network that serves requests by claims takes none without it
            --bid-ceiling-wei <wei> (the most a raise bids)  --escrow-wei <wei> (the most the add pulls)
@@ -298,7 +299,7 @@ async function main() {
   } catch (e) {
     console.error(`ecld-run: ${e.message}\n\n${HELP}`); process.exit(2);
   }
-  const relaysPerHour = relaysPerHourFor(opts, process.env, exec);
+  const relaysPerHour = relaysPerHourFor(opts, exec);
 
   // ---- payload ----
   let code;

@@ -1,8 +1,10 @@
 /* The runner-side execution object (pox-smart-contract-litvm
- * spec/execution-spec.json): keys,
- * defaults and bounds, the ten validation messages the SDKs and the runners
- * share, the normalization of a legacy flat resources object, the EXEC_*
- * keys of the project's .env, and the relaysPerHour default.
+ * spec/execution-spec.json): its eleven keys with their defaults and
+ * bounds, the validation messages the SDKs and the runners share, the
+ * normalization of a legacy flat resources object, the EXEC_* keys of the
+ * project's .env, and addDORequestV2's relaysPerHour by the file's
+ * relays.rule. The object sizes the request's relaysPerHour (relays), its
+ * commits (esr.expectedCommits) and its newKeys (esr.expectedNewKeys).
  *
  * Pure CJS, loaded with require (ecld-run, ecld-init, ecld-info) and with
  * createRequire from the Hello World template's src/preStart.mjs. */
@@ -30,8 +32,12 @@ const SCHEMA = [
     message: 'execution.session.renew must be true or false' },
   { key: 'session.maxRenewals', type: 'integer', min: 0,
     message: 'execution.session.maxRenewals must be an integer >= 0' },
-  { key: 'esr.expectedCommits', type: 'integer', min: 0, max: 100,
-    message: 'execution.esr.expectedCommits must be an integer between 0 and 100' },
+  { key: 'esr.expectedCommits', type: 'integer', min: 0, max: 256,
+    message: 'execution.esr.expectedCommits must be an integer between 0 and 256' },
+  // After its own bounds, a value above esr.expectedCommits is refused with
+  // the same message.
+  { key: 'esr.expectedNewKeys', type: 'integer', min: 0, max: 256,
+    message: 'execution.esr.expectedNewKeys must be an integer between 0 and execution.esr.expectedCommits' },
 ];
 
 const RENEW_MESSAGE = 'execution.session.maxRenewals must be >= 1 when execution.session.renew is true';
@@ -43,7 +49,7 @@ const DEFAULTS = Object.freeze({
   maxGflops: 0,
   headroomPercent: 25,
   session: Object.freeze({ expectedInputs: 1, keepOpen: false, renew: false, maxRenewals: 0 }),
-  esr: Object.freeze({ expectedCommits: 0 }),
+  esr: Object.freeze({ expectedCommits: 0, expectedNewKeys: 0 }),
 });
 
 // The prefix of every execution variable. A variable carrying it that is not
@@ -63,11 +69,12 @@ const ENV_KEYS = Object.freeze([
   ['EXEC_SESSION_RENEW', 'session.renew'],
   ['EXEC_SESSION_MAX_RENEWALS', 'session.maxRenewals'],
   ['EXEC_ESR_EXPECTED_COMMITS', 'esr.expectedCommits'],
+  ['EXEC_ESR_EXPECTED_NEW_KEYS', 'esr.expectedNewKeys'],
 ]);
 
-// Commits relayed per hour of an order with the Enclave State Registry
-// enabled, added to the rows in the relaysPerHour default.
-const ESR_COMMITS_PER_HOUR = 10;
+// The records a save row carries at most (session-commits.json saves): a
+// session's step of more than this many commits takes a save row more.
+const RECORDS_PER_ROW = 16;
 
 const TRUE_WORDS = /^(1|true|yes|y|on)$/i;
 const FALSE_WORDS = /^(0|false|no|n|off)$/i;
@@ -129,6 +136,7 @@ function validate(execution) {
       throw new Error(field.message);
     }
     if (field.key === 'session.maxRenewals' && out.session.renew && value < 1) throw new Error(RENEW_MESSAGE);
+    if (field.key === 'esr.expectedNewKeys' && value > out.esr.expectedCommits) throw new Error(field.message);
     setPath(out, field.key, value);
   }
   return out;
@@ -200,20 +208,25 @@ function toEnv(execution) {
   return out;
 }
 
-/* Whether ESR_ENABLED, as ecld-init writes it, is set. */
-function esrEnabled(env) {
-  return TRUE_WORDS.test(String(env.ESR_ENABLED || '').trim());
-}
-
-/* The relays an order needs per hour of durationHours: the etny-sw row plus
- * one etny-so row per expected input, plus ESR_COMMITS_PER_HOUR commits when
- * the Enclave State Registry is enabled. A --relays-per-hour value wins. */
-function relaysPerHour(execution, withEsr) {
+/* addDORequestV2's relaysPerHour of `execution` (validated first), by
+ * execution-spec.json's relays.rule: in mode task 0 where esr.expectedCommits
+ * is 0, else ceil(expectedCommits / durationHours) and at least 1; in mode
+ * session ceil((session.expectedInputs + 1 + floor(expectedCommits /
+ * RECORDS_PER_ROW)) / durationHours). A session handler that saves after it
+ * answered takes a save row more for that input, which the figure does not
+ * count. Throws the execution.js message as validate does. */
+function relaysPerHour(execution) {
   const complete = validate(execution);
-  return 1 + complete.session.expectedInputs + (withEsr ? ESR_COMMITS_PER_HOUR : 0);
+  const hours = complete.durationHours;
+  const commits = complete.esr.expectedCommits;
+  if (complete.mode === 'session') {
+    return Math.ceil((complete.session.expectedInputs + 1 + Math.floor(commits / RECORDS_PER_ROW)) / hours);
+  }
+  if (commits === 0) return 0;
+  return Math.max(1, Math.ceil(commits / hours));
 }
 
 module.exports = {
-  SCHEMA, DEFAULTS, ENV_PREFIX, ENV_KEYS, ESR_COMMITS_PER_HOUR,
-  validate, normalize, fromEnv, toEnv, esrEnabled, relaysPerHour,
+  SCHEMA, DEFAULTS, ENV_PREFIX, ENV_KEYS, RECORDS_PER_ROW,
+  validate, normalize, fromEnv, toEnv, relaysPerHour,
 };

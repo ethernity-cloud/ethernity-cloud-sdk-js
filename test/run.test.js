@@ -162,11 +162,12 @@ test('executionFor refuses an invalid value with the fixture message, from .env 
     { message: 'execution.session.maxRenewals must be >= 1 when execution.session.renew is true' });
 });
 
-test('relaysPerHourFor is the execution.js default unless --relays-per-hour names it', () => {
-  const exec = executionFor(parseArgs(['--expected-inputs', '5']).opts, {});
-  assert.equal(relaysPerHourFor(parseArgs([]).opts, {}, exec), 6);
-  assert.equal(relaysPerHourFor(parseArgs([]).opts, { ESR_ENABLED: 'true' }, exec), 16);
-  assert.equal(relaysPerHourFor(parseArgs(['--relays-per-hour', '3']).opts, { ESR_ENABLED: 'true' }, exec), 3);
+test('relaysPerHourFor is execution.js relaysPerHour of the execution unless --relays-per-hour names it', () => {
+  const session = executionFor(parseArgs(['--mode', 'session', '--expected-inputs', '5']).opts, {});
+  assert.equal(relaysPerHourFor(parseArgs([]).opts, session), 6);
+  const task = executionFor(parseArgs(['--expected-commits', '3', '--duration', '2']).opts, {});
+  assert.equal(relaysPerHourFor(parseArgs([]).opts, task), 2);
+  assert.equal(relaysPerHourFor(parseArgs(['--relays-per-hour', '3']).opts, task), 3);
 });
 
 // runOptionsFor of `args`, with the execution and the relays per hour they
@@ -174,7 +175,7 @@ test('relaysPerHourFor is the execution.js default unless --relays-per-hour name
 function runOptionsOf(args, input = null) {
   const { opts } = parseArgs(args);
   const exec = executionFor(opts, {});
-  return runOptionsFor(opts, exec, relaysPerHourFor(opts, {}, exec), input);
+  return runOptionsFor(opts, exec, relaysPerHourFor(opts, exec), input);
 }
 
 test('without a claims flag run() takes the input dataset alone', () => {
@@ -185,7 +186,7 @@ test('without a claims flag run() takes the input dataset alone', () => {
 test('--bid-wei adds the V2 terms with the GFLOPS ceiling and the relays per hour, and each claims flag reaches its key', () => {
   assert.deepEqual(runOptionsOf(['--bid-wei', '1200000000000000000']), {
     inputData: null,
-    v2: { maxGflops: 0, relaysPerHour: 2, maxPricePerCuHourWei: 1200000000000000000n },
+    v2: { maxGflops: 0, relaysPerHour: 0, maxPricePerCuHourWei: 1200000000000000000n },
   });
   const options = runOptionsOf([
     '--bid-wei', '340282366920938463463374607431768211455', '--bid-ceiling-wei', '2000000000000000000',
@@ -203,7 +204,7 @@ test('--bid-wei adds the V2 terms with the GFLOPS ceiling and the relays per hou
     minNodeScore: 0.5,
     allowMarkedImage: true,
   });
-  assert.equal(runOptionsOf(['--bid-wei', '1', '--expected-inputs', '5']).v2.relaysPerHour, 6);
+  assert.equal(runOptionsOf(['--bid-wei', '1', '--mode', 'session', '--expected-inputs', '5']).v2.relaysPerHour, 6);
   assert.deepEqual(runOptionsOf(['--min-node-score', '0']), { inputData: null, minNodeScore: 0 });
 });
 

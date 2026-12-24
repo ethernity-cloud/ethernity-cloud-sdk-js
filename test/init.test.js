@@ -69,6 +69,7 @@ test('the execution step writes every EXEC_* key, replacing the ones an earlier 
             'PROJECT_NAME=demo', 'EXEC_MODE=task', 'EXEC_DURATION_HOURS=2', 'EXEC_PARALLELISM=1', 'EXEC_MAX_GFLOPS=0',
             'EXEC_HEADROOM_PERCENT=25', 'EXEC_SESSION_EXPECTED_INPUTS=3', 'EXEC_SESSION_KEEP_OPEN=false',
             'EXEC_SESSION_RENEW=false', 'EXEC_SESSION_MAX_RENEWALS=0', 'EXEC_ESR_EXPECTED_COMMITS=0',
+            'EXEC_ESR_EXPECTED_NEW_KEYS=0',
         ].join('\n'));
         const written = Object.fromEntries(fs.readFileSync('.env', 'utf8').split('\n').map((l) => l.split('=')));
         assert.deepEqual(execution.validate(execution.fromEnv(written)),
@@ -97,7 +98,7 @@ test('the execution step drops an EXEC_MAX_CU line and every other EXEC_* line o
             'PROJECT_NAME=demo', 'EXEC_MODE=task', 'MAX_CU_NOTE=kept', 'EXEC_HEADROOM_PERCENT=25', 'VERSION=v3', '',
             'EXEC_DURATION_HOURS=1', 'EXEC_PARALLELISM=1', 'EXEC_MAX_GFLOPS=150', 'EXEC_SESSION_EXPECTED_INPUTS=1',
             'EXEC_SESSION_KEEP_OPEN=false', 'EXEC_SESSION_RENEW=false', 'EXEC_SESSION_MAX_RENEWALS=0',
-            'EXEC_ESR_EXPECTED_COMMITS=0',
+            'EXEC_ESR_EXPECTED_COMMITS=0', 'EXEC_ESR_EXPECTED_NEW_KEYS=0',
         ].join('\n'));
         const written = Object.fromEntries(text.split('\n').filter((l) => l).map((l) => l.split('=')));
         assert.equal(execution.validate(execution.fromEnv(written)).maxGflops, 150);
@@ -127,14 +128,27 @@ test('the prompts: a renewal count answered stands; renew answered false keeps t
     assert.match(not.prompts[8], /\[0\]: $/);
 });
 
-test('the prompts: mode task skips the session keys, ESR adds its key, a refused answer is asked again', async () => {
-    const { exec, prompts, refused } = await scripted(true, ['batch', 'task', '2', '', '', '', '7']);
-    assert.equal(prompts.length, 7);
+test('the prompts: mode task skips the session keys, saved state adds the commits and, above 0 commits, the new keys; a refused answer is asked again', async () => {
+    const { exec, prompts, refused } = await scripted(true, ['batch', 'task', '2', '', '', '', '7', '8', '3']);
+    assert.equal(prompts.length, 9);
     assert.equal(prompts[0], prompts[1]);
-    assert.deepEqual(refused, ['execution.mode must be "task" or "session"']);
-    assert.match(prompts[6], /^State commits .* \[0\]: $/);
-    assert.deepEqual(exec, execution.validate({ durationHours: 2, esr: { expectedCommits: 7 } }));
+    assert.match(prompts[5], /^Per cent on top of the quote's price that the runner bids where no bid is given \(0-100\) \[25\]: $/);
+    assert.equal(prompts[6], 'State commits the dApp makes per order (0-256) [0]: ');
+    assert.equal(prompts[7], 'Of those commits, the first commits of a state key (0 to the commits) [0]: ');
+    assert.equal(prompts[8], prompts[7]);
+    assert.deepEqual(refused, ['execution.mode must be "task" or "session"',
+        'execution.esr.expectedNewKeys must be an integer between 0 and execution.esr.expectedCommits']);
+    assert.deepEqual(exec, execution.validate({ durationHours: 2, esr: { expectedCommits: 7, expectedNewKeys: 3 } }));
+    const noCommits = await scripted(true, ['', '', '', '', '', '']);
+    assert.equal(noCommits.prompts.length, 6);
+    assert.match(noCommits.prompts[5], /^State commits /);
+    assert.deepEqual(noCommits.exec, execution.DEFAULTS);
     const noEsr = await scripted(false, ['', '', '', '', '']);
     assert.equal(noEsr.prompts.length, 5);
     assert.deepEqual(noEsr.exec, execution.DEFAULTS);
+});
+
+test('ECLD_EXEC_ESR_EXPECTED_NEW_KEYS is read as the other ECLD_EXEC_* variables are', () => {
+    assert.deepEqual(execution.fromEnv({ ECLD_EXEC_ESR_EXPECTED_COMMITS: '4', ECLD_EXEC_ESR_EXPECTED_NEW_KEYS: '2' }, 'ECLD_'),
+        { esr: { expectedCommits: 4, expectedNewKeys: 2 } });
 });

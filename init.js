@@ -157,19 +157,21 @@ const configureEsr = async (row) => {
 };
 
 // The prompt of each EXEC_* key, in execution.js ENV_KEYS order. The session
-// keys are asked in mode session, the ESR key with ESR enabled; a key not
-// asked keeps its default.
+// keys are asked in mode session, the commits with saved state on, the new
+// keys with saved state on and commits above 0; a key not asked keeps its
+// default.
 const EXECUTION_PROMPTS = {
   EXEC_MODE: "Execution mode: task (one payload run per order) or session (the order stays open for inputs)",
   EXEC_DURATION_HOURS: "Order duration in hours (1-65535)",
   EXEC_PARALLELISM: "Orders opened at once, each a request with its own enclave (1 or more)",
   EXEC_MAX_GFLOPS: "Largest node paid for, in GFLOPS (one CU is 100 GFLOPS; 0 = any node)",
-  EXEC_HEADROOM_PERCENT: "Margin over the quoted price when the runner sizes the price per CU-hour, in percent (0-100)",
+  EXEC_HEADROOM_PERCENT: "Per cent on top of the quote's price that the runner bids where no bid is given (0-100)",
   EXEC_SESSION_EXPECTED_INPUTS: "Inputs the dApp expects to send in a session (1-256)",
   EXEC_SESSION_KEEP_OPEN: "Keep the session open until the dApp closes it instead of after the expected inputs? (true/false)",
   EXEC_SESSION_RENEW: "Open a new order on another node when the session expires with inputs pending? (true/false)",
   EXEC_SESSION_MAX_RENEWALS: "Renewals allowed (1 or more when renewing)",
-  EXEC_ESR_EXPECTED_COMMITS: "State commits the dApp expects to relay per order (0-100)",
+  EXEC_ESR_EXPECTED_COMMITS: "State commits the dApp makes per order (0-256)",
+  EXEC_ESR_EXPECTED_NEW_KEYS: "Of those commits, the first commits of a state key (0 to the commits)",
 };
 
 // Asks the EXEC_* keys one by one through ask(prompt) -> Promise<string>; an
@@ -182,7 +184,8 @@ const promptExecution = async (withEsr, ask) => {
   let current = execution.validate({});
   for (const [name] of execution.ENV_KEYS) {
     if (name.startsWith("EXEC_SESSION_") && current.mode !== "session") continue;
-    if (name === "EXEC_ESR_EXPECTED_COMMITS" && !withEsr) continue;
+    if (name.startsWith("EXEC_ESR_") && !withEsr) continue;
+    if (name === "EXEC_ESR_EXPECTED_NEW_KEYS" && current.esr.expectedCommits === 0) continue;
     const shown = execution.toEnv(current)[name];
     for (;;) {
       const reply = (await ask(`${EXECUTION_PROMPTS[name]} [${shown}]: `)).trim();

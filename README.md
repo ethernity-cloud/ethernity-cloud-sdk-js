@@ -428,8 +428,8 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   ```
   The EXECUTION section is the order's execution object read from the `EXEC_*`
   keys of `.env` (the defaults where `.env` has none, an invalid key reported
-  with its message) and the relays-per-hour default it gives with
-  `ESR_ENABLED`.
+  with its message) and the relays per hour its orders need
+  (`relaysPerHour`, below).
 
 ### The order's execution object
 `execution.js` (`require('@ethernity-cloud/sdk-js/execution.js')`, CJS, also
@@ -443,38 +443,39 @@ which both SDKs and both runners follow:
 | `durationHours` | integer 1-65535 | 1 | `EXEC_DURATION_HOURS` | the order duration (the DO request's `_duration`) and the escrow hours |
 | `parallelism` | integer >= 1 | 1 | `EXEC_PARALLELISM` | orders opened at once, each a DO request with its own enclave |
 | `maxGflops` | integer >= 0 | 0 | `EXEC_MAX_GFLOPS` | the largest node paid for, in GFLOPS (one CU is 100 GFLOPS); 0 = any node |
-| `headroomPercent` | integer 0-100 | 25 | `EXEC_HEADROOM_PERCENT` | margin over the quoted price when the runner sizes the price per CU-hour |
-| `session.expectedInputs` | integer 1-256 | 1 | `EXEC_SESSION_EXPECTED_INPUTS` | inputs the dApp expects to send; sizes the relay cap as 1 + expectedInputs rows |
+| `headroomPercent` | integer 0-100 | 25 | `EXEC_HEADROOM_PERCENT` | where no bid is given, the per cent on top of the quote's price the bid takes |
+| `session.expectedInputs` | integer 1-256 | 1 | `EXEC_SESSION_EXPECTED_INPUTS` | inputs the dApp expects to send in a session |
 | `session.keepOpen` | boolean | false | `EXEC_SESSION_KEEP_OPEN` | keep the session open until the dApp closes it |
 | `session.renew` | boolean | false | `EXEC_SESSION_RENEW` | open a new order on another node when the session expires with inputs pending |
 | `session.maxRenewals` | integer >= 0 | 0 | `EXEC_SESSION_MAX_RENEWALS` | renewals allowed; >= 1 when `renew` is true |
-| `esr.expectedCommits` | integer 0-100 | 0 | `EXEC_ESR_EXPECTED_COMMITS` | state commits the dApp expects to relay per order |
+| `esr.expectedCommits` | integer 0-256 | 0 | `EXEC_ESR_EXPECTED_COMMITS` | state commits the dApp makes per order: the request's `commits`, which its chain fee is fixed for |
+| `esr.expectedNewKeys` | integer 0-256, at most `esr.expectedCommits` | 0 | `EXEC_ESR_EXPECTED_NEW_KEYS` | of those commits, the first commits of a state key: the request's `newKeys` |
 
-The module exports `DEFAULTS`, `SCHEMA`, `ENV_KEYS` (the ten `.env` keys in
+A dApp that commits more state, or first writes more keys, than its request
+declares ends its order under task code 34, which is the request's fault.
+
+The module exports `DEFAULTS`, `SCHEMA`, `ENV_KEYS` (the eleven `.env` keys in
 schema order), `validate(execution)` (the complete object, every missing key
 at its default; the first failing check in schema order throws the fixture's
 message; an unknown key at any level is an error; the session block is
-accepted in both modes and applied in mode `session`; `null` is not a value),
-`normalize(resources)` (a flat `resources` with the legacy `duration` becomes
-`{ resources, execution }` with `duration` as `execution.durationHours`, and
-`execution.durationHours` wins when both are given), `ENV_PREFIX` (`EXEC_`),
-`fromEnv(env, prefix)` (the `EXEC_*` strings parsed to numbers and booleans,
-not validated; a `<prefix>EXEC_*` variable that is not one of `ENV_KEYS`
-throws a message naming it and listing the execution variables),
-`toEnv(execution)` (the ten strings `ecld-init` writes), `esrEnabled(env)` and
-`relaysPerHour(execution, withEsr)`.
+accepted in both modes and applied in mode `session`; `null` is not a value;
+`esr.expectedNewKeys` above `esr.expectedCommits` is refused with its row's
+message), `normalize(resources)` (a flat `resources` with the legacy
+`duration` becomes `{ resources, execution }` with `duration` as
+`execution.durationHours`, and `execution.durationHours` wins when both are
+given), `ENV_PREFIX` (`EXEC_`), `fromEnv(env, prefix)` (the `EXEC_*` strings
+parsed to numbers and booleans, not validated; a `<prefix>EXEC_*` variable
+that is not one of `ENV_KEYS` throws a message naming it and listing the
+execution variables), `toEnv(execution)` (the eleven strings `ecld-init`
+writes), `RECORDS_PER_ROW` (16) and `relaysPerHour(execution)`.
 
-`relaysPerHour` is the relays an order needs per hour of `durationHours`:
-`1 + session.expectedInputs` rows (the `etny-sw` row plus one `etny-so` row
-per input) plus `ESR_COMMITS_PER_HOUR` = 10 commits when the Enclave State
-Registry is enabled; `ecld-run --relays-per-hour <n>` wins over it.
-
-`ecld-run` passes the object nested in `resources` (`resources.execution`)
-beside the flat `duration` (= `durationHours`) that the runner this SDK
-depends on reads, and the task price as given. That runner reads `duration`
-and `taskPrice` only and places the DO request with an integer price, so the
-execution object, the relays per hour and a fractional price take effect
-with the runner that accepts them.
+`relaysPerHour` is addDORequestV2's `relaysPerHour`, the rows the purchase
+admits each hour, by `execution-spec.json`'s `relays.rule`: in mode `task` 0
+where `esr.expectedCommits` is 0, else `ceil(expectedCommits /
+durationHours)` and at least 1; in mode `session` `ceil((expectedInputs + 1 +
+floor(expectedCommits / 16)) / durationHours)`. A session handler that saves
+after it answered takes a save row more for that input, which the figure
+does not count; `ecld-run --relays-per-hour <n>` names another figure.
 
 ### The securelock at run time
 This section describes what a securelock built by `ecld-build` of this line
@@ -755,7 +756,7 @@ const NETWORK_ADDRESS = "";
 const CHAIN_ID = null;
 const UNSAFE_NETWORK = null;
 const IPFS_ENDPOINT = "";
-const EXECUTION = {"mode":"task","durationHours":1,"parallelism":1,"maxGflops":0,"headroomPercent":25,"session":{"expectedInputs":1,"keepOpen":false,"renew":false,"maxRenewals":0},"esr":{"expectedCommits":0}};
+const EXECUTION = {"mode":"task","durationHours":1,"parallelism":1,"maxGflops":0,"headroomPercent":25,"session":{"expectedInputs":1,"keepOpen":false,"renew":false,"maxRenewals":0},"esr":{"expectedCommits":0,"expectedNewKeys":0}};
 
 // A call into src/serverless/backend.js; its return value is the task result.
 const code = `hello("World");`;
