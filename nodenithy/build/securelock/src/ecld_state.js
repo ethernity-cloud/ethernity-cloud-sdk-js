@@ -1,8 +1,9 @@
 // Enclave State Registry (ESR) — in-enclave state API (Nodenithy).
 //
-// Gives payload code durable, encrypted state across tasks:
+// Gives the functions of a dApp's backend (src/serverless/backend.js)
+// durable, encrypted state across tasks:
 //
-//     const { StateRegistry } = require('./ecld_state');
+//     const { StateRegistry } = require('../ecld_state');
 //     const state = new StateRegistry();
 //     await state.commit('my-key', (s) => ({ ...s, n: (s.n || 0) + 1 }));
 //
@@ -130,7 +131,8 @@ let _attested = () => null;
 
 /**
  * Wire the registry to the enclave's identity, storage and chain access.
- * Called by securelock at task start; payload code never calls this.
+ * Called by the securelock at a run's start, on a start that keeps saved
+ * state, and by the local emulation (local/esr_local.js) for a local run.
  * `contractAddress` is the registry's address, 0x and 40 hex digits, held
  * lower-cased; `chainId`, `orderId` and `declared` ({ commits, newKeys })
  * are those of the order's task.securelock; `session` whether the order is a

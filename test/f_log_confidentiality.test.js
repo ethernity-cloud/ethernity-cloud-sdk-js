@@ -337,6 +337,26 @@ test('an error of the ESR wallet\'s address and of the state registry\'s configu
   assert.deepEqual(state.lines, ['ESR_STATE_ERROR: could not configure StateRegistry: Error']);
 });
 
+test('a payload refused on a start that keeps saved state is logged without its text and without the parser\'s message', async (t) => {
+  stateRegistryNamed(t, `0x${'00'.repeat(19)}e5`);
+  for (const payload of [`let marker = 1 ${PAYLOAD}`, `hello("${PAYLOAD}"); '${INPUT}'`, `'${PAYLOAD}'; ecld.result('${RESULT}')`]) {
+    const o = order({ payload });
+    o.app.task_caller = null;
+    o.app.task_declared = { commits: 1, newKeys: 1 };
+    const { value, lines } = await written(async () => {
+      const executed = await o.app.execute();
+      await o.app.saveResult();
+      return executed;
+    });
+    assertNothingOf(lines, SECRETS, `a refused payload: ${payload}`);
+    assert.ok(!lines.some((l) => /Unexpected|SyntaxError|\(1:\d+\)/.test(l)), payload);
+    assert.ok(lines.includes('payload refused: it is not one call of a backend function with literal arguments'), payload);
+    assert.equal(value, true);
+    assert.deepEqual([o.app.task_code, o.app.task_result], [5, 'PAYLOAD_NOT_DEFINED: the payload is not one call of a backend function with literal arguments']);
+    assert.equal(o.back('run.started.securelock'), clockText(ORDER_ID), 'the mark before the end');
+  }
+});
+
 test('a session whose run fails and whose saves cannot be closed logs the second error by its class', async () => {
   const L = loadTemplate();
   const { StubApp, p384KeyPair: keyPair } = require('./helpers/securelock_app');

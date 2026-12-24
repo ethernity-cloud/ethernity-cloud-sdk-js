@@ -6,14 +6,17 @@
  * config the securelock read from 'session.config.securelock'
  * (app.sessionConfig). Once the securelock marked the program's start
  * (markStart: run.started, ahead of session.ready), the payload runs once to
- * create its context; a handler it registered:
+ * create its context (etny_exec.executeTask). On a start without saved state
+ * the payload is a script, and a handler it writes:
  *
  *     ___etny_on_input___ = async (data) => { ...; return "reply"; }
  *
- * is invoked per streamed input. A payload that defines no handler is not
- * session-aware: each input is answered with an explicit error output (no
- * silent re-execution fallback), so the developer sees the problem on the
- * first message.
+ * is invoked per streamed input. On a start that keeps saved state the
+ * payload names a function of the backend as the handler,
+ * `ecld.onInput = handler`, and nothing else (payload_form.js). A payload
+ * that defines no handler is not session-aware: each input is answered with
+ * an explicit error output (no silent re-execution fallback), so the
+ * developer sees the problem on the first message.
  *
  * Every input object session.input.<n> the session takes gets one output
  * that acks it, in the order of n: the program's; code 7 over the

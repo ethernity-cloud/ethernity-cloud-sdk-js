@@ -1074,6 +1074,67 @@ test.describe('the run\'s calls and its exit statuses', { skip }, () => {
     return { T, lines, app, swift, back, identity, names: () => objectNames(swift) };
   }
 
+  // The wallet the state module of the template's last run signs with; null
+  // where it holds no identity key.
+  const stateWallet = () => JSON.parse(require(path.join(SRC, 'ecld_state.js')).envelopeText(0, 0, '', [], new Map())).esr.wallet;
+
+  test('on a start that names a state registry a script ends 5 after the mark: run.started is the first back object, the result\'s code 5 over the text, the state module configured, nothing of the script run', async (t) => {
+    stateRegistryNamed(t, '0x00000000000000000000000000000000000000e5');
+    const identity = p384KeyPair();
+    const r = await runOrder({ identity, payload: 'globalThis.ecldTestTrace = 1; ecld.result("ran " + ecld.input)' });
+    assert.equal(globalThis.ecldTestTrace, undefined);
+    const backObjects = r.names().filter((n) => ['run.started.securelock', 'result.txt.securelock', 'result_code.txt.securelock'].includes(n));
+    assert.deepEqual(backObjects, ['run.started.securelock', 'result.txt.securelock', 'result_code.txt.securelock']);
+    assert.equal(r.back('run.started.securelock').plaintext.toString(), clockText(v.orderId));
+    assert.equal(r.back('result_code.txt.securelock').plaintext.toString(), '5');
+    assert.equal(r.back('result.txt.securelock').plaintext.toString(), 'PAYLOAD_NOT_DEFINED: the payload is not one call of a backend function with literal arguments');
+    assert.equal(stateWallet(), require(path.join(SRC, 'esr_wallet.js')).deriveWalletAddress(identity.privateKeyPem).toLowerCase());
+  });
+
+  test('the key\'s holding, the state module\'s configuration and the form follow the start\'s first answer: a variable set after it and one taken away after it change none of the three; a value that is no address enforces the form, no state module configured and no key in the securelock; no file of src/ but etny_exec.js names the variable', async (t) => {
+    const REGISTRY = '0x00000000000000000000000000000000000000e5';
+    stateRegistryNamed(t, undefined);
+    const after = (value) => ({
+      holdKeys: (run) => function () {
+        run.call(this);
+        if (value === undefined) delete process.env.ESR_CONTRACT_ADDRESS;
+        else process.env.ESR_CONTRACT_ADDRESS = value;
+      },
+    });
+    let held = null;
+    const watched = (hooks) => ({
+      ...hooks,
+      execute: (run) => async function () { held = this.identity_private_key_pem; return run.call(this); },
+    });
+    // Set after the first ask: no saved state.
+    const identity = p384KeyPair();
+    const set = await runOrder({ identity, payload: PAYLOAD, hooks: watched(after(REGISTRY)) });
+    assert.equal(set.back('result_code.txt.securelock').plaintext.toString(), '0', 'the script runs');
+    assert.equal(held, null, 'no key held');
+    assert.equal(stateWallet(), null, 'no state module configured');
+    // Taken away after the first ask: saved state.
+    process.env.ESR_CONTRACT_ADDRESS = REGISTRY;
+    const taken = await runOrder({ identity, payload: PAYLOAD, hooks: watched(after(undefined)) });
+    assert.equal(taken.back('result_code.txt.securelock').plaintext.toString(), '5', 'the form enforced');
+    assert.equal(held, identity.privateKeyPem, 'the key held to the state module');
+    assert.equal(stateWallet(), require(path.join(SRC, 'esr_wallet.js')).deriveWalletAddress(identity.privateKeyPem).toLowerCase());
+    // A value that is no address.
+    process.env.ESR_CONTRACT_ADDRESS = 'no address';
+    let afterConfigure = 'unread';
+    const noAddress = await runOrder({
+      identity,
+      payload: PAYLOAD,
+      hooks: { configureStateRegistry: (run) => function () { run.call(this); afterConfigure = this.identity_private_key_pem; } },
+    });
+    assert.equal(noAddress.back('result_code.txt.securelock').plaintext.toString(), '5', 'the form enforced');
+    assert.equal(afterConfigure, null, 'no key in the securelock');
+    assert.equal(stateWallet(), null, 'no state module configured');
+    assert.ok(noAddress.lines.includes('ESR_STATE_ERROR: could not configure StateRegistry: Error'));
+    // The one reader of the variable.
+    const readers = fs.readdirSync(SRC).filter((name) => /\.(js|tmpl)$/.test(name) && fs.readFileSync(path.join(SRC, name), 'utf8').includes('ESR_CONTRACT_ADDRESS'));
+    assert.deepEqual(readers, ['etny_exec.js']);
+  });
+
   test('on a self-signing start that names no state registry the derivation\'s key is held by nothing: at the program\'s first line neither the securelock, nor a module of src/, nor the state module holds it, and no ESR wallet is printed', async (t) => {
     stateRegistryNamed(t, undefined);
     let running = null;

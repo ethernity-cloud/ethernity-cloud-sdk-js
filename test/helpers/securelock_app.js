@@ -89,6 +89,45 @@ function stateRegistryNamed(t, value) {
   t.after(() => set(kept));
 }
 
+// The securelock's sources staged as ecld-build bakes them, in a directory of
+// their own: the files of src/, `backend` as serverless/backend.js, the
+// emulation beside them, and the package's node_modules linked into it.
+// ESR_CONTRACT_ADDRESS of this process's environment is set to
+// `stateRegistry`, or taken away where it is undefined, and the staged
+// executor asked the start's state registry once: a test that stages names
+// the variable's value to restore with stateRegistryNamed first. The staged
+// modules, loaded anew: { exec, sessionExec, ecldState, esrLocal, TaskStatus,
+// dir }; null where this host makes no link, the test skipped. The directory
+// is removed after the test `t`.
+function stagedSecurelock(t, backend, { stateRegistry } = {}) {
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'ecld-stage-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const entry of fs.readdirSync(SRC, { withFileTypes: true })) {
+    if (entry.isFile()) fs.copyFileSync(path.join(SRC, entry.name), path.join(dir, entry.name));
+  }
+  fs.copyFileSync(EMULATION, path.join(dir, 'esr_local.js'));
+  fs.mkdirSync(path.join(dir, 'serverless'));
+  fs.writeFileSync(path.join(dir, 'serverless', 'backend.js'), backend);
+  try {
+    fs.symlinkSync(path.join(__dirname, '..', '..', 'node_modules'), path.join(dir, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+  } catch (e) {
+    t.skip(`this host makes no link: ${e.code}`);
+    return null;
+  }
+  if (stateRegistry === undefined) delete process.env.ESR_CONTRACT_ADDRESS;
+  else process.env.ESR_CONTRACT_ADDRESS = stateRegistry;
+  const exec = require(path.join(dir, 'etny_exec.js'));
+  exec.startStateRegistry();
+  return {
+    dir,
+    exec,
+    sessionExec: require(path.join(dir, 'etny_session_exec.js')),
+    ecldState: require(path.join(dir, 'ecld_state.js')),
+    esrLocal: require(path.join(dir, 'esr_local.js')),
+    TaskStatus: require(path.join(dir, 'task_status.js')).TaskStatus,
+  };
+}
+
 // Drops the cached securelock modules, so the next require of any of them
 // loads fresh, and loads the emulation anew.
 function freshModules() {
@@ -352,6 +391,7 @@ function srcModules() {
 }
 
 module.exports = {
-  SRC, CLOCK_BLOCK, CLOCK_HASH, FIXED_START_EXEC_PATH, FIXED_START_MODULE, clockText, emulation, freshModules, p384KeyPair, stateRegistryNamed, StubApp,
+  SRC, CLOCK_BLOCK, CLOCK_HASH, FIXED_START_EXEC_PATH, FIXED_START_MODULE, clockText, emulation, freshModules, p384KeyPair, stagedSecurelock,
+  stateRegistryNamed, StubApp,
   objectNames, settle, seedSecrets, secretsHeld, textHeld, srcModules,
 };

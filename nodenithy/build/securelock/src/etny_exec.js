@@ -1,11 +1,15 @@
+const fs = require('fs');
 const { TaskStatus } = require('./task_status');
 const { errorClass } = require('./log_text');
+const payloadForm = require('./payload_form');
 
-// Load EVERY export of ./serverless/backend into the payload's scope. The
-// backend is copied next to this file by ecld-build (and staged the same way
-// by ecld-test locally), so one code path serves both the enclave and local
-// testing. A missing backend leaves only the result API in scope, which is
-// the stock-enclave behaviour.
+// The exports of ./serverless/backend, loaded once. The backend is copied
+// next to this file by ecld-build (and staged the same way by ecld-test
+// locally), so one code path serves both the enclave and local testing. On a
+// start without saved state every export is in a script payload's scope; on
+// a start that keeps saved state a payload calls a function of the backend's
+// table (payload_form.js). A missing backend leaves only the SDK's calls,
+// which is the stock-enclave behaviour.
 let backendFunctions = {};
 // If the backend fails to load, remember WHY: a missing npm module or a bad
 // require inside backend.js is told as BACKEND IMPORT ERROR (28) instead of
@@ -108,7 +112,7 @@ function ___etny_result___(data) {
 /**
  * Standard state-fetch task body: awaits the reads (populating the task
  * ledger), then attaches them. The runner's cache-gated read submits this on
- * a cache miss: `await esrFetch('profile-7')`. What a read throws (a key the
+ * a cache miss: `esrFetch('profile-7')`. What a read throws (a key the
  * caller may not read, a read of the chain or of the store that fails, a
  * build without the state registry) is thrown: the program's failure.
  */
@@ -127,8 +131,10 @@ async function esrFetch(...keys) {
 // the process's environment, the white space at its ends removed, read the
 // first time it is asked and the same answer at every later ask of the
 // process. A start keeps saved state where it is not empty: the state module
-// is configured with it and the identity key is held past the start's first
-// lines (securelock.js); a start without saved state reads no identity key.
+// is configured with it, the identity key is held past the start's first
+// lines (securelock.js) and the payload is held to its form (runInForm); a
+// start without saved state reads no identity key and runs its payload as a
+// script (exec).
 let startRegistry = null;
 
 function startStateRegistry() {
@@ -147,12 +153,91 @@ function emptyRequiredConfig() {
     );
 }
 
+// The backend's table of a start that keeps saved state
+// (payload_form.backendTable): built once, from the entry file of the
+// backend loaded above (the file require.resolve('./serverless/backend')
+// names) and its exports; empty where no backend is shipped.
+let backendTable = null;
+
+function tableOfBackend() {
+    if (backendTable === null) {
+        let source = null;
+        try {
+            source = fs.readFileSync(require.resolve('./serverless/backend'), 'utf8');
+        } catch (e) {
+            source = null;
+        }
+        backendTable = payloadForm.backendTable(source, backendFunctions);
+    }
+    return backendTable;
+}
+
+// The function of the SDK's call `name` (payload_form.SDK_CALLS), the one
+// sessionBaseScope binds under that name.
+function sdkFunction(name) {
+    if (name === '___etny_result___') return ___etny_result___;
+    if (name === 'ecldResult' || name === 'ecld.result') return ecldResult;
+    if (name === 'esrFetch' || name === 'ecld.fetch') return esrFetch;
+    // eslint-disable-next-line global-require
+    return require('./ecld_state')[name];
+}
+
+// The value of the call `call` of a payload's form (payload_form.payloadForm)
+// with `input` as the input's value: its function, the backend's of `table`
+// or the SDK's, called with `this` undefined and the arguments' values, an
+// inner call's value awaited first.
+async function madeCall(call, table, input) {
+    const args = [];
+    for (const argument of call.args) {
+        if (argument.call) args.push(await madeCall(argument.call, table, input));
+        else if (argument.input) args.push(input);
+        else args.push(argument.value);
+    }
+    const fn = call.kind === 'backend' ? table.get(call.callee) : sdkFunction(call.callee);
+    return Reflect.apply(fn, undefined, args);
+}
+
+// The log line of a payload outside the form: nothing of its text and
+// nothing of the parser's message.
+const PAYLOAD_REFUSED_LOG = 'payload refused: it is not one call of a backend function with literal arguments';
+
+/**
+ * [code, text] of the run of `payload` on a start that keeps saved state,
+ * held to its form (payload_form.payloadForm) with the backend's table: a
+ * plain task's where `scope` is null, its call made by the executor
+ * (madeCall) with `input`, where it is not empty, else null, as the input's
+ * value, its end programEnd's; a session's first run where `scope` is the
+ * session's, the slot the payload names set in it to the table's function,
+ * the run ending 0. A payload outside the form ends under
+ * PAYLOAD_NOT_DEFINED over PAYLOAD_REFUSED_TEXT, nothing of it run.
+ */
+async function runInForm(payload, input, scope) {
+    const table = tableOfBackend();
+    const form = payloadForm.payloadForm(payload, table, { session: scope !== null });
+    if (form === null) {
+        console.log(PAYLOAD_REFUSED_LOG);
+        return [TaskStatus.PAYLOAD_NOT_DEFINED, payloadForm.PAYLOAD_REFUSED_TEXT];
+    }
+    if (form.handler) {
+        const handler = table.get(form.handler.handler);
+        return programEnd(() => {
+            if (form.handler.slot === 'ecld.onInput') scope.ecld.onInput = handler;
+            else scope['___etny_on_input___'] = handler;
+            return handler;
+        });
+    }
+    const value = input && input !== '' ? input : null;
+    return programEnd(() => madeCall(form.call, table, value));
+}
+
 /**
  * [code, text] of a run of the payload, a task's or a session's first, in
  * `globals`, the session's scope, or a task's own (sessionBaseScope) where
  * null. A required config value that is empty ends it under CONFIG_ERROR,
- * and a backend that did not load under IMPORT_ERROR, before the payload
- * runs.
+ * and a backend that did not load under IMPORT_ERROR, before the payload is
+ * looked at. On a start that keeps saved state the payload is held to its
+ * form and the executor makes its call (runInForm); on a start without, it
+ * runs as a script (exec).
  */
 async function executeTask(payload, input, globals = null) {
     const missing = emptyRequiredConfig();
@@ -175,14 +260,17 @@ async function executeTask(payload, input, globals = null) {
             ' image dependencies, or a bad require() inside backend.js.'
         ];
     }
+    if (startStateRegistry() !== '') return runInForm(payload, input, globals);
     return exec(payload, input, globals === null ? sessionBaseScope() : globals);
 }
 
-// The eval scope every payload run receives. Public so the session executor
-// (etny_session_exec) builds ONE persistent scope and keeps handler/state
-// alive across streamed inputs. ___etny_on_input___ is PRE-SEEDED so a
-// payload assignment to that bare name lands in the scope (with-semantics)
-// instead of leaking to the global object.
+// The eval scope a script payload's run receives, on a start without saved
+// state. Public so the session executor (etny_session_exec) builds ONE
+// persistent scope and keeps handler/state alive across streamed inputs; on
+// a start that keeps saved state the scope's one use is its handler slot
+// (runInForm). ___etny_on_input___ is PRE-SEEDED so a payload assignment to
+// that bare name lands in the scope (with-semantics) instead of leaking to
+// the global object.
 // Build the single dApp-facing `ecld` handle: a namespaced front door over
 // the same primitives a payload used to reach by bare magic names, chosen to
 // read like a contract object to Web3 devs:
@@ -261,11 +349,12 @@ function resolveSessionHandler(scope) {
 }
 
 /**
- * [code, text] of the run of the payload `payload` with `input` in `globals`
- * (programEnd): `input` as ___etny_data_set___ and ecld.input where it is not
- * empty, every backend function and the result API by bare name through
- * `with`; PAYLOAD_NOT_DEFINED where there is no payload. An async payload's
- * value is awaited.
+ * [code, text] of the run of the script payload `payload` with `input` in
+ * `globals` (programEnd), on a start without saved state: `input` as
+ * ___etny_data_set___ and ecld.input where it is not empty, every backend
+ * function and the result API by bare name through `with`;
+ * PAYLOAD_NOT_DEFINED where there is no payload. An async payload's value is
+ * awaited.
  */
 async function exec(payload, input, globals = null) {
     if (!payload) {

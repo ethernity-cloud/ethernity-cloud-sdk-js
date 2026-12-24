@@ -107,18 +107,12 @@ const INSECURE_IDENTITY_WARNING =
   'input, MR_ENCLAVE, is public and nothing verifies the enclave). Treat the ' +
   'wallet as disposable and do not fund it with real value.';
 
-// deriveWalletPrivateKey is deliberately NOT exported. The client payload is
-// eval'd inside etny_exec's module scope, where require() is reachable, so an
-// exported key-derivation helper would hand untrusted code a ready-made way to
-// materialize the ESR private key. Only the ADDRESS leaves this module (RFC
-// §5.2); the wallet key stays an implementation detail of deriveWalletAddress.
+// The ADDRESS is this module's public surface (RFC §5.2); the wallet key is
+// exported under an underscored name for ecld_state alone, which builds the
+// signing wallet with it, so that the derivation stands in one place.
 module.exports = {
   DOMAIN_SEP,
   deriveWalletAddress,
   INSECURE_IDENTITY_WARNING,
-  // Underscored to mark it private: it is exported ONLY so ecld_state can build
-  // the signing wallet, since duplicating the derivation there would risk the
-  // two copies drifting apart. Payload code must never call this -- the address
-  // is the public surface, the key is not.
   _deriveWalletPrivateKey: deriveWalletPrivateKey,
 };
