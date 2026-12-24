@@ -1,45 +1,37 @@
 /* The runner's view of a project's network.
  *
- * BLOCKCHAIN_NETWORK, as ecld-init writes it (spaces -> underscores), names a
- * network; the runner is constructed with that network's token ADDRESS, the
- * chain id of a testnet whose token address other testnets share, and for an
- * -unsafe network is set to the (network, type) that runs only -unsafe
- * trustedzones. The table is built from the runner's own enums so the two
- * cannot drift; the enums are an argument because the runner is ESM and this
- * module is loaded from CJS (ecld-run) and ESM (a dApp's preStart) alike.
- * Shared by ecld-run and the Hello World template's src/preStart.mjs. */
+ * BLOCKCHAIN_NETWORK names a row of networks.js, read without regard to its
+ * case. The runner is constructed with the word of the row's runner network
+ * (the runner's ECAddress.<runnerNetwork>.TESTNET_ADDRESS), the row's chain
+ * id and its RPC; a twin is then set to (<runnerNetwork>, 'TESTNET_UNSAFE'),
+ * the network that runs only -unsafe trustedzones. The table is networks.js
+ * alone and the words are the runner's own enums; the enums are an argument
+ * because the runner is ESM and this module is loaded from CJS (ecld-run)
+ * and ESM (a dApp's preStart) alike. */
 
 'use strict';
 
 const networks = require('./networks.js');
 
-/* Accepts a few spellings per network. Returns the normalised key, the
- * network ({ address, chainId?, unsafe? }) or null, and the known keys; rpcUrl names
- * the RPC of a network whose token the runner cannot key an RPC by. */
-function networkFor({ ECAddress, ECNetworkByChainId }, raw) {
-  const key = String(raw || '').trim().toUpperCase().replace(/\s+/g, '_');
-  const bloxbergTestnet = { address: ECAddress.BLOXBERG.TESTNET_ADDRESS };
-  const amoy = { address: ECAddress.POLYGON.TESTNET_ADDRESS };
-  const sepolia = { address: ECAddress.SEPOLIA.TESTNET_ADDRESS, chainId: ECNetworkByChainId.SEPOLIA.TESTNET, rpcUrl: 'https://ethereum-sepolia-rpc.publicnode.com' };
-  const litvm = { address: ECAddress.LITVM.TESTNET_ADDRESS, chainId: ECNetworkByChainId.LITVM.TESTNET, rpcUrl: 'https://rpc.testnet.liteforge.zeeve.net/' };
-  const table = {
-    BLOXBERG_TESTNET: bloxbergTestnet,
-    BLOXBERG_TESTNET_UNSAFE: { ...bloxbergTestnet, unsafe: ['BLOXBERG', 'TESTNET_UNSAFE'] },
-    BLOXBERG_MAINNET: { address: ECAddress.BLOXBERG.MAINNET_ADDRESS },
-    POLYGON_MAINNET: { address: ECAddress.POLYGON.MAINNET_ADDRESS },
-    POLYGON_AMOY: amoy,
-    POLYGON_AMOY_TESTNET: amoy,
-    POLYGON_AMOY_UNSAFE: { ...amoy, unsafe: ['POLYGON', 'TESTNET_UNSAFE'] },
-    POLYGON_AMOY_TESTNET_UNSAFE: { ...amoy, unsafe: ['POLYGON', 'TESTNET_UNSAFE'] },
-    IOTEX_TESTNET: { address: ECAddress.IOTEX.TESTNET_ADDRESS, chainId: ECNetworkByChainId.IOTEX.TESTNET, rpcUrl: 'https://babel-api.testnet.iotex.io' },
-    ETHEREUM_SEPOLIA: sepolia,
-    SEPOLIA: sepolia,
-    ETHEREUM_SEPOLIA_UNSAFE: { ...sepolia, unsafe: ['SEPOLIA', 'TESTNET_UNSAFE'] },
-    LITVM_LITEFORGE: litvm,
-    LITVM: litvm,
-    LITVM_LITEFORGE_UNSAFE: { ...litvm, unsafe: ['LITVM', 'TESTNET_UNSAFE'] },
+/* The network `name` names: { key, row, network, known }. `key` is the
+ * row's name, `network` { address, chainId, rpcUrl, unsafe } (`unsafe` the
+ * (network, type) of setNetwork on a twin, null on any other row); `row` and
+ * `network` are null for a name of no row. `known` lists the rows' names. */
+function networkFor({ ECAddress }, name) {
+  const known = networks.ROWS.map((r) => r.name);
+  const row = networks.rowOf(name);
+  if (row === null) return { key: String(name == null ? '' : name), row: null, network: null, known };
+  return {
+    key: row.name,
+    row,
+    network: {
+      address: ECAddress[row.runnerNetwork].TESTNET_ADDRESS,
+      chainId: row.chainId,
+      rpcUrl: row.rpcUrl,
+      unsafe: row.twinOf ? [row.runnerNetwork, 'TESTNET_UNSAFE'] : null,
+    },
+    known,
   };
-  return { key, network: table[key] || null, known: Object.keys(table) };
 }
 
 /* The -unsafe network (a twin of networks.js) a network token names, or

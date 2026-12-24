@@ -43,6 +43,7 @@ test('the bloxberg testnet holds the contracts of its PoX 2.0', () => {
     displayName: 'Bloxberg Testnet',
     chainId: 8995,
     rpcUrl: 'https://bloxberg.ethernity.cloud',
+    runnerNetwork: 'BLOXBERG',
     pox: '0x692De5b4AB4f782a97CCBf795903824710D4DB71',
     imageRegistry: '0xB7542D799ACcC15b9d30254213C5FCB785402EBD',
     sessionRegistry: '0xD072e75294549d4b0b418B72fFe08Edc659896c4',

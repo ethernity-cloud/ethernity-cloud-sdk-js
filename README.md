@@ -351,19 +351,31 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
 - **Run (on the network)**: To submit a payload to the network and print the
   decrypted result, run:
   ```sh
-  npx ecld-run 'hello("World")'
-  npx ecld-run --file payload.js
-  npx ecld-run --input data.json 'processData(___etny_data_set___)'
-  npx ecld-run --json 'esrIncrement()'
-  npx ecld-run --unsafe 'hello("World")'
+  npx ecld-run --ipfs http://127.0.0.1:5001 'hello("World")'
+  npx ecld-run --ipfs http://127.0.0.1:5001 --file payload.js
+  npx ecld-run --ipfs http://127.0.0.1:5001 --input data.json 'processData(___etny_data_set___)'
+  npx ecld-run --ipfs http://127.0.0.1:5001 --json 'esrIncrement()'
   ```
   This is the network-side sibling of `ecld-test`: instead of executing locally
-  it drives the runner end to end — encrypt → on-chain request → payload intake
-  (or the IPFS API named with `--ipfs <url>`) → wait for a node → download and
-  decrypt the result. It **costs gas and needs a funded key**. Network and
-  enclaves come from `.env` (`BLOCKCHAIN_NETWORK`, `PROJECT_NAME`,
-  `TRUSTED_ZONE_IMAGE`), overridable with
-  `--network`/`--securelock`/`--trustedzone`. The signing key, a funded `0x`
+  it drives the runner end to end — encrypt → on-chain request → the request's
+  files added to the IPFS API `--ipfs <url>` names → wait for a node →
+  download and decrypt the result. It **costs gas and needs a funded key**.
+  `--ipfs` names a Kubo RPC API of your own and has no default: without it
+  `ecld-run` ends with status 2 before anything is read or sent.
+  `ECLD_IPFS_TOKEN` (or `IPFS_TOKEN`) is its Authorization header, and the
+  public API `ipfs.ethernity.cloud` is refused without one (status 2). The
+  network is `--network`, else `BLOCKCHAIN_NETWORK` of `.env`, else
+  `Bloxberg_Testnet`: a row of this release's table, named in any case, whose
+  word, chain id and RPC the runner is constructed with. A name of no row and
+  a row that holds no PoX 2.0 end `ecld-run` with status 1 and the sentence
+  `ecld-build` gives, before a key is asked for; `--unsafe` takes the
+  network's unsafe twin, which holds no PoX of its own yet. The securelock is
+  `--securelock`, else `PROJECT_NAME`; the trustedzone is `--trustedzone`,
+  else the row's trustedzone of the project's `SERVICE_TYPE`, else
+  `TRUSTED_ZONE_IMAGE`; on an unsafe network the names of `.env` take their
+  `-unsafe` form. `ecld-run` checks first that the runner it loaded holds
+  the calls it makes, `quoteTask` among them, and ends with status 2,
+  naming the call, where one is missing. The signing key, a funded `0x`
   key that pays for the order, is `PRIVATE_KEY`, else `ECLD_PRIVATE_KEY`, of
   the environment or `.env`; else the `ENC_PRIVATE_KEY` ecld-publish writes to
   `.env`, decrypted with `ECLD_KEY_PASSWORD` of the environment or with the
@@ -372,52 +384,49 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   2, and so does a `PRIVATE_KEY` or `ECLD_PRIVATE_KEY` that is no private key
   (64 hex digits, `0x` before them or not), with the sentence that names the
   variable and holds nothing of the value; no key at all exits 1, all before
-  the order is submitted. Resources
-  are tunable with `--task-price`/`--cpu`/`--memory`/`--storage`/`--bandwidth`/`--validators`;
-  `--task-price` is in ECLD and may be fractional (`--task-price 2.5`), and a
-  value that is not a non-negative number is a usage error (exit 2). The
-  order's execution object comes from the `EXEC_*` keys of `.env` and each
-  execution flag overrides its key: `--mode task|session`, `--duration-hours`
-  (alias `--duration`), `--parallelism`, `--max-gflops`, `--headroom`,
+  the order is submitted. The resources are `--cpu`, `--memory`, `--storage`
+  and `--bandwidth` (1 to 255 each; 1, 1, 10 and 1 when not given) and the
+  order's execution object, which comes from the `EXEC_*` keys of `.env`,
+  each execution flag over its key: `--mode`, `--duration-hours` (alias
+  `--duration`), `--parallelism`, `--max-gflops`, `--headroom`,
   `--expected-inputs`, `--keep-open`/`--no-keep-open`, `--renew`/`--no-renew`,
-  `--max-renewals`, `--expected-commits`; it is validated before the runner is
-  constructed and printed with the relays-per-hour default (`--relays-per-hour`
-  names another value). See "The order's execution object" below. The
-  claims flags, the same in ethernity-cloud-sdk-py's `ecld-run`, go to the
-  runner: `--bid-wei <wei>` (the bid per CU-hour, in wei of the network
-  token) adds the request with V2 terms, whose GFLOPS ceiling is
-  `--max-gflops` and whose relays per hour are `--relays-per-hour` (or its
-  default), with `--bid-ceiling-wei` (the most a raise of the bid goes to),
-  `--escrow-wei` (the most the add pulls), `--required-gflops`,
-  `--gas-level` (1e18 when not given) and `--epc-mib` (the EPC the task
-  needs, in MiB; the runner states it in units of 64 MiB, at least one, and
-  at least the dApp's recorded need); each of them needs `--bid-wei`, and a
-  value outside the runners' bounds is a usage error (exit 2).
-  `--min-node-score <0-5.00>` and `--allow-marked-image` are the claims
-  path's own options. On a network that serves requests by claims the runner
-  refuses a run without `--bid-wei` before anything is sent, and `ecld-run`
-  prints that refusal and exits 1. An option
-  `ecld-run` does not know (an argument that starts with `-`, holds no
-  whitespace and is not a number) is a usage error (exit 2).
+  `--max-renewals`, `--expected-commits`, `--expected-new-keys`; it is
+  validated before the network is read and printed with the relays per hour
+  it gives (`--relays-per-hour` names another figure). See "The order's
+  execution object" below. A run of mode `session`, by `--mode session` or
+  by `EXEC_MODE`, ends `ecld-run` with status 2 before a key is asked for and
+  before anything is read from the chain or sent: a session through
+  `ecld-run` comes with a later version of this SDK. The ceiling
+  (`--max-gflops`), the commits and the new keys reach the runner through the
+  execution object alone. Each setting flag, the same in
+  ethernity-cloud-sdk-py's `ecld-run`, goes to the runner in `options.v2`
+  under the runner's name, with a bid or without one: `--bid-wei`
+  (`maxPricePerCuHourWei`, the bid per CU-hour in wei of the network token,
+  1 to 2^88 - 1), `--escrow-wei` (`escrowWei`, the most the add takes, 1 to
+  2^96 - 1), `--required-gflops` (`requiredGflops`, 0 to 65,535),
+  `--gas-level` (`gasLevel`, 1e18 to 2^128 - 1; 1e18 when not given),
+  `--epc-mib` (`epcMiB`, the EPC the task needs in MiB, 1 to 4,194,240; the
+  runner states it in units of 64 MiB, at least one, and at least the dApp's
+  recorded need) and `--relays-per-hour` (`relaysPerHour`, 0 to 65,535);
+  `--allow-marked-image` and `--allow-large-files` set `options.allowMarkedImage`
+  and `options.allowLargeFiles`. A value outside its bounds is a usage error
+  (exit 2). Without `--bid-wei` `ecld-run` asks the runner's
+  `quoteTask` with the run's resources, settings and trustedzone, prints the
+  price, the bid (the price and `headroomPercent` of it) and the escrow, and
+  sends that bid; a quote that fails, or a bid outside 1 to 2^88 - 1, ends
+  the run with status 1 and nothing sent. An option `ecld-run` does not know
+  (an argument that starts with `-`, holds no whitespace and is not a number)
+  is a usage error (exit 2).
   `--input <file>` / `--input-text <string>` send the task's input dataset, read
   as `___etny_data_set___`; it travels encrypted, and the trustedzone checks it
   against the sha256 the request carries. Exit code 0 on a `SUCCESS` task result,
   1 otherwise; a task that raised in the enclave prints its task code (e.g.
-  `4 (BASE_EXCEPTION)`) and the enclave's error report as its result.
-  `--ipfs intake` (the default) delivers the payload to the bootnode's payload
-  intake once the request is on chain; `--ipfs <url>` writes and reads through
-  that IPFS RPC API instead, with `ECLD_IPFS_TOKEN` (or `IPFS_TOKEN`) as its
-  Authorization header, and a URL naming the public API is refused without one.
-  The chain calls of a run go through the network's own RPC (publicnode's Sepolia
-  endpoint, LitVM's Zeeve endpoint, IoTeX's babel API); the runner's defaults
-  cover the other networks.
-  The intake serves the networks the bootnode's agent runs, today the bloxberg
-  testnet, LitVM LiteForge and Ethereum Sepolia, each with its unsafe twin: a dApp on any other
-  network (Bloxberg mainnet, Polygon, IoTeX) needs an IPFS API of its
-  own (`IPFS_ENDPOINT` for the Hello World template, `--ipfs <url>` for `ecld-run`).
-  Exit code 0 on a `SUCCESS` task result, 1 otherwise. `--unsafe` runs the
-  network's unsafe variant; on an unsafe network the securelock and
-  trustedzone default to their `-unsafe` names.
+  `4 (BASE_EXCEPTION)`) and the enclave's error report as its result. With
+  `--json` the standard output holds the report's JSON alone, a figure the
+  runner answers as a bigint written as its decimal text, and every other
+  line goes to the error output. `--timeout <seconds>` ends `ecld-run`'s own
+  wait; without it `ecld-run` waits until the runner's run ends. The chain
+  calls of a run go through the row's RPC.
 
 - **Inspect (read-only)**: To read enclave and on-chain diagnostics — network,
   trustedzone/securelock registration, and ESR state — without spending gas, run:
@@ -737,7 +746,7 @@ function hello(msg='World') {
 
 module.exports = { hello };
 ```
-From your frontend application, using the ethernity cloud runner library (`@ethernity-cloud/runner`, installed by `ecld-init` at the version this SDK depends on), you will be calling the function as seen in the below example, where we pass `hello("World");` to be executed on the backend which will run in the Blockchain. `npm start` runs `src/preStart.mjs` first, which fills the constants at the top from the project's `.env`: the securelock name the dApp is published as, the trustedzone it was built against, the network's token address and chain id, the `-unsafe` network when the dApp runs without a CAS, the IPFS API of the dApp's own (empty when the task's artefacts go through the bootnode's payload intake), and the order's execution object from the `EXEC_*` keys.
+From your frontend application, using the ethernity cloud runner library (`@ethernity-cloud/runner`, installed by `ecld-init` at the version this SDK depends on), you will be calling the function as seen in the below example, where we pass `hello("World");` to be executed on the backend which will run in the Blockchain. `npm start` runs `src/preStart.mjs` first, which fills the constants at the top from the project's `.env`: the securelock name the dApp is published as, the trustedzone it was built against, the network's token address and chain id, the `-unsafe` network when the dApp runs without a CAS, the IPFS API of the dApp's own the task's files go to (`IPFS_ENDPOINT`; without one the page starts no task and says so), and the order's execution object from the `EXEC_*` keys. A `BLOCKCHAIN_NETWORK` of no row, and a row that holds no PoX 2.0, end `npm start` with the sentence `ecld-run` gives.
 ```js
 import './App.css';
 import EthernityCloudRunner from "@ethernity-cloud/runner";
@@ -746,10 +755,10 @@ import { ECStatus } from "@ethernity-cloud/runner/enums";
 // Filled in from the project's .env by src/preStart.mjs on `npm start`: the
 // securelock this dApp is published as, the trustedzone it was built against,
 // the network's token address and chain id, the -unsafe network when the dApp
-// runs without a CAS (null otherwise), the IPFS API of the dApp's own ('' when
-// the task's artefacts go through the bootnode's payload intake), and the
-// order's execution object from the EXEC_* keys ecld-init wrote (the defaults
-// below where .env has none).
+// runs without a CAS (null otherwise), the IPFS API of the dApp's own the
+// task's files go to ('' where .env names none), and the order's execution
+// object from the EXEC_* keys ecld-init wrote (the defaults below where .env
+// has none).
 const PROJECT_NAME = "";
 const TRUSTED_ZONE_IMAGE = "";
 const NETWORK_ADDRESS = "";
@@ -758,20 +767,34 @@ const UNSAFE_NETWORK = null;
 const IPFS_ENDPOINT = "";
 const EXECUTION = {"mode":"task","durationHours":1,"parallelism":1,"maxGflops":0,"headroomPercent":25,"session":{"expectedInputs":1,"keepOpen":false,"renew":false,"maxRenewals":0},"esr":{"expectedCommits":0,"expectedNewKeys":0}};
 
+// The refusal of a task where .env names no IPFS API.
+const NO_IPFS_ENDPOINT = "IPFS_ENDPOINT is not set: a task's files go to an IPFS API you name. Set IPFS_ENDPOINT in .env to a Kubo RPC API URL, e.g. http://127.0.0.1:5001, and run npm start again. Nothing was sent.";
+
 // A call into src/serverless/backend.js; its return value is the task result.
 const code = `hello("World");`;
 
+// A line below the buttons.
+const show = (text) => {
+    const line = document.createElement("p");
+    line.textContent = text;
+    document.body.appendChild(line);
+};
+
 function App() {
     const executeTask = async () => {
+        // The task's files go to the IPFS API of the dApp's own; without one
+        // no task is started.
+        if (!IPFS_ENDPOINT) {
+            console.error(NO_IPFS_ENDPOINT);
+            show(NO_IPFS_ENDPOINT);
+            return;
+        }
         // The browser wallet (MetaMask) signs and pays for the order.
         const runner = new EthernityCloudRunner(NETWORK_ADDRESS, {}, CHAIN_ID || undefined);
         if (UNSAFE_NETWORK) {
             await runner.setNetwork(...UNSAFE_NETWORK);
         }
-        // An IPFS API of the dApp's own (IPFS_ENDPOINT) carries the task's
-        // artefacts; without one they go through the bootnode's payload intake.
-        if (IPFS_ENDPOINT) runner.initializeStorage(IPFS_ENDPOINT);
-        else runner.initializePublicIntake();
+        await runner.initializeStorage(IPFS_ENDPOINT);
 
         // Events are named by task status; detail is { message, status, progress }.
         runner.addEventListener(ECStatus.DEFAULT, (e) => {
@@ -783,19 +806,13 @@ function App() {
         runner.addEventListener(ECStatus.SUCCESS, async () => {
             const result = await runner.getResult();
             console.log(`Task Result: ${result}`);
-            // display the result in page below the buttons
-            const line = document.createElement("p");
-            line.textContent = `Task Result: ${result}`;
-            document.body.appendChild(line);
+            show(`Task Result: ${result}`);
         });
 
-        // taskPrice is in ECLD and may be fractional (2.5); the flat duration is
-        // what a 1.1 runner reads, the nested execution is the order's execution
-        // object for the runner that takes it.
-        const resources = {
-            taskPrice: 10, cpu: 1, memory: 1, storage: 10, bandwidth: 1, validators: 1,
-            duration: EXECUTION.durationHours, execution: EXECUTION,
-        };
+        // The request's resources and the order's execution object; without
+        // a bid the runner bids the quote's price and the execution's
+        // headroomPercent of it.
+        const resources = { cpu: 1, memory: 1, storage: 10, bandwidth: 1, execution: EXECUTION };
         await runner.run(resources, PROJECT_NAME, code, '', TRUSTED_ZONE_IMAGE);
     };
 

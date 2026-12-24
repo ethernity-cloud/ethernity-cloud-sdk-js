@@ -95,9 +95,7 @@ function ownEndpoint(endpoint) {
 }
 
 // The IPFS_ENDPOINT a dApp's template is built with (src/preStart.mjs): the
-// setting when it is an endpoint of the application's own, '' otherwise, on
-// which the dApp delivers its task artefacts through the bootnode's payload
-// intake.
+// setting when it is an endpoint of the application's own, '' otherwise.
 function dappEndpoint(endpoint) {
     return ownEndpoint(endpoint) ? endpoint : '';
 }

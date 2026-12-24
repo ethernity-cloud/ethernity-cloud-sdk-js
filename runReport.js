@@ -8,9 +8,18 @@
  * runner signals such a task with its ERROR event, carrying getLastError().
  */
 
+/* The JSON text of `value`, a bigint in it written as its decimal string
+ * (the runner answers figures in wei as bigints); `space` as JSON.stringify
+ * takes it. */
+function jsonText(value, space) {
+  return JSON.stringify(value, (key, v) => (typeof v === 'bigint' ? v.toString() : v), space);
+}
+
 /**
  * Print the outcome of a run and return the exit code.
  * outcome: 'SUCCESS', or { error } from the ERROR event or a rejected run().
+ * With `json` the report's JSON alone goes to `out`, every other line to
+ * `err`.
  */
 async function reportRun(runner, outcome, { json = false, out = console.log, err = console.error } = {}) {
   // { code, name } of the enclave's task code, or null when no result came.
@@ -24,12 +33,12 @@ async function reportRun(runner, outcome, { json = false, out = console.log, err
   const result = await runner.getResult();
   const typed = (runner.getStructuredResult && runner.getStructuredResult()) || null;
   if (json) {
-    out(JSON.stringify({
+    out(jsonText({
       task_code: taskCode ? taskCode.code : undefined,
       task_code_name: taskCode ? taskCode.name : undefined,
       value: result,
       structured: typed,
-    }, null, 2));
+    }, 2));
   } else {
     if (taskCode && taskCode.code !== 0) out(`task code  : ${taskCode.code} (${taskCode.name})`);
     out('result     :');
@@ -42,4 +51,4 @@ async function reportRun(runner, outcome, { json = false, out = console.log, err
   return error ? 1 : 0;
 }
 
-module.exports = { reportRun };
+module.exports = { reportRun, jsonText };

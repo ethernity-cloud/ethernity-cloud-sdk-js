@@ -51,7 +51,7 @@ npx ecld-test 'esrIncrementOnce(1)'   # run twice: second returns task code 36
 cp .env.example .env
 npx ecld-build          # bakes the ESR registry address in; fails if the network has none
 npx ecld-publish        # asks for the wallet's key and a password; keeps the key encrypted in .env
-npx ecld-run 'esrIncrement()'   # asks for that password
+npx ecld-run --ipfs http://127.0.0.1:5001 'esrIncrement()'   # asks for that password; --ipfs names your Kubo RPC API
 ```
 
 `ecld-publish` writes the key to `.env` as `ENC_PRIVATE_KEY`, encrypted under
@@ -67,15 +67,18 @@ registry address itself (on Polygon Amoy the securelocks commit to
 each network's).
 
 The order's execution object (the SDK README, "The order's execution object")
-carries `esr.expectedCommits`, the commits the dApp expects to relay per order
-(`EXEC_ESR_EXPECTED_COMMITS` in `.env`, written by `ecld-init`; `ecld-run
---expected-commits <n>` overrides it): `esrIncrement` makes one commit per
-run. With `ESR_ENABLED=true` the relays-per-hour default is `1 + expected
-inputs` rows plus 10 commits per hour (`npx ecld-info execution` prints it);
-the task price may be fractional:
+carries `esr.expectedCommits`, the commits the dApp makes per order, and
+`esr.expectedNewKeys`, the first commits of a state key among them
+(`EXEC_ESR_EXPECTED_COMMITS` and `EXEC_ESR_EXPECTED_NEW_KEYS` in `.env`,
+written by `ecld-init`; `ecld-run --expected-commits <n>` and
+`--expected-new-keys <n>` override them): `esrIncrement` makes one commit per
+run, and the first run's is the first commit of its key. A run that commits
+more, or first writes more keys, than its request declares ends under task
+code 34. A plain task that declares commits buys `ceil(commits / hours)` rows
+an hour, at least 1 (`npx ecld-info execution` prints the figure):
 
 ```sh
-npx ecld-run --task-price 2.5 --expected-commits 1 'esrIncrement()'
+npx ecld-run --ipfs http://127.0.0.1:5001 --expected-commits 1 --expected-new-keys 1 'esrIncrement()'
 ```
 
 A commit is a record the securelock signs for the order and an encrypted state

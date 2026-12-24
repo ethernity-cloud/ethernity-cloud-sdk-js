@@ -37,12 +37,12 @@ const writeEnv = (key, value) => {
 // name does not contain "SECURELOCK".
 const PROJECT_NAME_RULE = /^(?!.*SECURELOCK)[0-9A-Za-z._-]{1,121}$/;
 
-// Where the publish adds the image and the dApp delivers its task artefacts.
-// The first choice has the publish run its own IPFS node and the dApp use the
-// bootnode's payload intake (IPFS_ENDPOINT empty); the second names an IPFS
-// (Kubo) RPC API of the dApp's own, with the Authorization header value it
-// takes. The public API, ipfs.ethernity.cloud, takes no adds or pins without
-// a writer token.
+// Where the publish adds the image and the dApp delivers its task's files.
+// The first choice has the publish run its own IPFS node and leaves
+// IPFS_ENDPOINT empty, on which the Nodenithy template starts no task; the
+// second names an IPFS (Kubo) RPC API of the dApp's own, with the
+// Authorization header value it takes. The public API, ipfs.ethernity.cloud,
+// takes no adds or pins without a writer token.
 const IPFS_OPTIONS = [
   "the publish's own IPFS node in docker (default)",
   "an IPFS (Kubo) RPC API of your own (URL, optional Authorization token)",

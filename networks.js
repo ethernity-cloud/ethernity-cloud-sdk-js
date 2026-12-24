@@ -11,6 +11,9 @@
  *   name               BLOCKCHAIN_NETWORK as ecld-init writes it
  *   displayName        what ecld-init offers
  *   chainId, rpcUrl    the chain and the one RPC every reader uses
+ *   runnerNetwork      the runner's key of the chain's network (its enums
+ *                      ECAddress and ECNetworkTable, network.js networkFor);
+ *                      a twin's is its row's
  *   pox                the PoX (EthernityImplementationV2_2_0)
  *   imageRegistry      the image registry (ECImageRegistryV4)
  *   sessionRegistry    the ethernity-cas SessionRegistry, with rulesForm the
@@ -62,6 +65,7 @@ const twin = (of, displayName) => row({
   displayName,
   chainId: of.chainId,
   rpcUrl: of.rpcUrl,
+  runnerNetwork: of.runnerNetwork,
   twinOf: of.name,
   trustedzones: trustedzones(`${of.trustedzones.Nodenithy}-unsafe`, `${of.trustedzones.Pynithy}-unsafe`),
   networkType: 'testnet',
@@ -73,6 +77,7 @@ const BLOXBERG_TESTNET = row({
   displayName: 'Bloxberg Testnet',
   chainId: 8995,
   rpcUrl: BLOXBERG_RPC,
+  runnerNetwork: 'BLOXBERG',
   // PoX 2.0 (VERSION() answers "2.0") of 2026-12-22 with its ECImageRegistryV4,
   // its SessionRegistry, ValidatorRegistry and EnclaveStateRegistry.
   pox: '0x692De5b4AB4f782a97CCBf795903824710D4DB71',
@@ -91,6 +96,7 @@ const POLYGON_AMOY_TESTNET = row({
   displayName: 'Polygon Amoy Testnet',
   chainId: 80002,
   rpcUrl: AMOY_RPC,
+  runnerNetwork: 'POLYGON',
   trustedzones: trustedzones('ecld-nodenithy-amoy-pox20', 'ecld-pynithy-amoy-pox20'),
   fees: AMOY_FEES,
 });
@@ -100,6 +106,7 @@ const IOTEX_TESTNET = row({
   displayName: 'IoTeX Testnet',
   chainId: 4690,
   rpcUrl: IOTEX_RPC,
+  runnerNetwork: 'IOTEX',
   trustedzones: trustedzones('ecld-nodenithy-iotex-testnet-pox20', 'ecld-pynithy-iotex-testnet-pox20'),
   fees: IOTEX_FEES,
 });
@@ -109,6 +116,7 @@ const ETHEREUM_SEPOLIA = row({
   displayName: 'Ethereum Sepolia',
   chainId: 11155111,
   rpcUrl: SEPOLIA_RPC,
+  runnerNetwork: 'SEPOLIA',
   trustedzones: trustedzones('ecld-nodenithy-ethereum-sepolia-pox20', 'ecld-pynithy-ethereum-sepolia-pox20'),
   fees: SEPOLIA_FEES,
 });
@@ -118,6 +126,7 @@ const LITVM_LITEFORGE = row({
   displayName: 'LitVM LiteForge',
   chainId: 4441,
   rpcUrl: LITVM_RPC,
+  runnerNetwork: 'LITVM',
   trustedzones: trustedzones('ecld-nodenithy-litvm-testnet-pox20', 'ecld-pynithy-litvm-testnet-pox20'),
   fees: LITVM_FEES,
 });
