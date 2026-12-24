@@ -66,12 +66,12 @@ async function setup(t, { maxMessages = 256, closeAfterSeconds = 3600, clock = t
   const mods = freshModules();
   const { ecldState, esrLocal } = mods;
   let app = null;
-  const { swift, contract } = esrLocal.install(ecldState, {
+  const { swift, contract, land } = esrLocal.install(ecldState, {
     caller: CALLER, filePrefix: null, orderId: ORDER_ID, run: { session: true, putOutput: (text) => app.putOutput(text) },
   });
   app = new StubApp({
     swift, bucket: BUCKET, orderId: ORDER_ID, challenge: CHALLENGE, caller: CALLER,
-    trustedzone: p384KeyPair(), securelock: p384KeyPair(),
+    trustedzone: p384KeyPair(), securelock: p384KeyPair(), land,
   });
   const config = { orderId: ORDER_ID, closeAfterSeconds, maxMessages };
   if (clock) await app.stageClock();

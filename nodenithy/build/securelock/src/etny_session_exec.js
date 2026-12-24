@@ -328,13 +328,11 @@ class SecureLockSession {
     }
 
     // The session's end: the registry finished (closeHeld), then code 0
-    // over the summary, or 35 where a record carried a forged caller.
+    // over the summary, or 35 over the state module's FORGED_RUN_TEXT where
+    // a record carried a forged caller.
     async end() {
         if (await this.closeHeld()) {
-            return [TaskStatus.SECURITY_VIOLATION,
-                'SECURITY_VIOLATION: the task attempted to forge the state ' +
-                'commit caller. The attested submitter was re-asserted and ' +
-                'the task was terminated.'];
+            return [TaskStatus.SECURITY_VIOLATION, stateModule().FORGED_RUN_TEXT];
         }
         const summary = {
             session: 'v1',

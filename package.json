@@ -28,6 +28,7 @@
     "publish.js",
     "privateKey.js",
     "test.js",
+    "local/esr_local.js",
     "info.js",
     "run.js",
     "runReport.js",

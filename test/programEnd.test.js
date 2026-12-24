@@ -18,7 +18,7 @@ const fs = require('fs');
 const path = require('path');
 const Module = require('module');
 const { notHeld, specJson } = require('./helpers/litvmCheckout');
-const { SRC, FIXED_START_EXEC_PATH, FIXED_START_MODULE, freshModules, p384KeyPair, StubApp } = require('./helpers/securelock_app');
+const { SRC, FIXED_START_EXEC_PATH, FIXED_START_MODULE, emulation, freshModules, p384KeyPair, StubApp } = require('./helpers/securelock_app');
 const s2 = require(path.join(SRC, 'suite2_handover.js'));
 const { resultBytes } = require(path.join(SRC, 'result_format.js'));
 
@@ -94,8 +94,8 @@ test('a result\'s envelope writes NaN and the infinities as null: its text is on
 // first run made: the session and the app.
 async function sessionOf(payload) {
   const mods = freshModules();
-  const { swift } = mods.esrLocal.install(mods.ecldState, { caller: CALLER, filePrefix: null });
-  const app = new StubApp({ swift, bucket: BUCKET, orderId: 4101, challenge: 'ch', caller: CALLER, securelock: p384KeyPair() });
+  const { swift, land } = mods.esrLocal.install(mods.ecldState, { caller: CALLER, filePrefix: null });
+  const app = new StubApp({ swift, bucket: BUCKET, orderId: 4101, challenge: 'ch', caller: CALLER, securelock: p384KeyPair(), land });
   await app.stageClock();
   const session = new mods.sessionExec.SecureLockSession(app, { orderId: 4101, closeAfterSeconds: 3600, maxMessages: 256 });
   assert.equal(await session.initialRun(payload, ''), null);
@@ -159,8 +159,8 @@ test('a session\'s first run goes the task\'s road in the session\'s scope: a ba
   const config = { orderId: 4101, closeAfterSeconds: 3600, maxMessages: 256 };
   const run = async (sessionExec) => {
     const mods = freshModules();
-    const { swift } = mods.esrLocal.install(mods.ecldState, { caller: CALLER, filePrefix: null });
-    const app = new StubApp({ swift, bucket: BUCKET, orderId: 4101, challenge: 'ch', caller: CALLER, securelock: p384KeyPair() });
+    const { swift, land } = mods.esrLocal.install(mods.ecldState, { caller: CALLER, filePrefix: null });
+    const app = new StubApp({ swift, bucket: BUCKET, orderId: 4101, challenge: 'ch', caller: CALLER, securelock: p384KeyPair(), land });
     await app.stageClock();
     const result = await sessionExec.runSession(app, config, 'ecld.onInput = (d) => d; "context"', '');
     return { result, names: await app.names() };
@@ -193,15 +193,17 @@ test('a text leaves the securelock as UTF-8 with each lone surrogate as a backsl
 });
 
 // The template compiled off SGX with `executeTask` in the place of
-// etny_exec's, under a process environment `env`: its EtnySecureLock after
-// its hand-over with the clock, a payload and an input staged under Kf.
-function templateRun(executeTask, env = {}) {
+// etny_exec's, under a process environment `env`, the options it configures
+// the state module with passed through `configured`: its EtnySecureLock
+// after its hand-over with the clock, a payload and an input staged under Kf.
+function templateRun(executeTask, env = {}, { configured = (options) => options } = {}) {
   const mods = freshModules();
   let source = fs.readFileSync(path.join(SRC, 'securelock.js.tmpl'), 'utf8').replace(/\r\n/g, '\n');
   source = source.split('__ETNY_CHAIN_ID__').join('31337').replace(/__[A-Z][A-Z0-9_]*__/g, '');
   source = `${source.slice(0, source.lastIndexOf('\n(async () => {\n    let failed = false;'))}\nmodule.exports = { EtnySecureLock };\n`;
   const real = require(path.join(SRC, 'etny_exec.js'));
   const standIns = {
+    './ecld_state': { ...mods.ecldState, configure: (options) => mods.ecldState.configure(configured(options)) },
     './etny_exec': { ...real, executeTask },
     './swift_stream_service': class SwiftStreamService {},
     './self_sign': { generateCertFromMrEnclave() { throw new Error('no SGX report off the enclave'); } },
@@ -321,22 +323,22 @@ test('esrFetch throws what its reads throw: a key the caller may not read and a 
   assert.deepEqual(JSON.parse(text).esr.entries.map((e) => e.state), [{ n: 1 }]);
 });
 
-test('a plain task\'s saves leave in save envelopes, session.output.<n> from 0, before its result; a forged caller ends it under 35', async () => {
+test('a plain task\'s saves leave in save envelopes, session.output.<n> from 0, before its result; a record whose callerUsed is not the attested caller ends it under 35', async () => {
   const REGISTRY = `0x${'00'.repeat(19)}e5`;
   for (const forged of [false, true]) {
     let ecldState = null;
+    // Where `forged`, the state module is configured with another caller
+    // than the one the template attests, so its records carry it.
+    const configured = forged ? (options) => ({ ...options, caller: '0x' + 'ee'.repeat(20) }) : (options) => options;
     const app = templateRun(async () => {
-      // The registry the template configured, over esr_local's chain.
       ecldState = require(path.join(SRC, 'ecld_state.js'));
-      const { MemContract } = require(path.join(SRC, 'esr_local.js'));
-      ecldState.setContractOverride(new MemContract(null, { chainId: 31337, registry: REGISTRY }));
-      ecldState.setLocalCommitApply(null);
-      if (forged) ecldState.setTaskCaller('0x' + 'ee'.repeat(20));
       const registry = new ecldState.StateRegistry();
       registry.commit('first', () => ({ n: 1 }));
       await registry.commit('second', () => ({ n: 2 }));
       return [0, '{"ecld":1,"type":"text","data":"x","esr":null}'];
-    }, { ESR_CONTRACT_ADDRESS: REGISTRY });
+    }, { ESR_CONTRACT_ADDRESS: REGISTRY }, { configured });
+    // The registry the template configures, read through esr_local's chain.
+    app.w3 = new (emulation().MemContract)(null, { chainId: 31337, registry: REGISTRY }).provider;
     app.identity_private_key_pem = 'template test identity';
     app.task_caller = CALLER;
     app.task_declared = { commits: 3, newKeys: 3 };
@@ -354,7 +356,7 @@ test('a plain task\'s saves leave in save envelopes, session.output.<n> from 0, 
     await assert.rejects(new ecldState.StateRegistry().commit('third', () => ({})), ecldState.StatePermissionError);
     if (forged) {
       assert.equal(app.task_code, 35);
-      assert.match(app.task_result, /^SECURITY_VIOLATION: the task attempted to forge the state commit caller/);
+      assert.equal(app.task_result, ecldState.FORGED_RUN_TEXT);
     } else {
       assert.equal(app.task_code, 0);
       assert.deepEqual(JSON.parse(app.task_result), { ecld: 1, type: 'text', data: 'x', esr: null, order_id: 4101, challenge: 'cccccccccccccccccccc' });

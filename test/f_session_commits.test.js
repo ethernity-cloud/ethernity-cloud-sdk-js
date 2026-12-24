@@ -41,10 +41,11 @@ const sha256 = (text) => crypto.createHash('sha256').update(text, 'utf8').digest
 const increment = (s) => ({ n: ((s || {}).n || 0) + 1 });
 
 // The modules fresh, the ESR wallet the fixture's, the registry a MemContract
-// of the fixture's chain and registry, the store a MemSwift, and run(options)
-// configuring a run of the fixture's order over them, its outputs put by the
-// app; where `land` the records of each envelope land as the trustedzone and
-// the PoX land them.
+// of the fixture's chain and registry (the module reads it through its
+// provider), the store a MemSwift, and run(options) configuring a run of the
+// fixture's order over them, its outputs put by the app; where `land` the
+// records of each output land at the app's put as the trustedzone and the
+// PoX land them.
 function setup({ session = true } = {}) {
   const mods = freshModules();
   const { ecldState, esrLocal } = mods;
@@ -53,19 +54,20 @@ function setup({ session = true } = {}) {
   esrWallet.deriveWalletAddress = () => WALLET.address;
   const swift = new esrLocal.MemSwift(null);
   const contract = new esrLocal.MemContract(null, { chainId: ON.chainId, registry: ON.registry });
-  const app = new StubApp({ swift, bucket: BUCKET, orderId: ON.orderId, challenge: 'k7p2x9qv4m1zr8t3hw6n', caller: CALLER, securelock: p384KeyPair() });
-  const run = ({ land = true, ...options } = {}) => {
+  let landing = true;
+  const land = async (text) => {
+    if (!landing) return;
+    for (const landed of await esrLocal.landEnvelope(swift, BUCKET, contract, ON.orderId, text)) assert.equal(landed, true);
+  };
+  const app = new StubApp({ swift, bucket: BUCKET, orderId: ON.orderId, challenge: 'k7p2x9qv4m1zr8t3hw6n', caller: CALLER, securelock: p384KeyPair(), land });
+  const run = ({ land: lands = true, ...options } = {}) => {
+    landing = lands;
     ecldState.configure({
-      identityPriv: IDENTITY, swiftStreamService: swift, bucket: BUCKET, contractAddress: ON.registry, provider: null,
+      identityPriv: IDENTITY, swiftStreamService: swift, bucket: BUCKET, contractAddress: ON.registry, provider: contract.provider,
       caller: CALLER, chainId: ON.chainId, orderId: ON.orderId, session, putOutput: (text) => app.putOutput(text),
       answer: (call, what) => answered.untilAnswered(call, what, { wait: async () => {} }),
       ...options,
     });
-    ecldState.setContractOverride(contract);
-    ecldState.setLocalCommitApply(land ? async (record, blob) => {
-      await swift.putFileContent(BUCKET, `state.${record.cid}.enc`, '', blob);
-      assert.equal(contract.land(ON.orderId, record), true);
-    } : null);
     return new ecldState.StateRegistry();
   };
   const session_ = new mods.sessionExec.SecureLockSession(app, { orderId: ON.orderId, closeAfterSeconds: 3600, maxMessages: 256 });
@@ -455,6 +457,31 @@ test('a dropped step leaves nothing and counts none of its saves; a closed modul
   assert.equal(app.outputs, 1);
 });
 
+test('a session step that saves and ends under 61, and one the transfer control drops: the next ecld.result names no entry of their saves and names the entry that stood before them', async () => {
+  const { ecldState, run, session } = setup();
+  const exec = require(path.join(SRC, 'etny_exec.js'));
+  const registry = run();
+  const entries = () => JSON.parse(exec.sessionBaseScope().ecld.result('next').text).esr.entries.map((e) => [e.key, e.version, e.cid, e.state]);
+  ecldState.beginStep(0);
+  await registry.commit('k', increment);
+  await session.emit(0, 0, 'saved');
+  const before = entries();
+  assert.deepEqual(before.map(([key, version, , state]) => [key, version, state]), [['k', 1, { n: 1 }]]);
+  // A step whose saves end under 61: a save of the key and a key's first.
+  ecldState.beginStep(1);
+  await registry.commit('k', increment);
+  await registry.commit('fresh', increment);
+  assert.deepEqual(entries().map(([key, version]) => [key, version]), [['k', 2], ['fresh', 1]]);
+  await session.emit(1, 61, 'the refusal');
+  assert.deepEqual(entries(), before);
+  // A step the transfer control drops.
+  ecldState.beginStep(2);
+  await registry.commit('k', increment);
+  await registry.commit('fresh', increment);
+  ecldState.discardStep();
+  assert.deepEqual(entries(), before);
+});
+
 test('before a result the queue is empty, every save envelope taken, the module closed', async () => {
   const { ecldState, app, run } = setup({ session: false });
   const registry = run({ land: false });
@@ -492,16 +519,16 @@ test('a closed module refuses at once a save whose mutate never returns and the 
   assert.deepEqual((await outputs(app)).map((text) => JSON.parse(text).esr.commits.map((r) => r.keyHash)), [[ethers.utils.id('before')], [ethers.utils.id('leaving')]]);
 });
 
-test('a record whose caller the payload changed is restamped with the attested one: its step ends under 35, a save envelope marks the run', async () => {
+test('a record whose callerUsed is not the attested caller is restamped with the attested one: its step ends under 35, a save envelope marks the run', async () => {
   const { ecldState, TaskStatus, app, run, session } = setup();
-  const registry = run({ land: false });
+  // The records stamped with a caller that is not the one the run attests.
+  const registry = run({ land: false, caller: '0x' + 'ee'.repeat(20), attested: () => CALLER });
   ecldState.beginStep(0);
-  ecldState.setTaskCaller('0x' + 'ee'.repeat(20));
   await registry.commit('forged', increment);
   await session.emit(0, 0, 'x');
   const envelope = JSON.parse((await outputs(app))[0]);
   assert.equal(envelope.code, TaskStatus.SECURITY_VIOLATION);
-  assert.match(envelope.data, /^SECURITY_VIOLATION: the task attempted to forge the state commit caller/);
+  assert.equal(envelope.data, ecldState.FORGED_CALLER_TEXT);
   assert.equal(envelope.esr.commits[0].callerUsed, CALLER);
   await registry.commit('forged', increment);
   assert.equal(JSON.parse((await outputs(app))[1]).esr.commits[0].callerUsed, CALLER);

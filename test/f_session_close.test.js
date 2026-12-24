@@ -55,10 +55,10 @@ async function setup(t, { maxMessages = 256, closeAfterSeconds = 3600, inputs = 
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
   const mods = freshModules();
   let app = null;
-  const { swift, contract } = mods.esrLocal.install(mods.ecldState, {
+  const { swift, contract, land } = mods.esrLocal.install(mods.ecldState, {
     caller: CALLER, filePrefix: null, orderId: ORDER_ID, run: { session: true, putOutput: (text) => app.putOutput(text) },
   });
-  app = new StubApp({ swift, bucket: BUCKET, orderId: ORDER_ID, challenge: CHALLENGE, caller: CALLER, securelock: p384KeyPair() });
+  app = new StubApp({ swift, bucket: BUCKET, orderId: ORDER_ID, challenge: CHALLENGE, caller: CALLER, securelock: p384KeyPair(), land });
   await app.stageClock();
   for (const [n, data] of inputs.entries()) await app.stageFromTrustedzone(data, `session.input.${n}`);
   const calls = [];

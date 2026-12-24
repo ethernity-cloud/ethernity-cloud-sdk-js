@@ -16,6 +16,7 @@ const path = require('path');
 const Module = require('module');
 
 const SRC = path.join(__dirname, '..', '..', 'nodenithy', 'build', 'securelock', 'src');
+const EMULATION = path.join(__dirname, '..', '..', 'local', 'esr_local.js');
 const s2 = require(path.join(SRC, 'suite2_handover.js'));
 
 // The clock's block of the stand-in trustedzone, and its hash: keccak256 of
@@ -61,15 +62,27 @@ function securelockTemplate() {
   return templateClass;
 }
 
+// The local emulation of the state registry and the store
+// (local/esr_local.js), loaded anew as ecld-test stages it, beside the
+// securelock's sources: its requires resolve from src/, its esr_pointer and
+// esr_digest the modules of src/ in require's cache.
+function emulation() {
+  const at = path.join(SRC, 'esr_local.js');
+  const compiled = { exports: {} };
+  new Function('require', 'module', 'exports', '__filename', '__dirname', fs.readFileSync(EMULATION, 'utf8'))(
+    Module.createRequire(at), compiled, compiled.exports, at, SRC);
+  return compiled.exports;
+}
+
 // Drops the cached securelock modules, so the next require of any of them
-// loads fresh.
+// loads fresh, and loads the emulation anew.
 function freshModules() {
-  for (const name of ['ecld_state.js', 'esr_local.js', 'etny_exec.js', 'etny_session_exec.js', 'securelock_probe.js', 'task_status.js']) {
+  for (const name of ['ecld_state.js', 'etny_exec.js', 'etny_session_exec.js', 'securelock_probe.js', 'task_status.js']) {
     delete require.cache[path.join(SRC, name)];
   }
   return {
     ecldState: require(path.join(SRC, 'ecld_state.js')),
-    esrLocal: require(path.join(SRC, 'esr_local.js')),
+    esrLocal: emulation(),
     sessionExec: require(path.join(SRC, 'etny_session_exec.js')),
     probe: require(path.join(SRC, 'securelock_probe.js')),
     TaskStatus: require(path.join(SRC, 'task_status.js')).TaskStatus,
@@ -85,7 +98,10 @@ function p384KeyPair() {
 }
 
 class StubApp {
-  constructor({ swift, bucket, orderId, challenge, caller, securelock }) {
+  // `land`, where given, lands the records of each output before it is put,
+  // as the trustedzone and the PoX land them (the emulation's land).
+  constructor({ swift, bucket, orderId, challenge, caller, securelock, land = null }) {
+    this.land = land;
     this.swiftStreamService = swift;
     this.etny_bucket = bucket;
     this.order_id = BigInt(orderId);
@@ -129,6 +145,7 @@ class StubApp {
   }
 
   async putOutput(text) {
+    if (this.land) await this.land(text);
     return securelockTemplate().prototype.putOutput.call(this, text);
   }
 
@@ -275,6 +292,6 @@ function srcModules() {
 }
 
 module.exports = {
-  SRC, CLOCK_BLOCK, CLOCK_HASH, FIXED_START_EXEC_PATH, FIXED_START_MODULE, clockText, freshModules, p384KeyPair, StubApp,
+  SRC, CLOCK_BLOCK, CLOCK_HASH, FIXED_START_EXEC_PATH, FIXED_START_MODULE, clockText, emulation, freshModules, p384KeyPair, StubApp,
   objectNames, settle, seedSecrets, secretsHeld, srcModules,
 };

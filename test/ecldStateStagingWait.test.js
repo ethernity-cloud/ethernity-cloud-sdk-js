@@ -8,6 +8,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('path');
+const { emulation } = require('./helpers/securelock_app');
 
 const SRC = path.join(__dirname, '../nodenithy/build/securelock/src');
 const CALLER = '0x' + '11'.repeat(20);
@@ -16,15 +17,21 @@ const CALLER = '0x' + '11'.repeat(20);
 // the store: the read of a run of its own, started, with the store and the
 // saved object.
 async function started() {
-  for (const name of ['ecld_state.js', 'esr_local.js']) delete require.cache[path.join(SRC, name)];
+  delete require.cache[path.join(SRC, 'ecld_state.js')];
   const ecldState = require(path.join(SRC, 'ecld_state.js'));
-  const esrLocal = require(path.join(SRC, 'esr_local.js'));
-  const { swift, contract } = esrLocal.install(ecldState, { caller: CALLER, filePrefix: null });
+  const esrLocal = emulation();
   let saved = null;
-  ecldState.setLocalCommitApply(async (record, blob) => {
-    saved = { record, blob };
+  let contract = null;
+  // The run's save envelope: its record landed, its object kept.
+  const leave = async (text) => {
+    const { esr } = JSON.parse(text);
+    const [record] = esr.commits;
+    saved = { record, blob: Buffer.from(esr.objects[record.cid], 'base64') };
     contract.land(esrLocal.LOCAL_ORDER_ID, record);
-  });
+  };
+  const installed = esrLocal.install(ecldState, { caller: CALLER, filePrefix: null, run: { putOutput: leave } });
+  const { swift } = installed;
+  ({ contract } = installed);
   await new ecldState.StateRegistry().commit('counter', () => ({ n: 1 }));
   esrLocal.install(ecldState, { caller: CALLER, filePrefix: null, swift, contract });
   const read = new ecldState.StateRegistry().get('counter');

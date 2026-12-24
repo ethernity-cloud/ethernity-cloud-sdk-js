@@ -291,17 +291,17 @@ function rootOf(serverless) {
 
 // The root of a hello-world project under /etny-securelock, name by name.
 const HELLO_WORLD_ROOT = [
-  'answered.js', 'bounded_http.js', 'call_revert.js', 'chain_rpc.js', 'ecld_state.js', 'esr_abi.json', 'esr_digest.js', 'esr_local.js',
+  'answered.js', 'bounded_http.js', 'call_revert.js', 'chain_rpc.js', 'ecld_state.js', 'esr_abi.json', 'esr_digest.js',
   'esr_pointer.js', 'esr_wallet.js', 'etny_exec.js', 'etny_session_exec.js', 'fixed-start/openssl.cnf', 'hpke.js', 'hybrid_kem.js',
   'image_registry_abi.js', 'key_set.js', 'log_text.js', 'mlkem.js', 'models.js', 'node_modules/', 'package.json', 'pox_abi.js',
   'result_format.js', 'securelock.js', 'securelock_probe.js', 'self_sign.js', 'serverless/backend.js', 'sgx_report.js', 'sgx_report.node',
   'suite2_handover.js', 'swift_stream_service.js', 'task_status.js', 'trustedzone_key_set.js',
 ];
 
-test('the root of a hello-world project holds the securelock\'s modules, its package list, node_modules, the backend and the OpenSSL configuration, and no template, script, lock file or README', () => {
+test('the root of a hello-world project holds the securelock\'s modules, its package list, node_modules, the backend and the OpenSSL configuration, and no template, script, lock file, README or emulation', () => {
   const placed = fs.existsSync(path.join(SRC, 'mlkem.node')) ? ['mlkem.node'] : [];
   assert.deepEqual(rootOf(fs.readdirSync(path.join(ROOT, 'nodenithy', 'src', 'serverless'))), [...HELLO_WORLD_ROOT, ...placed].sort());
-  for (const name of ['securelock.js.tmpl', 'package-lock.json', 'binary-fs-build.sh', 'packages.js', 'README-keygen.md', 'wallet.js', 'etny_crypto.js']) {
+  for (const name of ['securelock.js.tmpl', 'package-lock.json', 'binary-fs-build.sh', 'packages.js', 'README-keygen.md', 'wallet.js', 'etny_crypto.js', 'esr_local.js']) {
     assert.ok(!HELLO_WORLD_ROOT.includes(name), name);
   }
   // Beside /etny-securelock the root holds node and the libraries its ELF files need, from the stage.

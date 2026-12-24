@@ -9,27 +9,33 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('path');
+const { emulation } = require('./helpers/securelock_app');
 
 const SRC = path.join(__dirname, '../nodenithy/build/securelock/src');
 const CALLER = '0x' + '11'.repeat(20);
 
+// The state module and the emulation fresh; newRun() configures a run whose
+// save envelopes are put into `pending`, each as [its record, its state
+// object, its text], none landed; land() lands them in their order.
 function setup() {
-  for (const name of ['ecld_state.js', 'esr_local.js']) delete require.cache[path.join(SRC, name)];
+  delete require.cache[path.join(SRC, 'ecld_state.js')];
   const ecldState = require(path.join(SRC, 'ecld_state.js'));
-  const esrLocal = require(path.join(SRC, 'esr_local.js'));
+  const esrLocal = emulation();
   const { swift, contract } = esrLocal.install(ecldState, { caller: CALLER, filePrefix: null });
   const pending = [];
+  const put = async (text) => {
+    const { esr } = JSON.parse(text);
+    for (const record of esr.commits) pending.push([record, Buffer.from(esr.objects[record.cid], 'base64'), text]);
+  };
   const newRun = () => {
-    esrLocal.install(ecldState, { caller: CALLER, filePrefix: null, swift, contract });
-    ecldState.setLocalCommitApply(async (record, blob) => { pending.push([record, blob]); });
+    esrLocal.install(ecldState, { caller: CALLER, filePrefix: null, swift, contract, run: { putOutput: put } });
     return new ecldState.StateRegistry();
   };
   const land = async () => {
     while (pending.length) {
-      const [record, blob] = pending.shift();
+      const [, , text] = pending.shift();
       // eslint-disable-next-line no-await-in-loop
-      await swift.putFileContent(esrLocal.LOCAL_BUCKET, `state.${record.cid}.enc`, '', blob);
-      assert.equal(contract.land(esrLocal.LOCAL_ORDER_ID, record), true);
+      assert.deepEqual(await esrLocal.landEnvelope(swift, esrLocal.LOCAL_BUCKET, contract, esrLocal.LOCAL_ORDER_ID, text), [true]);
     }
   };
   return { ecldState, esrLocal, swift, contract, pending, land, newRun };

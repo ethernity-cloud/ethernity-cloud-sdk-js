@@ -32,6 +32,11 @@ const parser = Parser.extend(jsx());
 const FILLED_FROM_PROJECT = {
   'nodenithy/build/securelock/src/serverless/': 'nodenithy/src/serverless/'
 };
+// A packed file ecld-test stages beside the securelock's sources (test.js),
+// and the place it stands at there: its relative imports resolve from it.
+const STAGED_BESIDE = {
+  'local/esr_local.js': 'nodenithy/build/securelock/src/esr_local.js'
+};
 
 // npm run with `args` from the package's root: npm's CLI script under this
 // node when npm_execpath names it, else the npm command on PATH through the
@@ -109,7 +114,8 @@ const importsOf = (source) => {
 // The packed file the relative import `specifier` of the packed file `file`
 // names, or null when `files` holds none.
 const resolved = (files, file, specifier) => {
-  let target = path.posix.normalize(path.posix.join(path.posix.dirname(file), specifier));
+  const from = STAGED_BESIDE[file] || file;
+  let target = path.posix.normalize(path.posix.join(path.posix.dirname(from), specifier));
   for (const [filled, copied] of Object.entries(FILLED_FROM_PROJECT)) {
     if (target.startsWith(filled)) target = copied + target.slice(filled.length);
   }
@@ -149,6 +155,16 @@ test('the securelock\'s lock file, its build\'s scripts and the README of its ke
   ]) {
     assert.ok(files.has(file), `${file} is not packed`);
   }
+});
+
+test('the local emulation of the state registry is a packed file outside the securelock\'s sources, staged beside them', { skip }, () => {
+  const files = new Set(packedFiles());
+  assert.ok(files.has('local/esr_local.js'));
+  assert.ok(!files.has('nodenithy/build/securelock/src/esr_local.js'));
+  for (const specifier of ['./esr_pointer', './esr_digest', './esr_abi.json']) {
+    assert.ok(resolved(files, 'local/esr_local.js', specifier) !== null, specifier);
+  }
+  assert.ok(fs.readFileSync(path.join(root, 'test.js'), 'utf8').includes("path.join(__dirname, 'local', 'esr_local.js')"));
 });
 
 test('every relative import of a packed JavaScript file names a file of the package', { skip }, () => {

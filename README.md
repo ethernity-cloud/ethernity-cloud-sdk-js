@@ -817,6 +817,7 @@ securelock writes carries the `.securelock` suffix).
 ```
 build.js  init.js  publish.js  test.js  run.js  info.js   the six commands (package.json bin)
 commandHelp.js                                            the use each command prints for --help
+local/esr_local.js                                        ecld-test's emulation of the state registry and the store
 networks.js  network.js  poxCheck.js  buildTarget.js      the table of networks and its readers
 execution.js                                              the order's execution object
 runReport.js                                              ecld-run's report of a run

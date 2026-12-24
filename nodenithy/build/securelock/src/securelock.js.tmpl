@@ -1462,7 +1462,7 @@ class EtnySecureLock {
             if (tampered) {
                 console.error('ESR record caller was tampered with by the payload -- failing the task (SECURITY_VIOLATION).');
                 this.task_code = TaskStatus.SECURITY_VIOLATION;
-                this.task_result = 'SECURITY_VIOLATION: the task attempted to forge the state commit caller. The attested submitter was re-asserted and the task was terminated.';
+                this.task_result = ecld_state.FORGED_RUN_TEXT;
             }
         }
         // A result is what ecld.result makes, code 0 alone: the program's

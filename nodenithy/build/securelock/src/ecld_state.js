@@ -91,6 +91,11 @@ const LOOK_SECONDS = 1;
 const IDEMPOTENCY_TEXT = (n, next) => `ESR_IDEMPOTENCY: number ${n} is not the next one; the next is ${next}.`;
 const DECLARED_TEXT = (n, m, c, k) => `ESR_GAS_LIMIT_EXCEEDED: the task authorized ${n} state commits, ${m} of them a state key's first; its request declared ${c} commits and ${k} new state keys.`;
 const TOO_LARGE_TEXT = 'CONTENT_TOO_LARGE: the program handed back more than the enclave takes in.';
+// The text of a step whose record carried another callerUsed than the
+// attested caller, under code 35, and the text of a run whose save
+// envelope's record did (finish answers tampered).
+const FORGED_CALLER_TEXT = 'SECURITY_VIOLATION: the task attempted to forge the state commit caller. The attested submitter was re-asserted.';
+const FORGED_RUN_TEXT = 'SECURITY_VIOLATION: the task attempted to forge the state commit caller. The attested submitter was re-asserted and the task was terminated.';
 // The answers of a save envelope (session-commits.json envelope.rules[0]):
 // a plain task has no input object, a session's -1 names none.
 const PLAIN_SAVE_ACK = 0;
@@ -121,17 +126,6 @@ let _wait = WAIT;
 let _floor = NO_FLOOR;
 let _putOutput = null;
 let _attested = () => null;
-
-// LOCAL RUNS ONLY (esr_local). In the real enclave these stay null: the
-// trustedzone hands each record to the PoX and _contract() builds a real
-// ethers.Contract. The local ESR emulator overrides the "contract" with an
-// in-memory object and applies the records of each envelope itself, so
-// ecld-test runs state-using backends with no chain.
-let _contractOverride = null;
-let _localCommitApply = null;
-
-function setContractOverride(obj) { _contractOverride = obj; }
-function setLocalCommitApply(fn) { _localCommitApply = fn; }
 
 /**
  * Wire the registry to the enclave's identity, storage and chain access.
@@ -176,7 +170,6 @@ function configure({
   _closing = closingSignal();
   _leaving = new Set();
   _tampered = false;
-  _blobs = new Map();
   _taskLedger = {};
 }
 
@@ -483,8 +476,6 @@ let _leaving = new Set();
 // Set where a record's callerUsed was not the attested caller as its
 // envelope was made.
 let _tampered = false;
-// The blobs of the run's saves by CID, until their envelope leaves.
-let _blobs = new Map();
 
 // The refusal of a save once the registry is closed.
 const CLOSED_TEXT = 'the run ended; the state registry signs no further save';
@@ -511,18 +502,19 @@ function keyOf(kh) {
   return _keys.get(kh);
 }
 
-// A copy of the run's keys and counts, which a step that ends under 61 or is
-// dropped restores.
+// A copy of the run's keys, counts and ledger, which a step that ends under
+// 61 or is dropped restores.
 function snapshot() {
   const keys = new Map();
   for (const [kh, k] of _keys) keys.set(kh, { seen: k.seen, pointers: new Map(k.pointers), own: k.own });
-  return { keys, made: _made, newKeys: _newKeys };
+  return { keys, made: _made, newKeys: _newKeys, ledger: { ..._taskLedger } };
 }
 
 function restore(s) {
   _keys = s.keys;
   _made = s.made;
   _newKeys = s.newKeys;
+  _taskLedger = s.ledger;
 }
 
 // An answer of the registry below the newest answer of the key the run has
@@ -660,16 +652,6 @@ function restamped(records) {
   return tampered;
 }
 
-// Hands each record and its object to the local emulator, where one is
-// installed (esr_local), as the PoX would land them.
-async function applyLocally(records, blobs) {
-  if (!_localCommitApply) return;
-  for (const record of records) {
-    // eslint-disable-next-line no-await-in-loop
-    await _localCommitApply(record, blobs.get(record.cid));
-  }
-}
-
 class StateRegistry {
   constructor() {
     if (!_contractAddress) {
@@ -705,10 +687,9 @@ class StateRegistry {
     return new ethers.Wallet(this._priv);
   }
 
-  // The registry the reads are made of: the local emulator's in-memory
-  // contract where one is installed, else the registry on the provider.
+  // The registry the reads are made of: the registry at the configured
+  // address on the configured provider.
   _contract() {
-    if (_contractOverride) return _contractOverride;
     return new ethers.Contract(_contractAddress, ESR_ABI, _provider);
   }
 
@@ -871,7 +852,6 @@ class StateRegistry {
     k.own = { version, cid, acl: nextAcl, data: newData };
     k.pointers.set(version, cid);
     _objects.set(cid, [nextAcl, newData]);
-    _blobs.set(cid, blob);
     _made += 1;
     if (isFirst) _newKeys += 1;
     ledgerRecord(key, version, cid, newData);
@@ -890,8 +870,6 @@ class StateRegistry {
   _leave(ack, records, objects) {
     const leaving = (async () => {
       if (restamped(records)) _tampered = true;
-      await applyLocally(records, _blobs);
-      for (const record of records) _blobs.delete(record.cid);
       if (_putOutput) await _putOutput(envelopeText(ack, 0, '', records, objects));
     })();
     _leaving.add(leaving);
@@ -913,14 +891,14 @@ function beginStep(ack) {
  * The text of the envelope of the step in hand's output, the step ended
  * with `code` and `data`, its records restamped with the attested caller; the
  * step is no longer in hand. A record whose callerUsed was another gives the
- * step code 35 over the SECURITY_VIOLATION text. A step that ends under 61,
- * or whose envelope with its data would pass BACK_MAX_BYTES, hands over the
+ * step code 35 over FORGED_CALLER_TEXT. A step that ends under 61, or
+ * whose envelope with its data would pass BACK_MAX_BYTES, hands over the
  * envelope of its ack, code 61 and TOO_LARGE_TEXT with no record and no
- * object, and none of its saves counts as made: the run's counts and its
- * keys are those before the step. Without a step in hand, the envelope of
- * the answer with no record. While the registry is open the saves the step
- * began end first; once it is closed the step's records are those signed
- * before it closed.
+ * object, and none of its saves counts as made: the run's counts, its keys
+ * and its ledger are those before the step. Without a step in hand, the
+ * envelope of the answer with no record. While the registry is open the
+ * saves the step began end first; once it is closed the step's records are
+ * those signed before it closed.
  */
 async function stepEnvelope(ack, code, data) {
   if (!_closed) await _queue;
@@ -930,28 +908,25 @@ async function stepEnvelope(ack, code, data) {
   let objects = step.objects;
   if (restamped(records)) {
     code = 35;
-    data = 'SECURITY_VIOLATION: the task attempted to forge the state commit caller. The attested submitter was re-asserted.';
+    data = FORGED_CALLER_TEXT;
   }
   if (Number(code) === 61 || envelopeBytes(ack, Number(code), data, records, objects) > BACK_MAX_BYTES) {
     restore(step.before);
-    for (const record of records) _blobs.delete(record.cid);
     code = 61;
     data = TOO_LARGE_TEXT;
     records = [];
     objects = new Map();
   }
-  await applyLocally(records, _blobs);
-  for (const record of records) _blobs.delete(record.cid);
   return envelopeText(ack, Number(code), data, records, objects);
 }
 
 /**
  * Drops the step in hand: its records leave with nothing, and the run's
- * counts and keys are those before it (a step the transfer control cut).
+ * counts, keys and ledger are those before it (a step the transfer control
+ * cut).
  */
 function discardStep() {
   if (_step === null) return;
-  for (const record of _step.records) _blobs.delete(record.cid);
   restore(_step.before);
   _step = null;
 }
@@ -1059,8 +1034,6 @@ async function esrAcl(key) {
   return { ...acl };
 }
 
-function setTaskCaller(caller) { _taskCaller = normAddr(caller); }
-
 /**
  * The version the run's next save of `key` is made on (StateRegistry.getNonce):
  * the idempotency number of that save is this and 1.
@@ -1076,7 +1049,6 @@ module.exports = {
   unixfsCid,
   ledgerSnapshot,
   taskCaller,
-  setTaskCaller,
   beginStep,
   stepEnvelope,
   discardStep,
@@ -1097,6 +1069,8 @@ module.exports = {
   IDEMPOTENCY_TEXT,
   DECLARED_TEXT,
   TOO_LARGE_TEXT,
+  FORGED_CALLER_TEXT,
+  FORGED_RUN_TEXT,
   esrGrant,
   esrRevoke,
   esrSetPublicRead,
@@ -1104,8 +1078,5 @@ module.exports = {
   esrOwner,
   esrAcl,
   esrNonce,
-  // local-testing hooks (esr_local only)
-  setContractOverride,
-  setLocalCommitApply,
   normAddr
 };

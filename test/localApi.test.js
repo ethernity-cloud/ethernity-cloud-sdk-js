@@ -29,7 +29,6 @@ const BACKEND = [
   'module.exports = {',
   "  async save(key, ms) { await pause(ms); await new ecldState.StateRegistry().commit(key, (s) => ({ ...s, n: 1 })); return 'saved'; },",
   '  async ownerOf(key) { return ecldState.esrOwner(key); },',
-  "  async forge(key, other) { ecldState.setTaskCaller(other); await new ecldState.StateRegistry().commit(key, () => ({ n: 1 })); return 'saved'; },",
   '};',
   '',
 ].join('\n');
@@ -46,7 +45,7 @@ const esr = local.installEsr(executor, CALLER);
 let peer = null;
 // The requests the server took, in their order.
 let arrived = 0;
-const handler = local.requestHandler({ executor, esr, defaultCaller: CALLER, backendFunctions: ['save', 'ownerOf', 'forge'] });
+const handler = local.requestHandler({ executor, esr, defaultCaller: CALLER, backendFunctions: ['save', 'ownerOf'] });
 const server = http.createServer({ requireHostHeader: false }, (req, res) => {
   arrived += 1;
   if (peer !== null) Object.defineProperty(req.socket, 'remoteAddress', { value: peer, configurable: true });
@@ -162,7 +161,7 @@ test('a request without an Origin passes with a loopback Host, and is answered w
     forget();
     const health = await ask({ host });
     assert.equal(health.status, 200, host);
-    assert.deepEqual(JSON.parse(health.text), { status: 'ok', backend: ['save', 'ownerOf', 'forge'] });
+    assert.deepEqual(JSON.parse(health.text), { status: 'ok', backend: ['save', 'ownerOf'] });
     assert.equal(health.headers['access-control-allow-origin'], undefined);
     const task = await ask({ method: 'POST', at: '/v1/task', host, body: writingPayload() });
     assert.equal(JSON.parse(task.text).task_code, 0, host);
@@ -241,10 +240,20 @@ test('a failed program is told in its last lines as the code the network records
   assert.ok(r.stdout.includes('\nThis is the code the network would record for the task: an order whose\nprogram fails is paid as run. Fix locally, then submit.\n'), r.stdout);
 });
 
-test('a task whose save carried another caller than the task\'s answers SECURITY_VIOLATION over the securelock\'s text; the next task runs', async () => {
+test('a task whose save carried another caller than the attested one answers SECURITY_VIOLATION over the state module\'s text; the next task runs', async () => {
   const task = (payload) => ask({ method: 'POST', at: '/v1/task', host: `127.0.0.1:${port}`, body: JSON.stringify({ payload, caller: CALLER }) });
-  const forged = JSON.parse((await task(`forge("forged", "${OTHER}")`)).text);
-  assert.deepEqual([forged.task_code, forged.task_code_name, forged.result], [35, 'SECURITY_VIOLATION', local.FORGED_RUN_TEXT]);
+  // The run of one task attests another caller than the one its records carry.
+  const configure = esr.ecldState.configure;
+  esr.ecldState.configure = (options) => {
+    esr.ecldState.configure = configure;
+    return configure({ ...options, attested: () => OTHER });
+  };
+  try {
+    const forged = JSON.parse((await task('save("forged", 0)')).text);
+    assert.deepEqual([forged.task_code, forged.task_code_name, forged.result], [35, 'SECURITY_VIOLATION', esr.ecldState.FORGED_RUN_TEXT]);
+  } finally {
+    esr.ecldState.configure = configure;
+  }
   const next = JSON.parse((await task('save("after", 0)')).text);
   assert.deepEqual([next.task_code, JSON.parse(next.result).data], [0, 'saved']);
 });

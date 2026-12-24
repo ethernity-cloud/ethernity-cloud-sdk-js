@@ -360,8 +360,8 @@ const SESSION_CALLER = '0x5d4e1b3cf4ad01a7c7a9c1f6a2d4e8b9c0f1a2b3';
 async function sessionWithProbe(t, { mock = true } = {}) {
   if (mock) t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
   const mods = freshModules();
-  const { swift } = mods.esrLocal.install(mods.ecldState, { caller: SESSION_CALLER, filePrefix: null });
-  const app = new StubApp({ swift, bucket: BUCKET, orderId: SESSION_ORDER, challenge: SESSION_CHALLENGE, caller: SESSION_CALLER, securelock: p384KeyPair() });
+  const { swift, land } = mods.esrLocal.install(mods.ecldState, { caller: SESSION_CALLER, filePrefix: null });
+  const app = new StubApp({ swift, bucket: BUCKET, orderId: SESSION_ORDER, challenge: SESSION_CHALLENGE, caller: SESSION_CALLER, securelock: p384KeyPair(), land });
   const probe = new mods.probe.SecurelockProbe({ swiftStreamService: swift, bucket: BUCKET, challenge: SESSION_CHALLENGE, orderId: SESSION_ORDER, key: KEY });
   app.probe = probe;
   await app.stageClock();

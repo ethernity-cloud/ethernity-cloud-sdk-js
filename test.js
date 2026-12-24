@@ -88,11 +88,10 @@ const TASK_STATUS_NAMES = {
   61: 'CONTENT_TOO_LARGE',
 };
 
-// The result of a task whose save carried another caller than the task's,
-// the text a securelock's plain task ends with.
-const FORGED_RUN_TEXT = 'SECURITY_VIOLATION: the task attempted to forge the state commit caller. The attested submitter was re-asserted and the task was terminated.';
-
 const VENDORED_SRC = path.join(__dirname, 'nodenithy', 'build', 'securelock', 'src');
+// The local emulation of the state registry and the store (no file of the
+// securelock's image), staged beside the securelock's sources.
+const EMULATION = path.join(__dirname, 'local', 'esr_local.js');
 // The files the local registry and store persist in, in the project's root.
 const ESR_FILE_PREFIX = '.ecld-esr-local';
 
@@ -147,9 +146,12 @@ function loadExecutor(projectSrc) {
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
     process.on(sig, () => { cleanup(); process.exit(130); });
   }
-  // Stage the ENTIRE vendored securelock src so `require('./ecld_state')`,
-  // esr_local, and their deps all resolve, exactly as inside the enclave image.
+  // Stage the ENTIRE vendored securelock src so `require('./ecld_state')` and
+  // its deps resolve, exactly as inside the enclave image, and the
+  // emulation beside it, whose own requires of esr_pointer, esr_digest and
+  // esr_abi.json resolve there.
   copyDir(VENDORED_SRC, stage);
+  fs.copyFileSync(EMULATION, path.join(stage, 'esr_local.js'));
   const backendDir = path.join(projectSrc, 'serverless');
   const backendJs = path.join(backendDir, 'backend.js');
   if (fs.existsSync(backendJs)) {
@@ -234,7 +236,7 @@ async function runAlone(executor, payload, input, esr, caller) {
   let [code, resultRaw] = await executor.executeTask(payload, input || '');
   if (esr && (await esr.ecldState.finish()).tampered) {
     code = esr.TaskStatus.SECURITY_VIOLATION;
-    resultRaw = FORGED_RUN_TEXT;
+    resultRaw = esr.ecldState.FORGED_RUN_TEXT;
   }
   const result = typeof resultRaw === 'string' ? resultRaw : JSON.stringify(resultRaw);
   const checksum = crypto.createHash('sha256').update(result, 'utf8').digest('hex');
@@ -442,6 +444,6 @@ if (require.main === module) {
 }
 
 module.exports = {
-  TASK_STATUS_NAMES, FORGED_RUN_TEXT, REFUSED, loadExecutor, installEsr, runTask, loopbackPeer, loopbackHost, loopbackOrigin,
+  TASK_STATUS_NAMES, REFUSED, loadExecutor, installEsr, runTask, loopbackPeer, loopbackHost, loopbackOrigin,
   admitted, requestHandler, serve,
 };

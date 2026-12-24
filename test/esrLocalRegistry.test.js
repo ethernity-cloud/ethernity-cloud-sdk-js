@@ -1,15 +1,18 @@
 // esr_local's MemContract in the interface of pox-smart-contract-litvm's
-// EnclaveStateRegistry at 33153c03: commitFor refusing a kind that is not a
-// pointer's (UnknownKind), a version that is not the key's (VersionMismatch)
+// EnclaveStateRegistry at 33153c03: commitFor refusing a version that is not
+// the key's (VersionMismatch), a kind that is not a pointer's (UnknownKind)
 // and a signature that does not recover the enclave over the digest of the
-// pointer it holds for the order it is sent for (BadSignature), each changing
-// nothing; commitDigest as the registry computes it; StateCommitted logs
-// carrying the CID as its pointer (kind, digest) with block numbers, served
-// through filters.StateCommitted + queryFilter; getState's pointer, version
-// and committed block; the key enumeration (keysOf / keyCount / commitSeq /
-// lastCommitBlock); landAt(block) moving the landings that follow;
-// spec/session-commits.json refused.sequence replayed on it; and install's
-// runs landing the records of their envelopes as the PoX does.
+// pointer it holds for the order it is sent for (BadSignature), in that
+// order, each changing nothing; commitDigest as the registry computes it;
+// StateCommitted logs carrying the CID as its pointer (kind, digest) with
+// block numbers, served through filters.StateCommitted + queryFilter;
+// getState's pointer, version and committed block; the key enumeration
+// (keysOf / keyCount / commitSeq / lastCommitBlock); landAt(block) moving the
+// landings that follow; its provider, through which ethers.Contract reads
+// its views; spec/session-commits.json refused.sequence replayed on it; and
+// install's runs landing the records of their envelopes as the PoX does.
+// The emulation (local/esr_local.js) is loaded as ecld-test stages it, beside
+// the securelock's sources.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -17,6 +20,7 @@ const os = require('os');
 const path = require('path');
 const { ethers } = require('ethers');
 const { notHeld, specJson } = require('./helpers/litvmCheckout');
+const { emulation } = require('./helpers/securelock_app');
 
 const SRC = path.join(__dirname, '../nodenithy/build/securelock/src');
 const { cidOfPointer, cidPointer, POINTER_KIND } = require(path.join(SRC, 'esr_pointer.js'));
@@ -31,8 +35,8 @@ const K1 = ethers.utils.id('counter');
 const K2 = ethers.utils.id('log');
 
 function fresh() {
-  for (const name of ['ecld_state.js', 'esr_local.js']) delete require.cache[path.join(SRC, name)];
-  return { ecldState: require(path.join(SRC, 'ecld_state.js')), esrLocal: require(path.join(SRC, 'esr_local.js')) };
+  delete require.cache[path.join(SRC, 'ecld_state.js')];
+  return { ecldState: require(path.join(SRC, 'ecld_state.js')), esrLocal: emulation() };
 }
 
 // A CIDv1 raw of the label's bytes.
@@ -130,6 +134,7 @@ test('commitFor refuses an unknown kind, a version that is not the key\'s and a 
   const first = await signed(SIGNER, K1, A, 0, '', on);
   const { digest } = cidPointer(A);
   assert.throws(() => contract.commitFor(on.orderId, first.enclave, K1, 4, digest, 0, first.signature), /UnknownKind/);
+  assert.throws(() => contract.commitFor(on.orderId, first.enclave, K1, 0, digest, 0, first.signature), /UnknownKind/);
   assert.throws(() => sent(contract, on.orderId, { ...first, expectedVersion: 1 }), /VersionMismatch: expected 1, actual 0/);
   assert.throws(() => sent(contract, on.orderId + 1, first), /BadSignature/, 'signed for another order');
   const madeOnAnother = await signed(SIGNER, K1, A, 0, B, on);
@@ -144,6 +149,20 @@ test('commitFor refuses an unknown kind, a version that is not the key\'s and a 
   // land passes the three refusals over and throws nothing for them.
   assert.equal(contract.land(on.orderId, first), false);
   assert.deepEqual([...esrLocal.PASSED_OVER], ['VersionMismatch', 'BadSignature', 'UnknownKind']);
+});
+
+test('commitFor tests the version, then the kind, then the signature, as the registry does: a record of another version and a kind that is not 1 to 3 answers VersionMismatch', async () => {
+  const { esrLocal } = fresh();
+  const contract = new esrLocal.MemContract(null);
+  const on = { orderId: esrLocal.LOCAL_ORDER_ID, chainId: esrLocal.LOCAL_CHAIN_ID, registry: esrLocal.LOCAL_REGISTRY };
+  const first = await signed(SIGNER, K1, A, 0, '', on);
+  const { digest } = cidPointer(A);
+  for (const kind of [0, 4, 255]) {
+    assert.throws(() => contract.commitFor(on.orderId, first.enclave, K1, kind, digest, 1, first.signature), /^Error: VersionMismatch: expected 1, actual 0$/, String(kind));
+    // A kind that is not 1 to 3 at the key's version, with a signature that recovers no one.
+    assert.throws(() => contract.commitFor(on.orderId, first.enclave, K1, kind, digest, 0, '0x1234'), /^Error: UnknownKind: /, String(kind));
+  }
+  assert.equal(Number(await contract.commitSeq()), 0);
 });
 
 test('commitDigest is the registry\'s: the digests of spec/session-commits.json record.digests for its chain, registry and order', { skip: FIXTURE === null ? notHeld() : false }, async () => {
@@ -268,7 +287,12 @@ test('logs, block, sequence and entries survive a reload from the registry file'
 test('install\'s runs land each record of their envelopes, its state object put as state.<cid>.enc, and a later run reads the state by its want', async () => {
   const { ecldState, esrLocal } = fresh();
   const outputs = [];
-  const { swift, contract } = esrLocal.install(ecldState, { caller: CALLER, filePrefix: null, run: { putOutput: async (text) => { outputs.push(text); } } });
+  // A put of the run's own in the place of the landing, which lands the
+  // envelope through the emulation's land before it keeps the text.
+  const installed = esrLocal.install(ecldState, {
+    caller: CALLER, filePrefix: null, run: { putOutput: async (text) => { assert.deepEqual(await installed.land(text), [true]); outputs.push(text); } },
+  });
+  const { swift, contract } = installed;
   const registry = new ecldState.StateRegistry();
   await registry.commit('counter', (s) => ({ n: (s.n || 0) + 1 }));
   await registry.commit('counter', (s) => ({ n: (s.n || 0) + 1 }));
@@ -281,6 +305,28 @@ test('install\'s runs land each record of their envelopes, its state object put 
   esrLocal.install(ecldState, { caller: CALLER, filePrefix: null, swift, contract });
   assert.deepEqual(await new ecldState.StateRegistry().get('counter'), { n: 2 });
   assert.equal((await swift.getFileContent(esrLocal.LOCAL_BUCKET, `state.want.${records[1].cid}`)), records[1].cid);
+  // Without a put of its own, a run's put of an output is the landing.
+  const plain = fresh();
+  const made = plain.esrLocal.install(plain.ecldState, { caller: CALLER, filePrefix: null });
+  await new plain.ecldState.StateRegistry().commit('counter', () => ({ n: 1 }));
+  assert.equal(Number(await made.contract.commitSeq()), 1);
+});
+
+test('MemContract\'s provider is one ethers.Contract takes: the registry\'s views read through it in the ABI\'s bytes, the head its block', async () => {
+  const { esrLocal } = fresh();
+  const contract = new esrLocal.MemContract(null);
+  contract.landAt(9);
+  await landed(contract, esrLocal, SIGNER, K1, [A, B]);
+  const viewed = new ethers.Contract(esrLocal.LOCAL_REGISTRY, require(path.join(SRC, 'esr_abi.json')), contract.provider);
+  assert.equal(await viewed.provider.getBlockNumber(), 9);
+  const state = await viewed.getState(ENCLAVE, K1, { blockTag: 9 });
+  assert.equal(cidOfPointer(state.kind, ethers.utils.arrayify(state.digest)), B);
+  assert.deepEqual([Number(state.version), Number(state.committedBlock)], [2, 9]);
+  assert.equal(Number(await viewed.getVersion(ENCLAVE, K1)), 2);
+  assert.equal(await viewed.exists(OTHER, K1), false);
+  assert.deepEqual((await viewed.keysOf(ENCLAVE, 0, 10))[0], [K1]);
+  assert.equal(Number(await viewed.commitSeq()), 2);
+  await assert.rejects(viewed.pox(), /the emulated registry answers no call of pox/);
 });
 
 test('esr_pointer: a CID of each kind to its pointer and back; other CIDs refused', () => {
