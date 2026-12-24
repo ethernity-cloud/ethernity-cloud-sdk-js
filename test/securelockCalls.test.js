@@ -457,9 +457,11 @@ const RENDERED = Object.freeze({
 // and challenge time 0.05 s and 1 s, its run's statement exported as main();
 // `store` the store its SwiftStreamService gives, `chain` its ethers'
 // answers, `env` its process environment, `fsStandIn` its fs where given,
-// `more` further stand-ins. Its EtnySecureLock, main(), app() (the object
-// main() made), reportFailure, its process and the stand-ins.
-function template({ store, chain = { calls: [] }, env = {}, rendered = RENDERED, fsStandIn = null, more = {} } = {}) {
+// `more` further stand-ins; `processEnv`, where given, the object that is its
+// process environment in the place of a copy of `env`. Its EtnySecureLock,
+// main(), app() (the object main() made), reportFailure, its process and the
+// stand-ins.
+function template({ store, chain = { calls: [] }, env = {}, rendered = RENDERED, fsStandIn = null, more = {}, processEnv = null } = {}) {
   const mods = freshModules();
   let source = fs.readFileSync(path.join(SRC, 'securelock.js.tmpl'), 'utf8').replace(/\r\n/g, '\n');
   for (const [token, value] of Object.entries(rendered)) source = source.split(token).join(value);
@@ -485,7 +487,7 @@ function template({ store, chain = { calls: [] }, env = {}, rendered = RENDERED,
   const fromSrc = Module.createRequire(path.join(SRC, 'securelock.js'));
   const requireOf = (name) => (Object.prototype.hasOwnProperty.call(standIns, name) ? standIns[name] : fromSrc(name));
   const proc = {
-    env: { ...env },
+    env: processEnv || { ...env },
     execPath: FIXED_START_EXEC_PATH,
     exitCode: undefined,
     on() { return proc; },
@@ -586,7 +588,7 @@ test.describe('the CAS check', { skip }, () => {
   });
 
   test('a debug-signed CAS is refused whatever the network type: status 0, nothing written, no endpoint asked', async () => {
-    for (const networkType of ['testnet_cas', 'testnet', 'mainnet']) {
+    for (const networkType of ['testnet_cas', 'testnet']) {
       const chain = { multiaddrs: [] };
       const mods = freshModules();
       const store = memStore(mods, { '.env': ORDER_ENV });
@@ -596,6 +598,57 @@ test.describe('the CAS check', { skip }, () => {
       assert.ok(lines.includes('CAS ATTESTATION INVALID: CAS enclave runs in SGX DEBUG mode'), networkType);
       assert.deepEqual(chain.calls, ['isValidator', 'validators'], networkType);
       assert.deepEqual(objectNames(store), ['.env'], networkType);
+    }
+  });
+
+  test('once the CAS check has ended, process.env holds none of ECAS_CAS_QUOTE, ECAS_ATTEST_SESSION and ECAS_ENCLAVE_NONCE: after an answer, a refusing answer, no answer and a build that bakes no ValidatorRegistry', async () => {
+    const NAMES = ['ECAS_CAS_QUOTE', 'ECAS_ATTEST_SESSION', 'ECAS_ENCLAVE_NONCE'];
+    const asked = [];
+    const good = await casServer('good', asked);
+    try {
+      const ends = [
+        ['an answer', { multiaddrs: [multiaddrOf(good.port)] }, RENDERED, null],
+        ['a refusing answer', { multiaddrs: [], active: false }, RENDERED, 'CasRefused'],
+        ['no answer', { failing: ['isValidator'], multiaddrs: [] }, RENDERED, 'CasUnanswered'],
+        ['no ValidatorRegistry', { multiaddrs: [] }, { ...RENDERED, __ETNY_VALIDATOR_REGISTRY_ADDRESS__: '' }, null],
+      ];
+      for (const [what, chain, rendered, refusal] of ends) {
+        const T = template({ store: memStore(freshModules()), chain, env: casEnv(), rendered });
+        const app = new T.EtnySecureLock(null);
+        app.wait = async () => {};
+        for (const name of NAMES) assert.ok(name in T.process.env, `${what}: ${name} injected`);
+        const { value } = await logged(() => app.create().then(() => null, (e) => e));
+        assert.equal(value === null ? null : value.name, refusal, what);
+        assert.deepEqual(NAMES.filter((name) => name in T.process.env), [], what);
+      }
+      assert.deepEqual(asked, ['good']);
+    } finally {
+      good.close();
+    }
+  });
+
+  test('a program run after the CAS check finds none of its three variables in process.env', async () => {
+    const NAMES = ['ECAS_CAS_QUOTE', 'ECAS_ATTEST_SESSION', 'ECAS_ENCLAVE_NONCE'];
+    const asked = [];
+    const good = await casServer('good', asked);
+    const kept = Object.fromEntries(NAMES.map((name) => [name, process.env[name]]));
+    Object.assign(process.env, casEnv());
+    try {
+      // The template's process is this one: its program shares the environment.
+      const T = template({ store: memStore(freshModules()), chain: { multiaddrs: [multiaddrOf(good.port)] }, processEnv: process.env });
+      const app = new T.EtnySecureLock(null);
+      app.wait = async () => {};
+      await logged(() => app.create());
+      const exec = require(path.join(SRC, 'etny_exec.js'));
+      const [code, text] = await exec.executeTask(`JSON.stringify(${JSON.stringify(NAMES)}.filter((name) => name in process.env))`, '');
+      assert.equal(code, 0, text);
+      assert.equal(JSON.parse(text).data, '[]');
+    } finally {
+      good.close();
+      for (const [name, value] of Object.entries(kept)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
     }
   });
 
@@ -785,6 +838,38 @@ test.describe('the key files and the harvest', { skip }, () => {
     assert.deepEqual([reads, waits], [3, [1000, 1000]]);
     assert.equal(T.process.exitCode, undefined);
     assert.ok(lines.includes('Failed reading .env file.'));
+  });
+
+  test('a build its CAS provisions is one that bakes a ValidatorRegistry, whatever its network type; no line of the securelock\'s sources names a mainnet', () => {
+    for (const [networkType, registry, provisioned] of [
+      ['testnet_cas', VALIDATOR_REGISTRY, true], ['testnet', VALIDATOR_REGISTRY, true],
+      ['testnet_cas', '', false], ['testnet', '', false], ['mainnet', '', false],
+    ]) {
+      const T = template({ store: memStore(freshModules()), rendered: { ...RENDERED, __ETNY_NETWORK_TYPE__: networkType, __ETNY_VALIDATOR_REGISTRY_ADDRESS__: registry } });
+      assert.equal(new T.EtnySecureLock(null).casProvisioned(), provisioned, `${networkType} ${registry}`);
+    }
+    for (const name of fs.readdirSync(SRC).filter((n) => /\.(js|tmpl)$/.test(n))) {
+      assert.doesNotMatch(fs.readFileSync(path.join(SRC, name), 'utf8'), /mainnet/i, name);
+    }
+  });
+
+  test('the ESR wallet\'s address is followed by the warning that the wallet is reproducible on a self-signing build alone, in the Python SDK\'s sentence', async () => {
+    const esrWallet = require(path.join(SRC, 'esr_wallet.js'));
+    assert.equal(esrWallet.INSECURE_IDENTITY_WARNING, '[TESTNET-INSECURE] This network runs the enclave on SGX but WITHOUT attestation, so the '
+      + 'ESR wallet\'s keypair — though generated inside the enclave — is reproducible by anyone who rebuilds the image (its derivation '
+      + 'input, MR_ENCLAVE, is public and nothing verifies the enclave). Treat the wallet as disposable and do not fund it with real value.');
+    assert.ok(!('isSecretIdentity' in esrWallet));
+    for (const [registry, warned] of [[VALIDATOR_REGISTRY, false], ['', true]]) {
+      const T = template({
+        store: memStore(freshModules()), env: { ESR_CONTRACT_ADDRESS: '0x00000000000000000000000000000000000000e5' },
+        rendered: { ...RENDERED, __ETNY_VALIDATOR_REGISTRY_ADDRESS__: registry },
+      });
+      const app = new T.EtnySecureLock(null);
+      app.identity_private_key_pem = p384KeyPair().privateKeyPem;
+      const { lines } = await logged(() => app.emitEsrWalletAddress());
+      assert.match(lines[0], /^ESR_WALLET_ADDRESS: 0x[0-9a-fA-F]{40}$/);
+      assert.deepEqual(lines.slice(1), warned ? [esrWallet.INSECURE_IDENTITY_WARNING] : [], registry);
+    }
   });
 
   test('the entry writes no file: two starts of a self-signing build, the second meets no file the first wrote; the certificate is put from memory', async () => {

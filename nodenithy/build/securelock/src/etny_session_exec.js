@@ -371,7 +371,7 @@ async function runSession(app, config, payloadData, inputData) {
             try {
                 await session.closeHeld();
             } catch (closeError) {
-                console.error('session: saves not closed:', closeError && closeError.message ? closeError.message : closeError);
+                console.error('session: saves not closed:', errorClass(closeError));
             }
         }
         stateModule().closeCommits();

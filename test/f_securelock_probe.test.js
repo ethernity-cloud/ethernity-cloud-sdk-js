@@ -235,7 +235,8 @@ test('a store that takes no put: a run starts once BUSY_BEAT_WAIT_MS passed, the
     bucket: BUCKET, challenge: FIXTURE.order.challenge, orderId: FIXTURE.order.orderId, key: KEY,
   });
   await failing.busyStart('S');
-  assert.ok(logs.includes('heartbeat: the beat of the run\'s start was not put: store down'));
+  assert.ok(logs.includes('heartbeat: the beat of the run\'s start was not put: Error'));
+  assert.ok(!logs.some((l) => l.includes('store down')), 'the error is logged by its class alone');
 });
 
 test('stop ends the beats with the idle tail: ten beats of busy 0 and phase E, each followed by a second', async (t) => {
@@ -286,8 +287,33 @@ test('a failed put is logged and the next beat follows with the next seq', async
   await settle();
   t.mock.timers.tick(1000);
   await settle();
-  assert.ok(logs.some((l) => /heartbeat: put failed: store down/.test(l)));
+  assert.ok(logs.includes('heartbeat: put failed: Error'));
+  assert.ok(!logs.some((l) => l.includes('store down')), 'the error is logged by its class alone');
   assert.deepEqual(beats().map((b) => b.seq), [2]);
+});
+
+test('a tail beat the store does not take is logged by its class and the tail goes on', async (t) => {
+  const { swift, p, beats } = probeSetup(t);
+  const put = swift.putFileContent;
+  let fail = false;
+  swift.putFileContent = async (...args) => {
+    if (fail) { fail = false; throw new Error('store down'); }
+    return put(...args);
+  };
+  const logs = [];
+  t.mock.method(console, 'log', (...a) => { logs.push(a.join(' ')); });
+  p.start();
+  await settle();
+  fail = true;
+  const stopped = p.stop();
+  for (let i = 0; i < 12; i += 1) {
+    await settle();
+    t.mock.timers.tick(1000);
+  }
+  await stopped;
+  assert.ok(logs.includes('heartbeat: tail put failed: Error'));
+  assert.ok(!logs.some((l) => l.includes('store down')), 'the error is logged by its class alone');
+  assert.ok(beats().length > 1, 'the tail beats after the failed one were put');
 });
 
 test('the template answers the hand-over and starts the probe before the payload wait, marks the program\'s start before the busy flag, awaits its puts and ends with the tail', () => {

@@ -608,6 +608,13 @@ securelock writes carries the `.securelock` suffix).
   apart and its challenge asked of each of its endpoints once; a refusing
   answer (a debug-signed CAS among them) ends the process with status 0, a
   check that got no answer with status 1, both before anything is written.
+  Once the check has ended, whatever it answered, and on a build that bakes
+  no ValidatorRegistry, the environment holds none of `ECAS_CAS_QUOTE`,
+  `ECAS_ATTEST_SESSION` and `ECAS_ENCLAVE_NONCE`. On a build that bakes no
+  ValidatorRegistry the ESR wallet's address is followed by the warning that
+  the wallet's key is reproducible (`[TESTNET-INSECURE] ...`); an error of the
+  address or of the state registry's configuration is logged by its class
+  alone (`ESR_WALLET_ERROR:`, `ESR_STATE_ERROR:`).
   From the ready object on, every end of the securelock's own is status 0.
 - **The hand-over of suite 2.** Every order of a PoX 2.0 network is of suite 2
   (pox-smart-contract-litvm `spec/handover.json`, `spec/key-set.json`). The

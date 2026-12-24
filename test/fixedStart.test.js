@@ -67,8 +67,6 @@ const ALLOWED = [
   'ETNY_MODE', 'ETNY_ORDER_ID', 'ETNY_CLIENT_CHALLENGE', 'ECAS_ATTEST_SESSION', 'ECAS_ENCLAVE_NONCE',
   'ECAS_CAS_QUOTE', 'ESR_CONTRACT_ADDRESS',
 ];
-// Read by esr_wallet.js and not passed (securelock.h).
-const NOT_PASSED = ['ESR_IDENTITY_SECRET'];
 // The entries of the enclave's file system that are not the image's
 // (securelock.h FIXED_START_EXCEPT), for a session of the name given: the
 // kind, the path and, for a directory that lists names, the names.
@@ -200,7 +198,7 @@ test('no variable is set whatever the start holds', () => {
   assert.deepEqual(fixedStart(read(HEADER)).env, []);
 });
 
-test('the keys passed through are the keys the securelock\'s JavaScript reads, but ESR_IDENTITY_SECRET', () => {
+test('the keys passed through are the keys the securelock\'s JavaScript reads', () => {
   const keys = new Set();
   for (const file of fs.readdirSync(SRC).filter((f) => f.endsWith('.js') || f.endsWith('.js.tmpl'))) {
     for (const m of read(path.join(SRC, file)).matchAll(/process\.env\.([A-Za-z_][A-Za-z0-9_]*)/g)) keys.add(m[1]);
@@ -215,8 +213,8 @@ test('the keys passed through are the keys the securelock\'s JavaScript reads, b
   for (const m of allowlist[1].matchAll(/'([A-Z_0-9]+)'/g)) keys.add(m[1]);
   const { allowed } = fixedStart(read(HEADER));
   assert.deepEqual(allowed, ALLOWED);
-  assert.deepEqual([...keys].sort(), [...ALLOWED, ...NOT_PASSED].sort());
-  for (const key of NOT_PASSED) assert.ok(!allowed.includes(key), key);
+  assert.deepEqual([...keys].sort(), [...ALLOWED].sort());
+  assert.ok(!read(HEADER).includes('ESR_IDENTITY_SECRET'));
 });
 
 test('the working directory is the CAS session\'s pwd, and the launcher passes no HOME', () => {
@@ -680,7 +678,6 @@ test('the launcher, compiled with the securelock\'s header (musl, gcc, chroot)',
       ETNY_ORDER: '7',
       etny_mode: '1',
       ESR_CONTRACT_ADDRESS: BLOXBERG_TESTNET.stateRegistry,
-      ESR_IDENTITY_SECRET: 'secret',
       ECAS_CAS_QUOTE: 'NODE_OPTIONS=--require /etc/hosts',
       OPENSSL_CONF: '/etc/hosts',
       HOME: '/root',

@@ -319,6 +319,35 @@ test('a run that fails and a failure report that fails are logged by class', asy
   assert.deepEqual(report.lines, ['could not report the failure result: Error']);
 });
 
+test('an error of the ESR wallet\'s address and of the state registry\'s configuration is logged by its class, none of its text', async () => {
+  const L = loadTemplate();
+  L.process.env.ESR_CONTRACT_ADDRESS = `0x${'00'.repeat(19)}e5`;
+  const app = new L.EtnySecureLock(new L.mods.esrLocal.MemSwift());
+  // An identity key whose text cannot be read: the derivation throws an error that carries data.
+  app.identity_private_key_pem = { toString() { throw new Error(`the key ${INPUT} cannot be read`); } };
+  const wallet = await written(() => app.emitEsrWalletAddress());
+  assertNothingOf(wallet.lines, [INPUT], 'the ESR wallet\'s error');
+  assert.deepEqual(wallet.lines, ['ESR_WALLET_ERROR: Error']);
+  L.process.env.ESR_CONTRACT_ADDRESS = `not an address ${INPUT}`;
+  const state = await written(() => app.configureStateRegistry());
+  assertNothingOf(state.lines, [INPUT], 'the state registry\'s error');
+  assert.deepEqual(state.lines, ['ESR_STATE_ERROR: could not configure StateRegistry: Error']);
+});
+
+test('a session whose run fails and whose saves cannot be closed logs the second error by its class', async () => {
+  const L = loadTemplate();
+  const { StubApp, p384KeyPair: keyPair } = require('./helpers/securelock_app');
+  const swift = new L.mods.esrLocal.MemSwift();
+  const app = new StubApp({ swift, bucket: BUCKET, orderId: ORDER_ID, challenge: CHALLENGE, caller: null, securelock: keyPair() });
+  app.markStart = async () => { throw new Error(`the clock ${INPUT} is refused`); };
+  L.mods.ecldState.finish = async () => { throw new Error(`the saves of ${RESULT} are not closed`); };
+  const { value, lines } = await written(() => L.mods.sessionExec.runSession(app, { orderId: ORDER_ID, closeAfterSeconds: 3600, maxMessages: 1 }, PAYLOAD, INPUT));
+  assertNothingOf(lines, SECRETS, 'a session whose saves are not closed');
+  assert.ok(lines.includes('session executor failed: Error'));
+  assert.ok(lines.includes('session: saves not closed: Error'));
+  assert.equal(value[0], 1);
+});
+
 const SESSION_PAYLOAD = `'${PAYLOAD}';
 ecld.onInput = async (data) => 'reply to ' + data + ': ${SESSION_OUTPUT}';
 'context'`;

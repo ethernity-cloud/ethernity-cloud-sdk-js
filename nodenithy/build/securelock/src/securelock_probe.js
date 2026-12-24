@@ -10,6 +10,7 @@
 // require: a probe runs only once start() is called.
 
 const crypto = require('crypto');
+const { errorClass } = require('./log_text');
 
 const HEARTBEAT_BASE = 'securelock.heartbeat';
 const READY_BASE = 'securelock.ready';
@@ -113,7 +114,7 @@ class SecurelockProbe {
     _tick() {
         if (this._pending) return;
         this._pending = this._put().catch((e) => {
-            console.log('heartbeat: put failed:', e && e.message ? e.message : e);
+            console.log('heartbeat: put failed:', errorClass(e));
         }).finally(() => { this._pending = null; });
     }
 
@@ -145,7 +146,7 @@ class SecurelockProbe {
             await put;
             return 'put';
         })().catch((e) => {
-            console.log('heartbeat: the beat of the run\'s start was not put:', e && e.message ? e.message : e);
+            console.log('heartbeat: the beat of the run\'s start was not put:', errorClass(e));
             return 'failed';
         });
         const ended = await Promise.race([beat, bound]);
@@ -175,7 +176,7 @@ class SecurelockProbe {
             try {
                 await this._put();
             } catch (e) {
-                console.log('heartbeat: tail put failed:', e && e.message ? e.message : e);
+                console.log('heartbeat: tail put failed:', errorClass(e));
             }
             await sleep(HEARTBEAT_PERIOD_MS);
         }

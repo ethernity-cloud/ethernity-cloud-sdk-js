@@ -51,7 +51,8 @@
 // State is encrypted with a key derived from the enclave identity under a
 // SECOND domain separator (distinct from the ESR wallet's), so the state key
 // cannot collide with the wallet key. State therefore inherits exactly the
-// identity's security: enclave-only on mainnet, reproducible on testnet.
+// identity's security: enclave-only on a build its CAS provisions,
+// reproducible on a self-signing build.
 //
 // SECURITY: the state key and the wallet key never leave this module. Only the
 // address and the CID are ever emitted.

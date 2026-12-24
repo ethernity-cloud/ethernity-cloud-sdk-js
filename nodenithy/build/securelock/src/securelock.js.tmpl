@@ -61,9 +61,10 @@ const image_registry_abi = require('./image_registry_abi');
 const {generateCertFromMrEnclave} = require("./self_sign");
 const esr_wallet = require("./esr_wallet");
 
-// Baked per network by CI (render_network.sh): "mainnet" | "testnet". On testnet
-// the enclave self-signs its cert from MR_ENCLAVE (non-CAS mode); on mainnet the
-// cert/key are provisioned by CAS into the injection paths.
+// Baked by the build from the network's row (binary-fs-build.sh):
+// "testnet_cas" where the build bakes a ValidatorRegistry and the CAS
+// provisions the certificate and its key into the injection paths, "testnet"
+// where the enclave self-signs its certificate from MR_ENCLAVE (no CAS).
 const NETWORK_TYPE = "__ETNY_NETWORK_TYPE__";
 
 // The attempts of a read of the CAS check (casRead) and the seconds between
@@ -76,6 +77,11 @@ const CAS_ANSWER_MAX_BYTES = 1048576;
 // An endpoint's answer to the challenge: a JSON object holding `quote`, a
 // string of pairs of hex digits.
 const QUOTE_FORM = /^(?:[0-9a-fA-F]{2})*$/;
+
+// The variables the CAS injects for the CAS check (verifyCasAttestation,
+// challengeCas), its only readers: deleted from process.env once the check
+// has ended, on every way out of it (create).
+const CAS_CHECK_ENV = Object.freeze(['ECAS_CAS_QUOTE', 'ECAS_ATTEST_SESSION', 'ECAS_ENCLAVE_NONCE']);
 
 // A refusing answer of the CAS check: the process ends with status 0 before
 // the ready object, nothing written.
@@ -228,11 +234,18 @@ class EtnySecureLock {
 
     // The values of the order's .env, the chain's provider and contracts,
     // then the CAS check (verifyCasAttestation), before the order is read.
+    // Once the check has ended, by an answer, a refusing answer, no answer
+    // or a build that bakes no ValidatorRegistry, process.env holds none of
+    // CAS_CHECK_ENV.
     async create() {
         this.loadEnv();
         this.printEnv();
         this.initWeb3();
-        await this.verifyCasAttestation();
+        try {
+            await this.verifyCasAttestation();
+        } finally {
+            for (const name of CAS_CHECK_ENV) delete process.env[name];
+        }
     }
 
     // `read()` of the CAS check, in CAS_READ_ATTEMPTS attempts
@@ -1138,11 +1151,11 @@ class EtnySecureLock {
         this.suite2_public_key = null;
     }
 
-    // Whether this build's certificate comes from a CAS session: mainnet, or a
-    // testnet with a ValidatorRegistry baked in.
+    // Whether this build's certificate comes from a CAS session: a build that
+    // bakes a ValidatorRegistry.
     casProvisioned() {
         const registry = String(this.validator_registry_address || '');
-        return NETWORK_TYPE === "mainnet" || (registry !== '' && !registry.startsWith('__'));
+        return registry !== '' && !registry.startsWith('__');
     }
 
     // The harvest's lines, printed before the bucket's .env is read: the
@@ -1169,23 +1182,22 @@ class EtnySecureLock {
     // ESR wallet address emission (RFC §5.2). Gated on ESR_CONTRACT_ADDRESS being
     // set, exactly like the Python securelock, so non-ESR images print nothing.
     // Derived from the enclave's own identity private key (the certificate key)
-    // as held in memory: on mainnet the identity key is CAS-provisioned and
-    // exists only inside this enclave, so nobody outside can compute the
-    // address. Only the ADDRESS is logged, never the key. Any failure is
-    // reported as ESR_WALLET_ERROR and never breaks cert harvest or a task.
+    // as held in memory: on a build its CAS provisions, the identity key is
+    // the CAS session's and exists only inside this enclave, so nobody
+    // outside can compute the address; on a self-signing build the key is
+    // derived from MR_ENCLAVE, and the warning that the wallet is
+    // reproducible follows the address. Only the ADDRESS is logged, never the
+    // key. A failure is logged as ESR_WALLET_ERROR with the error's class and
+    // never breaks cert harvest or a task.
     emitEsrWalletAddress() {
         if (!String(process.env.ESR_CONTRACT_ADDRESS || "").trim()) return;
         try {
             if (this.identity_private_key_pem === null) throw new Error('this securelock holds no identity key');
             const esrAddress = esr_wallet.deriveWalletAddress(this.identity_private_key_pem);
             console.log(`ESR_WALLET_ADDRESS: ${esrAddress}`);
-            if (!esr_wallet.isSecretIdentity(NETWORK_TYPE, this.casProvisioned())) {
-                console.warn(esr_wallet.INSECURE_IDENTITY_WARNING);
-            }
+            if (!this.casProvisioned()) console.warn(esr_wallet.INSECURE_IDENTITY_WARNING);
         } catch (e) {
-            // Never let ESR derivation break harvest/a task: report it the way
-            // every other enclave-side config problem is reported.
-            console.error(`ESR_WALLET_ERROR: ${e && e.message ? e.message : e}`);
+            console.error(`ESR_WALLET_ERROR: ${errorClass(e)}`);
         }
     }
 
@@ -1264,7 +1276,7 @@ class EtnySecureLock {
             });
             console.log(`StateRegistry ready (ESR ${contractAddress})`);
         } catch (e) {
-            console.error(`ESR_STATE_ERROR: could not configure StateRegistry: ${e && e.message ? e.message : e}`);
+            console.error(`ESR_STATE_ERROR: could not configure StateRegistry: ${errorClass(e)}`);
         }
     }
 

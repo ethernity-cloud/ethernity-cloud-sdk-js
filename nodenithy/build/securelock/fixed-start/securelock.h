@@ -34,9 +34,6 @@
  *                         ValidatorRegistry.
  *   ESR_CONTRACT_ADDRESS  the ESR registry the CAS session's environment
  *                         names; the securelock runs no ESR without it.
- * esr_wallet.js also reads ESR_IDENTITY_SECRET, which is not passed: no build
- * or session sets it, and it decides only whether the warning that the ESR
- * identity is reproducible is logged.
  *
  * The working directory is /, the pwd of the CAS session
  * (run/etny-securelock-test.yaml.tpl).

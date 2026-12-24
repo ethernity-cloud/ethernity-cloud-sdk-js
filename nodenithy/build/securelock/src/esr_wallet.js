@@ -12,13 +12,15 @@
 // transaction. Deriving from the identity key means the wallet inherits the
 // identity's security properties automatically:
 //
-//   * mainnet — the identity is PROVISIONED BY CAS as a certificate + private
-//     key over the attested channel. The enclave reads that key from its key
-//     file; it is the same for every node running this MRENCLAVE, so the wallet
-//     is enclave-only and stable.
-//   * testnet — the enclave self-signs, deriving the key from MR_SIGNER/
-//     MR_ENCLAVE (both PUBLIC), so the wallet is public too. Functional testing
-//     only; isSecretIdentity() returns false and callers must warn loudly.
+//   * a build its CAS provisions (one that bakes a ValidatorRegistry) — the
+//     identity is PROVISIONED BY CAS as a certificate + private key over the
+//     attested channel. The enclave reads that key from its key file; it is
+//     the same for every node running this MRENCLAVE, so the wallet is
+//     enclave-only and stable.
+//   * a self-signing build — the enclave derives the key from MR_SIGNER/
+//     MR_ENCLAVE (both PUBLIC), so the wallet is public too. Functional
+//     testing only; the securelock prints INSECURE_IDENTITY_WARNING after
+//     the wallet's address.
 //
 // BINDING INPUT — the identity private key exactly as the enclave holds it (the
 // certificate's key bytes), matching the Python SDK byte for byte. The cert is
@@ -95,42 +97,15 @@ function deriveWalletAddress(identityPrivDer) {
   return new ethers.Wallet(priv).address;
 }
 
-/**
- * True only when the identity key is genuinely unpredictable to outsiders.
- *
- * This is NOT "is the enclave genuine" — SGX protects enclave memory on every
- * network. It is the narrower question the ESR wallet depends on: could someone
- * outside the enclave reproduce the private key? The distinction is
- * ATTESTATION, not SGX:
- *   * mainnet — CAS attests the enclave before provisioning the identity, so the
- *     key is effectively enclave-only. Intended posture.
- *   * testnet — NO attestation; the derivation input (MR_ENCLAVE) is public, so
- *     anyone who rebuilds the image can reproduce the keypair. Deliberate
- *     testnet tradeoff — treat these wallets as disposable.
- *
- * @param {string} networkType "mainnet" | "testnet"
- * @param {boolean} attested whether this build is provisioned by a CAS (its
- *   key comes from the CAS session): true on mainnet and on a testnet whose
- *   enclaves are attested by the ethernity-cas validator set
- * @returns {boolean}
- */
-function isSecretIdentity(networkType, attested = false) {
-  const override = String(process.env.ESR_IDENTITY_SECRET || '').trim().toLowerCase();
-  if (override === '1' || override === 'true' || override === 'yes') return true;
-  if (override === '0' || override === 'false' || override === 'no') return false;
-  // Secrecy tracks attestation, not the network name: mainnet is attested,
-  // and so is a testnet whose securelock is provisioned by a CAS.
-  return attested || String(networkType || '').trim().toLowerCase() === 'mainnet';
-}
-
+// The warning the securelock prints after the wallet's address on a build
+// its CAS does not provision: there the identity key is derived from
+// MR_ENCLAVE, which is public, so the wallet's key is reproducible.
 const INSECURE_IDENTITY_WARNING =
   '[TESTNET-INSECURE] This network runs the enclave on SGX but WITHOUT ' +
   "attestation, so the ESR wallet's keypair — though generated inside the " +
   'enclave — is reproducible by anyone who rebuilds the image (its derivation ' +
-  'input, MR_ENCLAVE, is public and nothing verifies the enclave). This is a ' +
-  'deliberate testnet tradeoff, not a defect. Treat the wallet as disposable ' +
-  'and do not fund it with real value. (An attested testnet build can set ' +
-  'ESR_IDENTITY_SECRET=1 to suppress this warning.)';
+  'input, MR_ENCLAVE, is public and nothing verifies the enclave). Treat the ' +
+  'wallet as disposable and do not fund it with real value.';
 
 // deriveWalletPrivateKey is deliberately NOT exported. The client payload is
 // eval'd inside etny_exec's module scope, where require() is reachable, so an
@@ -140,7 +115,6 @@ const INSECURE_IDENTITY_WARNING =
 module.exports = {
   DOMAIN_SEP,
   deriveWalletAddress,
-  isSecretIdentity,
   INSECURE_IDENTITY_WARNING,
   // Underscored to mark it private: it is exported ONLY so ecld_state can build
   // the signing wallet, since duplicating the derivation there would risk the
