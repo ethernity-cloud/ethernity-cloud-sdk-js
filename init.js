@@ -380,19 +380,25 @@ const main = async () => {
   const imageName = casConfig.nameOnNetwork(projectName.replace(/ /g, "-"), network);
 
   // The name's owner is read where the row holds an image registry; a row
-  // without one has no owner to read before its cut.
+  // without one has no owner to read before its cut. A name another wallet
+  // owns and an owner that cannot be read end the init with status 1, after
+  // the sentence image_registry.js prints.
   if (row.imageRegistry) {
     console.log(
       `Checking if the project name (image name ${imageName}) is available on the ${network} network and ownership...`,
     );
     const scriptPath = path.resolve(__dirname, "nodenithy/run/image_registry.js");
-    await new Promise((resolve, reject) => {
-      const child = spawn("node", [scriptPath, network, imageName, "v3"]);
+    const status = await new Promise((resolve) => {
+      const child = spawn(process.execPath, [scriptPath, network, imageName, "v3"]);
       child.stdout.on("data", (data) => {
         console.log(`${data}`.replace("duplicate definition - constructor", ""));
       });
-      child.on("close", (code) => (code === 0 ? resolve() : reject()));
+      child.on("close", (code) => resolve(code));
     });
+    if (status !== 0) {
+      rl.close();
+      process.exit(1);
+    }
   } else {
     console.log(`${row.displayName} holds no image registry yet: the name ${imageName} is read at its first build and publish.`);
   }

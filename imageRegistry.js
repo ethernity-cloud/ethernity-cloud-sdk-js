@@ -426,14 +426,14 @@ async function main(argv, env) {
       process.exit(0);
     }
     // Who owns the name: exits 1 where another wallet than the key's does,
-    // 0 with the error printed where the owner cannot be read.
+    // and with the error printed where the owner cannot be read.
     console.log(`Checking image: '${projectName}' on the ${row.name} blockchain...`);
     let nameOwner;
     try {
       nameOwner = await imageRegistry.imageNameOwner(projectName);
     } catch (e) {
       console.log(`The owner of '${projectName}' could not be read: ${e.reason || e.message}`);
-      process.exit(0);
+      process.exit(1);
     }
     if (nameOwner === ethers.constants.AddressZero) {
       console.log(`Image: '${projectName}' is available on the ${row.name} blockchain.`);

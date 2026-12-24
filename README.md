@@ -138,8 +138,12 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   Run again in a project, it keeps what stands: each file of the Hello World
   template (`src/`, `public/`) is written only where no file stands, and
   each is listed as `written` or `kept`; `VERSION` is written where none
-  stands and kept where one does (`VERSION <n> kept: ecld-build counts on
-  from it`), since it names the securelock's session.
+  stands, as `v1`, and kept where one does (`VERSION <n> kept: ecld-build
+  counts on from it`), since it names the securelock's session: a project's
+  first build counts `v1` on to `2`. On a network that holds an image
+  registry `ecld-init` reads the owner of the project's image name, and a
+  name another wallet owns, or an owner that cannot be read, ends it with
+  status 1 after the sentence that says so.
   Its last step is the order's execution object (see "The order's execution
   object" below): a yes/no question, "no" writing the defaults, "yes" asking
   each key; every key is written to `.env` as `EXEC_*`, and every other `.env`
@@ -260,11 +264,14 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   the members do not hold the session yet is tried again inside the
   members' bound; any other failure ends the publish with the output's last
   lines. The extraction service is used on an `-unsafe` network alone, where
-  the machine has no SGX device: asked on a terminal (`ECLD_ASSUME_YES` of
-  `1`, `true` or `yes`, in any case, answers yes; any other text is no), used
-  without a question where `ECLD_REMOTE_CERT_EXTRACTION=always`; without a
-  terminal the question cannot be asked and the publish ends with status 2,
-  and an answer of no ends it with status 1.
+  the machine has no SGX device (the publish says `This machine has no
+  /dev/sgx_enclave: the securelock's certificate cannot be harvested
+  here.`): asked on a terminal (`ECLD_ASSUME_YES` of `1`, `true` or `yes`, in
+  any case, answers yes; any other text is no), used without a question
+  where `ECLD_REMOTE_CERT_EXTRACTION=always`, and not used where
+  `ECLD_REMOTE_CERT_EXTRACTION=never`, which ends the publish with status 1;
+  without a terminal the question cannot be asked and the publish ends with
+  status 2, and an answer of no ends it with status 1.
   The publish measures the securelock out of the project's own `registry/`
   tree, served by a registry container of its own (`ecld-registry-<project>`,
   on a loopback port chosen free) and not out of the machine's
@@ -363,6 +370,10 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   get/commit, ownership/ACL, and `taskCaller()` all work in-process against an
   in-memory registry, and persist between runs in `.ecld-esr-local.*.json`. The
   task caller defaults to your developer address; override it with `--caller`.
+  A task's code is named by the sixteen codes a securelock's result carries
+  (`20 SIGNATURE_ERROR`, `34 ESR_GAS_LIMIT_EXCEEDED`, `35 SECURITY_VIOLATION`
+  among them); a code other than 0 is the code the network would record
+  for the task, and an order whose program fails is paid as run.
   `npx ecld-test serve` starts a local API (`127.0.0.1:8745` unless `--host`
   and `--port` name others) so the runner's LOCAL mode drives your real
   integration end to end. The payload runs on your machine beside the
@@ -464,13 +475,22 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   trustedzone/securelock registration, and ESR state — without spending gas, run:
   ```sh
   npx ecld-info
-  npx ecld-info esr state <key>
+  npx ecld-info securelock --name <project>
+  npx ecld-info esr state --enclave <ESR wallet> --key <key>
   npx ecld-info execution
   ```
+  The NETWORK section names the row's network type, `testnet_cas` where its
+  trustedzone attests and `testnet` on an unsafe network. The securelock is
+  looked up by `--ipfs <hash>`, else the newest certified image of `--name
+  <name>`, else `IPFS_HASH` of `.env`, else the newest certified image of the
+  name the publish registers it by (`PROJECT_NAME`, `<PROJECT_NAME>-unsafe`
+  on an unsafe network); the full summary looks the trustedzone up under the
+  network's trustedzone name of `SERVICE_TYPE` alone, as the publish admits
+  it, and `ecld-info trustedzone` takes `--ipfs` or `--name` before it.
   The EXECUTION section is the order's execution object read from the `EXEC_*`
   keys of `.env` (the defaults where `.env` has none, an invalid key reported
   with its message) and the relays per hour its orders need
-  (`relaysPerHour`, below).
+  (`relaysPerHour`, below); `ecld-info execution` reads no chain.
 
 ### The order's execution object
 `execution.js` (`require('@ethernity-cloud/sdk-js/execution.js')`, CJS, also
@@ -745,24 +765,34 @@ securelock writes carries the `.securelock` suffix).
 ## Project Structure
 
 ```
-.gitignore
-build.js
-build.sh
-demo/
-init.js
-nodenithy/
-package.json
-publish.js
-pynithy/
+build.js  init.js  publish.js  test.js  run.js  info.js   the six commands (package.json bin)
+commandHelp.js                                            the use each command prints for --help
+networks.js  network.js  poxCheck.js  buildTarget.js      the table of networks and its readers
+execution.js                                              the order's execution object
+runReport.js                                              ecld-run's report of a run
+imageRegistry.js  registration.js  publishChecks.js       the publish's registry calls, waits and checks
+registryEpc.js  registryKeySet.js  registrySeeding.js     the image registry's EPC need, key set and seeding
+fees.js  privateKey.js  revert.js                         a send's fee, the publishing key, a revert's reason
+localKubo.js  localRegistry.js                            the publish's IPFS node and image registry
+serverlessEnvFiles.js  payloadLint.mjs                    the build's checks of src/serverless
+cas/                                                      the CAS session, its registry and its resolver
+nodenithy/                                                the Nodenithy securelock, its build, its publish
+                                                          and its Hello World template
+pynithy/                                                  the Pynithy road, its mirror of the Python
+                                                          SDK's securelock and its template
+examples/esr-counter/                                     a dApp that saves state
+scripts/sync-pynithy.mjs                                  the mirror's copy from the Python SDK
+test/                                                     the suite (npm test)
 ```
 
 ### Notable Directories and Files
 
-- **[`build.js`](command:_github.copilot.openRelativePath?%5B%7B%22scheme%22%3A%22file%22%2C%22authority%22%3A%22%22%2C%22path%22%3A%22%2FUsers%2Fbullet%2Fethernity%2Fethernity-cloud-sdk-js%2Fbuild.js%22%2C%22query%22%3A%22%22%2C%22fragment%22%3A%22%22%7D%5D "/Users/bullet/ethernity/ethernity-cloud-sdk-js/build.js")**: Script to build the project.
-- **[`init.js`](command:_github.copilot.openRelativePath?%5B%7B%22scheme%22%3A%22file%22%2C%22authority%22%3A%22%22%2C%22path%22%3A%22%2FUsers%2Fbullet%2Fethernity%2Fethernity-cloud-sdk-js%2Finit.js%22%2C%22query%22%3A%22%22%2C%22fragment%22%3A%22%22%7D%5D "/Users/bullet/ethernity/ethernity-cloud-sdk-js/init.js")**: Script to initialize the project.
-- **[`publish.js`](command:_github.copilot.openRelativePath?%5B%7B%22scheme%22%3A%22file%22%2C%22authority%22%3A%22%22%2C%22path%22%3A%22%2FUsers%2Fbullet%2Fethernity%2Fethernity-cloud-sdk-js%2Fpublish.js%22%2C%22query%22%3A%22%22%2C%22fragment%22%3A%22%22%7D%5D "/Users/bullet/ethernity/ethernity-cloud-sdk-js/publish.js")**: Script to publish the project.
-- **[`nodenithy/`](command:_github.copilot.openRelativePath?%5B%7B%22scheme%22%3A%22file%22%2C%22authority%22%3A%22%22%2C%22path%22%3A%22%2FUsers%2Fbullet%2Fethernity%2Fethernity-cloud-sdk-js%2Fnodenithy%2F%22%2C%22query%22%3A%22%22%2C%22fragment%22%3A%22%22%7D%5D "/Users/bullet/ethernity/ethernity-cloud-sdk-js/nodenithy/")**: Contains various scripts and modules for the project.
-- **[`pynithy/`](command:_github.copilot.openRelativePath?%5B%7B%22scheme%22%3A%22file%22%2C%22authority%22%3A%22%22%2C%22path%22%3A%22%2FUsers%2Fbullet%2Fethernity%2Fethernity-cloud-sdk-js%2Fpynithy%2F%22%2C%22query%22%3A%22%22%2C%22fragment%22%3A%22%22%7D%5D "/Users/bullet/ethernity/ethernity-cloud-sdk-js/pynithy/")**: Contains Python-related scripts and configurations.
+- **`build.js`**, **`init.js`**, **`publish.js`**: `ecld-build`, `ecld-init` and `ecld-publish`.
+- **`test.js`**: `ecld-test`, the payload run locally and the local API of the runner's LOCAL mode.
+- **`run.js`**: `ecld-run`, a payload run on the network.
+- **`info.js`**: `ecld-info`, the read-only diagnostics.
+- **`nodenithy/`**: the Nodenithy securelock (`build/securelock/`), its build (`build.mjs`), its publish (`run.js`, `run/`) and its Hello World template (`src/`, `public/`).
+- **`pynithy/`**: the Pynithy road and its template.
 
 ## Usage
 
@@ -771,7 +801,7 @@ To use the SDK:
 - the Hello World template is started with `npm start` once the project's
   `package.json` holds the script `"start": "node src/preStart.mjs && react-scripts start"`,
   which no script of this package writes
-- in you workspace, you will find the `scr/serverless` directory, this contains a `backend.js` file. This file will be imported in the dApp images to provide the backend functions for calling from the frontend of your application, eg.:
+- in your workspace, you will find the `src/serverless` directory, this contains a `backend.js` file. This file will be imported in the dApp images to provide the backend functions for calling from the frontend of your application, eg.:
 ```js
 function hello(msg='World') {
     return "Hello "+msg;

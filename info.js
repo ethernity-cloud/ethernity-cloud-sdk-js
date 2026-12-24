@@ -25,9 +25,14 @@
  *   ecld-info execution             just the execution section
  *   ecld-info esr address|count|state|version|nonce|list   ESR inspection
  *
- * Registration is keyed by the image's IPFS hash: pass --ipfs <hash> for an
- * exact record, or --name <n> to resolve the latest registered version of a
- * name. With neither, .env IPFS_HASH / PROJECT_NAME are used.
+ * Registration is keyed by the image's IPFS hash (lookupsOf): the
+ * securelock is looked up by --ipfs <hash>, else the newest certified image
+ * of --name <n>, else .env IPFS_HASH, else the newest certified image of the
+ * name the publish registers it by (PROJECT_NAME, <PROJECT_NAME>-unsafe on
+ * an -unsafe network). The trustedzone section takes --ipfs, else --name,
+ * else the row's trustedzone of SERVICE_TYPE; the full summary looks the
+ * trustedzone up under the row's trustedzone name alone, as the publish
+ * admits it.
  *
  * Network: --network NAME, else ESR_NETWORK env, else .env BLOCKCHAIN_NETWORK,
  * else BLOXBERG_TESTNET.
@@ -35,8 +40,6 @@
 
 'use strict';
 
-const fs = require('fs');
-const path = require('path');
 const { ethers } = require('ethers');
 const casConfig = require('./cas/config.js');
 const { exitOnHelp } = require('./commandHelp.js');
@@ -44,10 +47,11 @@ const execution = require('./execution.js');
 const networks = require('./networks.js');
 
 // The networks' values as this command shows them, from their rows
-// (networks.js), keyed by the row's name in capitals; the state registry of
-// a row is its ESR registry.
+// (networks.js), keyed by the row's name in capitals: the type is the row's
+// word, testnet_cas where its trustedzone attests and testnet on a twin; the
+// state registry of a row is its ESR registry.
 const NETWORKS = Object.fromEntries(networks.ROWS.map((row) => [row.name.toUpperCase(), {
-  type: row.twinOf ? 'unsafe testnet, no CAS' : 'testnet', chainId: row.chainId, rpc: row.rpcUrl,
+  type: row.networkType, chainId: row.chainId, rpc: row.rpcUrl,
   protocol: row.pox, imageRegistry: row.imageRegistry, esr: row.stateRegistry,
   trustedzones: row.trustedzones, twin: Boolean(row.twinOf),
 }]));
@@ -369,6 +373,23 @@ function printFull(info) {
   printExecution(info.execution);
 }
 
+// The [ipfs, name] each registration is looked up by (lookupRegistration)
+// for the arguments `args`, the environment `env` (.env loaded into it) and
+// the network `net` named `netName`: the securelock's --ipfs, else --name,
+// else IPFS_HASH, else the name the publish registers it by; the
+// trustedzone section's --ipfs, else --name, else the row's trustedzone of
+// SERVICE_TYPE (of the Nodenithy template where SERVICE_TYPE names none);
+// the full summary's trustedzone under that row's name alone.
+function lookupsOf(args, env, net, netName) {
+  const type = Object.prototype.hasOwnProperty.call(net.trustedzones, env.SERVICE_TYPE) ? env.SERVICE_TYPE : 'Nodenithy';
+  const rowTrustedzone = net.trustedzones[type];
+  return {
+    securelock: [args.ipfs || (args.name ? null : env.IPFS_HASH || null), args.name || casConfig.nameOnNetwork(env.PROJECT_NAME, netName) || null],
+    trustedzone: [args.ipfs || null, args.name || rowTrustedzone],
+    summaryTrustedzone: [null, rowTrustedzone],
+  };
+}
+
 async function main() {
   // --help or -h prints the use and ends before .env or the chain is read.
   exitOnHelp('ecld-info', process.argv.slice(2));
@@ -385,11 +406,7 @@ async function main() {
   const { name: netName, net } = resolveNetwork(args.network);
   const prov = provider(net.rpc);
 
-  const ipfs = args.ipfs || process.env.IPFS_HASH || null;
-  // <PROJECT_NAME>-unsafe on an -unsafe network, which is how publish registers it.
-  const projName = args.name || casConfig.nameOnNetwork(process.env.PROJECT_NAME, netName) || null;
-  // The network's trustedzone of the project's template, as the publish admits it.
-  const trustedzone = [args.ipfs || null, args.name || net.trustedzones[process.env.SERVICE_TYPE] || net.trustedzones.Nodenithy];
+  const lookups = lookupsOf(args, process.env, net, netName);
 
   if (section === 'esr') {
     args.esrCmd = args._[1];
@@ -398,14 +415,14 @@ async function main() {
     return;
   }
   if (section === 'network') { emit(await sectionNetwork(prov, netName, net), args.json); return; }
-  if (section === 'trustedzone') { emit(await sectionRegistration(prov, net, 'trustedzone', ...trustedzone), args.json); return; }
-  if (section === 'securelock') { emit(await sectionRegistration(prov, net, 'securelock', ipfs, projName), args.json); return; }
+  if (section === 'trustedzone') { emit(await sectionRegistration(prov, net, 'trustedzone', ...lookups.trustedzone), args.json); return; }
+  if (section === 'securelock') { emit(await sectionRegistration(prov, net, 'securelock', ...lookups.securelock), args.json); return; }
 
   const info = {
-    project: { name: projName || '(unknown)', dapp_type: process.env.SERVICE_TYPE || process.env.DAPP_TYPE, version: process.env.VERSION },
+    project: { name: lookups.securelock[1] || '(unknown)', dapp_type: process.env.SERVICE_TYPE || process.env.DAPP_TYPE, version: process.env.VERSION },
     network: await sectionNetwork(prov, netName, net),
-    trustedzone: await sectionRegistration(prov, net, 'trustedzone', ...trustedzone),
-    securelock: await sectionRegistration(prov, net, 'securelock', ipfs, projName),
+    trustedzone: await sectionRegistration(prov, net, 'trustedzone', ...lookups.summaryTrustedzone),
+    securelock: await sectionRegistration(prov, net, 'securelock', ...lookups.securelock),
     esr: await sectionEsr(prov, net, args.enclave || null, parseInt(args.events || 10, 10)),
     execution: sectionExecution(process.env),
   };
@@ -415,7 +432,9 @@ async function main() {
   printFull(info);
 }
 
-module.exports = { lastLogs, LOG_CHUNK_BLOCKS, sectionEsr, esrQuery, resolveNetwork, sectionRegistration, sectionExecution };
+module.exports = {
+  lastLogs, LOG_CHUNK_BLOCKS, sectionEsr, esrQuery, resolveNetwork, sectionNetwork, sectionRegistration, sectionExecution, lookupsOf,
+};
 
 if (require.main === module) {
   main().catch((e) => { console.error(`ecld-info: ${e.message}`); process.exit(1); });

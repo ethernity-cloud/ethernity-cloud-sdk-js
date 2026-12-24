@@ -20,9 +20,10 @@
  *   npx ecld-test serve [--port 8745]           local API for runner LOCAL mode
  *
  * `serve` starts the local test API so a dApp can exercise its real runner
- * integration end to end: new EthernityCloudRunner('LOCAL') in
- * @ethernity-cloud/runner >= 0.3.6 executes every run() against this API
- * instead of the blockchain.
+ * integration end to end: new EthernityCloudRunner('LOCAL') of the
+ * @ethernity-cloud/runner this package depends on (package.json, the
+ * PoX 2.0 release) executes every run() against this API instead of the
+ * blockchain.
  *
  * The payload runs on the developer's machine, beside the project's files,
  * so the server answers this machine's loopback alone: a request whose
@@ -65,6 +66,9 @@ const crypto = require('crypto');
 const { ethers } = require('ethers');
 const { exitOnHelp } = require('./commandHelp.js');
 
+// The names of the task codes a securelock's result carries, the sixteen
+// the trustedzones adopt of a securelock; ecld-test and the local API name a
+// code by this table.
 const TASK_STATUS_NAMES = {
   0: 'SUCCESS',
   1: 'SYSTEM_ERROR',
@@ -74,6 +78,7 @@ const TASK_STATUS_NAMES = {
   5: 'PAYLOAD_NOT_DEFINED',
   6: 'PAYLOAD_CHECKSUM_ERROR',
   7: 'INPUT_CHECKSUM_ERROR',
+  20: 'SIGNATURE_ERROR',
   28: 'IMPORT_ERROR',
   32: 'CONFIG_ERROR',
   34: 'ESR_GAS_LIMIT_EXCEEDED',
@@ -426,8 +431,8 @@ async function main() {
   console.log(`task code: ${out.task_code} (${out.task_code_name})`);
   console.log(`result   : ${JSON.stringify(out.result)}`);
   if (out.task_code !== 0) {
-    console.log('\nThis is exactly what the network would write on-chain — the failed');
-    console.log('attempt would still cost gas. Fix locally, then submit.');
+    console.log('\nThis is the code the network would record for the task: an order whose');
+    console.log('program fails is paid as run. Fix locally, then submit.');
   }
   process.exit(out.task_code === 0 ? 0 : 1);
 }

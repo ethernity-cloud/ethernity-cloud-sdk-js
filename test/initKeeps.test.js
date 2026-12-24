@@ -121,3 +121,22 @@ test('ecld-init run again keeps a changed backend.js, writes a deleted file of t
   assert.match(r.out, /Image: 'demo' is available on the Bloxberg_Testnet blockchain\./);
   assert.equal(fs.readFileSync(path.join(dir, 'installs.txt'), 'utf8').split('\n').filter(Boolean).length, 1);
 });
+
+test('an owner of the image name that cannot be read ends ecld-init with status 1 after the sentence that says so, nothing more written', async (t) => {
+  const dir = scratch(t);
+  fs.writeFileSync(path.join(dir, '.env'), 'PROJECT_NAME=demo\n');
+  const state = cutState();
+  state.registries = {};
+  const chain = path.join(dir, 'chain.json');
+  fs.writeFileSync(chain, JSON.stringify(state));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(ecld_.*|private_key|blockchain_network)$/i.test(k)));
+  const r = await init(dir, [[/name for your project/, 'demo']], {
+    ...env,
+    ECLD_ESR_ENABLE: 'false', ECLD_EXEC_MODE: 'task', ECLD_INSTALLS: path.join(dir, 'installs.txt'), ECLD_STANDIN_CHAIN: chain,
+    NODE_OPTIONS: `--require ${JSON.stringify(path.join(__dirname, 'helpers', 'standin_chain_preload.js'))}`,
+  });
+  assert.equal(r.status, 1, r.out + r.err);
+  assert.match(r.out, /The owner of 'demo' could not be read: /);
+  assert.equal(fs.readFileSync(path.join(dir, '.env'), 'utf8'), 'PROJECT_NAME=demo\n');
+  assert.equal(fs.existsSync(path.join(dir, 'installs.txt')), false);
+});

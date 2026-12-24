@@ -180,6 +180,16 @@ class Chain {
           const tz = Object.values(contract.trustedzones).find((t) => t.hash === args[0]);
           return tz ? tz.session : '';
         }
+        case 'trustedZoneImageDetails': {
+          const [name, tz] = Object.entries(contract.trustedzones).find(([, t]) => t.hash === args[0]) || [];
+          return tz
+            ? [tz.owner || ZERO, args[0], 'v3', tz.session, 0, tz.owner || ZERO, false, false, tz.cert, tz.compose, name]
+            : [ZERO, '', '', '', 0, ZERO, false, false, '', '', ''];
+        }
+        case 'trustedZoneImageKeySet': {
+          const tz = Object.values(contract.trustedzones).find((t) => t.hash === args[0]);
+          return (tz && tz.keySet) || '0x';
+        }
         case 'registerImage': {
           const [hash, version, name, compose, session, fee, peer] = args;
           if (contract.seeding) error('SeedingOpen', []);

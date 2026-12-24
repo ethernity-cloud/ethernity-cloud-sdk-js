@@ -683,7 +683,7 @@ const main = async () => {
             if (pem && (registration.harvested(harvestOutput, (o) => key_set.readHarvest(o).why === null) || run.status === 0)) {
                 return { certificate: pem, keyText: harvestOutput };
             }
-            const cause = registration.harvestFailure(harvestOutput, fs.existsSync('/dev/sgx_enclave'));
+            const cause = registration.harvestFailure(harvestOutput, fs.existsSync(registration.SGX_DEVICE));
             if (cause === 'session' && casTestnet && Date.now() + registration.RECORD_LINE_MS < deadline) {
                 console.log(`\t   The members do not hold the session ${ENCLAVE_NAME_SECURELOCK} yet; the harvest is tried again in ${registration.RECORD_LINE_MS / 1000} s`);
                 await new Promise((resolve) => setTimeout(resolve, registration.RECORD_LINE_MS));
@@ -700,15 +700,23 @@ const main = async () => {
         }
     };
 
-    // The extraction service, on a twin whose machine has no SGX device:
-    // used without a question where ECLD_REMOTE_CERT_EXTRACTION is always;
-    // asked on a terminal (ECLD_ASSUME_YES of 1, true or yes answering yes),
-    // a no ending the publish with status 1; without a terminal the question
-    // cannot be asked and the publish ends with status 2.
+    // The extraction service, on a twin whose machine has no SGX device
+    // (registration.js serviceRoad): not used where
+    // ECLD_REMOTE_CERT_EXTRACTION is never, the publish ending with status
+    // 1; used without a question where it is always; asked on a terminal
+    // (ECLD_ASSUME_YES of 1, true or yes answering yes), a no ending the
+    // publish with status 1; without a terminal the question cannot be asked
+    // and the publish ends with status 2.
     const serviceCertificate = async () => {
-        console.log("\n\nIt seems that your machine is not SGX compatible.\n");
-        if (String(process.env.ECLD_REMOTE_CERT_EXTRACTION || '').trim().toLowerCase() !== 'always') {
-            if (!process.stdin.isTTY) {
+        console.log(`\n\n${registration.NO_SGX_DEVICE}\n`);
+        const road = registration.serviceRoad(process.env, Boolean(process.stdin.isTTY));
+        if (road === 'never') {
+            console.log('\t✘  Remote extraction disabled by ECLD_REMOTE_CERT_EXTRACTION=never');
+            console.log('\n\tPlease configure local SGX support and run the setup again');
+            process.exit(1);
+        }
+        if (road !== 'always') {
+            if (road === 'noTerminal') {
                 console.error('Error: the harvest gave no certificate and there is no terminal to ask whether to use the Ethernity Cloud public certificate extraction service: set ECLD_REMOTE_CERT_EXTRACTION=always to use it.');
                 process.exit(2);
             }

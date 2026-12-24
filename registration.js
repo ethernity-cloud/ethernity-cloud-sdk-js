@@ -115,6 +115,22 @@ function harvestFailure(output, sgxDevice) {
   return 'output';
 }
 
+// The SGX device a local harvest needs, and the sentence of a machine that
+// has none.
+const SGX_DEVICE = '/dev/sgx_enclave';
+const NO_SGX_DEVICE = `This machine has no ${SGX_DEVICE}: the securelock's certificate cannot be harvested here.`;
+
+// The road of a certificate the extraction service gives, by
+// ECLD_REMOTE_CERT_EXTRACTION of `env` (in any case): 'never' (the service
+// is not used and the publish ends with status 1), 'always' (used without a
+// question); else 'ask' where `isTTY` holds and 'noTerminal' (the publish
+// ends with status 2) where it does not.
+function serviceRoad(env, isTTY) {
+  const choice = String(env.ECLD_REMOTE_CERT_EXTRACTION || '').trim().toLowerCase();
+  if (choice === 'never' || choice === 'always') return choice;
+  return isTTY ? 'ask' : 'noTerminal';
+}
+
 // The last TAIL_LINES lines of `output` that hold anything.
 const tailOf = (output) => String(output || '').split(/\r?\n/).filter((l) => l.trim()).slice(-TAIL_LINES);
 
@@ -179,5 +195,5 @@ module.exports = {
   RETRY_POLL_MS, RETRY_WAIT_MS, RECORD_POLL_MS, RECORD_WAIT_MS, RECORD_LINE_MS, HARVEST_MS, KEY_SET_POLL_MS, KEY_SET_WAIT_MS,
   PIN_POLL_MS, PIN_WAIT_MS, TAIL_LINES,
   untilCurrent, waitForRecordOfSession, harvested, harvest, harvestFailure, tailOf, waitForKeySet, waitUntilPinned, pemBlock, harvestContainer,
-  stateWalletOf,
+  stateWalletOf, SGX_DEVICE, NO_SGX_DEVICE, serviceRoad,
 };

@@ -115,6 +115,22 @@ test('a failed harvest is told by its cause: the session or service not held yet
   assert.deepEqual(r.tailOf(output), Array.from({ length: 15 }, (_, i) => `line ${i + 5}`));
 });
 
+test('a machine without the SGX device is told in the Python SDK\'s sentence; ECLD_REMOTE_CERT_EXTRACTION never takes no service, always takes it without a question, else a terminal is asked and no terminal ends the publish', () => {
+  assert.equal(r.SGX_DEVICE, '/dev/sgx_enclave');
+  assert.equal(r.NO_SGX_DEVICE, 'This machine has no /dev/sgx_enclave: the securelock\'s certificate cannot be harvested here.');
+  for (const isTTY of [true, false]) {
+    for (const value of ['never', 'NEVER', ' never ']) assert.equal(r.serviceRoad({ ECLD_REMOTE_CERT_EXTRACTION: value }, isTTY), 'never', value);
+    for (const value of ['always', 'Always']) assert.equal(r.serviceRoad({ ECLD_REMOTE_CERT_EXTRACTION: value }, isTTY), 'always', value);
+  }
+  for (const env of [{}, { ECLD_REMOTE_CERT_EXTRACTION: '' }, { ECLD_REMOTE_CERT_EXTRACTION: 'yes' }]) {
+    assert.equal(r.serviceRoad(env, true), 'ask');
+    assert.equal(r.serviceRoad(env, false), 'noTerminal');
+  }
+  const run = fs.readFileSync(path.join(__dirname, '..', 'nodenithy', 'run.js'), 'utf8');
+  assert.ok(run.includes('console.log(`\\n\\n${registration.NO_SGX_DEVICE}\\n`);'));
+  assert.ok(!run.includes('not SGX compatible'));
+});
+
 test('the key set is read back every 15 s for up to 600 s until it is the value written; another value ends at once', async () => {
   const value = Buffer.from('ECKSvalue');
   const digest = (b) => crypto.createHash('sha256').update(b).digest('hex');

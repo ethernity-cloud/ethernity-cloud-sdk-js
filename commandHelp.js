@@ -21,7 +21,7 @@ const USAGE = {
     'its key set and its certificate on the network. A publish that stopped goes on where it stood when run again.',
     'ECLD_PRIVATE_KEY (and ECLD_KEY_PASSWORD) give the key without a terminal; DEVELOPER_FEE the publisher\'s fee;',
     'ECLD_ASSUME_YES (1, true or yes) answers the question of the extraction service; ECLD_REMOTE_CERT_EXTRACTION=always',
-    'uses it without a terminal.',
+    'uses it without a terminal, ECLD_REMOTE_CERT_EXTRACTION=never not at all.',
   ],
   'ecld-test': [
     'Usage: ecld-test <code> | ecld-test --file <payload.js> [--input <file> | --input-text <text>] [--caller <address>]',

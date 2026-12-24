@@ -44,8 +44,11 @@ const executor = local.loadExecutor(path.join(project, 'src'));
 const esr = local.installEsr(executor, CALLER);
 // The peer the next connection is reported from; null for its own.
 let peer = null;
+// The requests the server took, in their order.
+let arrived = 0;
 const handler = local.requestHandler({ executor, esr, defaultCaller: CALLER, backendFunctions: ['save', 'ownerOf', 'forge'] });
 const server = http.createServer({ requireHostHeader: false }, (req, res) => {
+  arrived += 1;
   if (peer !== null) Object.defineProperty(req.socket, 'remoteAddress', { value: peer, configurable: true });
   handler(req, res);
 });
@@ -204,7 +207,10 @@ test('loopbackPeer holds the loopback addresses alone', () => {
 test('two tasks at once run one after the other, each with its own caller: each task\'s records are its own', async () => {
   const task = (payload, caller) => ask({ method: 'POST', at: '/v1/task', host: `127.0.0.1:${port}`, body: JSON.stringify({ payload, caller }) });
   const ended = [];
+  const before = arrived;
   const first = task('save("first", 200)', CALLER).then((r) => { ended.push('first'); return r; });
+  // The second is sent once the server took the first.
+  while (arrived === before) await new Promise(setImmediate);
   const second = task('save("second", 0)', OTHER).then((r) => { ended.push('second'); return r; });
   const [a, b] = await Promise.all([first, second]);
   assert.deepEqual([JSON.parse(a.text).task_code, JSON.parse(b.text).task_code], [0, 0]);
@@ -212,6 +218,27 @@ test('two tasks at once run one after the other, each with its own caller: each 
   const ownerOf = async (key) => JSON.parse(JSON.parse((await task(`ownerOf("${key}")`, CALLER)).text).result).data;
   assert.equal(await ownerOf('first'), CALLER.toLowerCase());
   assert.equal(await ownerOf('second'), OTHER.toLowerCase());
+});
+
+test('ecld-test\'s table of codes is the securelock\'s task codes but 33, a step\'s code alone', () => {
+  const { TaskStatus } = require('../nodenithy/build/securelock/src/task_status.js');
+  const codes = Object.fromEntries(Object.entries(TaskStatus).filter(([, code]) => code !== TaskStatus.EXECUTION_TIMEOUT).map(([name, code]) => [code, name]));
+  assert.equal(Object.keys(local.TASK_STATUS_NAMES).length, 16);
+  assert.deepEqual(local.TASK_STATUS_NAMES, codes);
+  assert.equal(local.TASK_STATUS_NAMES[20], 'SIGNATURE_ERROR');
+  assert.equal(local.TASK_STATUS_NAMES[33], undefined);
+});
+
+test('a failed program is told in its last lines as the code the network records, paid as run', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecld-test-run-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(dir, 'src', 'serverless'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'src', 'serverless', 'backend.js'), 'module.exports = { fail() { throw new Error(\'boom\'); } };\n');
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(ecld_.*|wallet_address|node_path)$/i.test(k)));
+  const r = require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, '..', 'test.js'), 'fail()'], { cwd: dir, env, encoding: 'utf8' });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /^task code: 4 \(BASE_EXCEPTION\)$/m);
+  assert.ok(r.stdout.includes('\nThis is the code the network would record for the task: an order whose\nprogram fails is paid as run. Fix locally, then submit.\n'), r.stdout);
 });
 
 test('a task whose save carried another caller than the task\'s answers SECURITY_VIOLATION over the securelock\'s text; the next task runs', async () => {
