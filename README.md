@@ -163,6 +163,19 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   anything, when the directory holds a file named `.env` or `.env.<anything>`
   at any depth, and names each such file; a secret belongs in the task's
   payload or input, which are encrypted for the enclave.
+  A Nodenithy build then reads `src/serverless` depth first without
+  following a link and stops, naming each, at an entry the enclave's image
+  cannot hold (neither a regular file, a directory nor a symbolic link; more
+  than 64 names below the enclave's root; a path in the enclave of 4,096
+  bytes or more; a line break in a path or a link's target), and at a
+  `.env*`, `*.pem`, `*.key`, `*.p12` or `id_*` file (the name read in lower
+  case) and a link that leads out of `src/serverless`, unless `ECLD_BAKE`
+  (the environment or `.env`) names it: paths under `src/serverless`, commas
+  between them. A name `ECLD_BAKE` holds that is no such file stops it too,
+  and `ECLD_BAKE` takes nothing of the `.env` refusal back. The build says
+  each empty directory, which the image does not hold, prints every file and
+  link it bakes, and copies `src/serverless` into its context with each link
+  kept as a link.
   The build first checks the network against its PoX (see "Blockchain
   compatibility") and takes everything of the network from its row: the
   trustedzone it bundles, written into `.env` as `TRUSTED_ZONE_IMAGE` at
@@ -796,7 +809,7 @@ registryEpc.js  registryKeySet.js  registrySeeding.js     the image registry's E
 fees.js  privateKey.js  revert.js                         a send's fee, the publishing key, a revert's reason
 localKubo.js  localRegistry.js                            the publish's IPFS node, the build's and the publish's registries
 buildDocker.js                                            the build's docker commands
-serverlessEnvFiles.js  payloadLint.mjs                    the build's checks of src/serverless
+serverlessEnvFiles.js  serverlessFiles.js  payloadLint.mjs the build's checks of src/serverless and what it bakes
 cas/                                                      the CAS session, its registry and its resolver
 nodenithy/                                                the Nodenithy securelock, its build, its publish
                                                           and its Hello World template

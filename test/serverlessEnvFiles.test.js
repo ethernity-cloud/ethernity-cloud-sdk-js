@@ -32,16 +32,18 @@ const TAIL = [
 // Names that are not .env and not .env.<anything>.
 const OTHER_NAMES = ['env.js', 'config.env.json', '.envrc', '.environment', 'dotenv', 'a.env', 'env', '.env_local', 'x.env.production'];
 // Each entry, its backend file, the directory it copies src/serverless into,
-// the line its first docker command prints where it finds no docker, and
-// whether the copy stands after the build ended.
+// the line its first docker command prints where it finds no docker,
+// whether the copy stands after the build ended, and the environment that
+// names the files of OTHER_NAMES nodenithy/build.mjs bakes only where
+// ECLD_BAKE names them (serverlessFiles.js), whose list it prints.
 const ENTRIES = [
   {
     entry: 'nodenithy/build.mjs', backend: ['backend.js', 'module.exports = {};\n'], dest: 'node_modules/@ethernity-cloud/sdk-js/nodenithy/build/securelock/src/serverless',
-    noDocker: /^ERROR: docker could not start registry@sha256:[0-9a-f]{64}: /, copyStays: false,
+    noDocker: /^ERROR: docker could not start registry@sha256:[0-9a-f]{64}: /, copyStays: false, bake: { ECLD_BAKE: '.envrc,.environment,.env_local' }, printsBaked: true,
   },
   {
     entry: 'pynithy/build.mjs', backend: ['backend.py', 'x = 1\n'], dest: 'node_modules/@ethernity-cloud/sdk-js/pynithy/build/securelock/src/serverless',
-    noDocker: /^Error executing command: docker pull registry:2$/, copyStays: true,
+    noDocker: /^Error executing command: docker pull registry:2$/, copyStays: true, bake: {}, printsBaked: false,
   },
 ];
 // The variables of the test's own environment an entry reads.
@@ -81,7 +83,7 @@ function build(t, entry, dir, extra = {}) {
   Object.assign(env, extra);
   env.PATH = scratch(t);
   const run = spawnSync(process.execPath, [path.join(ROOT, entry.entry)], { cwd: dir, env, encoding: 'utf8' });
-  return { status: run.status, lines: run.stderr.split(/\r?\n/).filter((line) => line !== '') };
+  return { status: run.status, lines: run.stderr.split(/\r?\n/).filter((line) => line !== ''), out: run.stdout.split(/\r?\n/) };
 }
 
 function link(t, target, name, type) {
@@ -188,11 +190,14 @@ for (const entry of ENTRIES) {
   test(`${entry.entry}: env.js, config.env.json and the project's own .env are not refused: the build copies src/serverless and goes on`, (t) => {
     const dir = project(t, entry, OTHER_NAMES);
     put(dir, '.env', 'A=1\n');
-    const run = build(t, entry, dir, { BLOCKCHAIN_NETWORK: 'Bloxberg_Testnet' });
+    const run = build(t, entry, dir, { BLOCKCHAIN_NETWORK: 'Bloxberg_Testnet', ...entry.bake });
     assert.ok(!run.lines.some((line) => line === HEAD || TAIL.includes(line)), run.lines.join('\n'));
     assert.ok(run.lines.some((line) => entry.noDocker.test(line)), run.lines.join('\n'));
     assert.equal(run.status, 1);
-    for (const name of [entry.backend[0], ...OTHER_NAMES]) assert.equal(fs.existsSync(path.join(dir, entry.dest, name)), entry.copyStays, name);
+    for (const name of [entry.backend[0], ...OTHER_NAMES]) {
+      assert.equal(fs.existsSync(path.join(dir, entry.dest, name)), entry.copyStays, name);
+      if (entry.printsBaked) assert.ok(run.out.includes(`\t   src/serverless/${name}`), name);
+    }
   });
 }
 

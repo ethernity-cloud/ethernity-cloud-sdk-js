@@ -158,6 +158,7 @@ test('every relative import of a packed JavaScript file names a file of the pack
   const has = (file, specifier) => imports.some(([from, to]) => from === file && to === specifier);
   assert.ok(has('nodenithy/build.mjs', '../payloadLint.mjs'));
   assert.ok(has('nodenithy/build.mjs', '../buildDocker.js'));
+  assert.ok(has('nodenithy/build.mjs', '../serverlessFiles.js'));
   assert.ok(has('pynithy/build.mjs', '../buildDocker.js'));
   assert.ok(has('nodenithy/build/securelock/src/etny_exec.js', './serverless/backend'));
   const unresolved = imports

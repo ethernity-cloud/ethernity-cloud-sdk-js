@@ -55,6 +55,7 @@ const securelockDockerfile = require('./securelockDockerfile.js');
 const { LocalRegistry } = require('../localRegistry.js');
 const buildDocker = require('../buildDocker.js');
 const serverlessEnvFiles = require('../serverlessEnvFiles.js');
+const serverlessFiles = require('../serverlessFiles.js');
 const { buildTarget, dockerfileValues } = require('../buildTarget.js');
 const { targetRecord } = require('../publishChecks.js');
 
@@ -144,6 +145,20 @@ try {
   console.warn(`WARNING: payload safety lint skipped (${e && e.message ? e.message : e})`);
 }
 
+// What the image holds of src/serverless (serverlessFiles.js): an entry the
+// image cannot hold, and a .env* or key file or a link that leads out of
+// src/serverless that ECLD_BAKE does not name, end the build here; every
+// file and link baked is printed.
+let baked;
+try {
+  baked = serverlessFiles.bakedFiles(serverlessFiles.entriesOf(srcDir),
+    serverlessFiles.bakedExceptions(process.env[serverlessFiles.BAKE_SETTING]));
+} catch (e) {
+  (e.lines || [`ERROR: ${e.message}`]).forEach((line) => console.error(line));
+  process.exit(1);
+}
+serverlessFiles.bakeNotice(baked).forEach((line) => console.log(line));
+
 // The build's own objects, removed when the build ends, on every end: the
 // registry with its volume and the tags of its address, and the copy of
 // src/serverless in the build's context. An interrupt, end or hang-up
@@ -160,8 +175,12 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => p
 // src/serverless as it is, its links kept as links, in place of what the
 // build's context held.
 console.log(`Copying ${srcDir} to ${destDir}`);
-fs.rmSync(destDir, { recursive: true, force: true });
-fs.cpSync(srcDir, destDir, { recursive: true, verbatimSymlinks: true });
+try {
+  serverlessFiles.copyServerless(srcDir, destDir);
+} catch (e) {
+  console.error(`ERROR: src/serverless could not be copied into the build's context: ${e.message}`);
+  process.exit(1);
+}
 
 process.chdir(buildDir);
 

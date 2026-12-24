@@ -37,6 +37,7 @@
     "localRegistry.js",
     "buildDocker.js",
     "serverlessEnvFiles.js",
+    "serverlessFiles.js",
     "revert.js",
     "registrySeeding.js",
     "registryEpc.js",
