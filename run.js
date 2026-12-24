@@ -78,6 +78,11 @@ const { PUBLIC_IPFS_HOST } = require('./localKubo.js');
 const { reportRun, jsonText } = require('./runReport.js');
 const execution = require('./execution.js');
 const { resolvePrivateKey, promptHidden, readEnvFile, KeyError } = require('./privateKey.js');
+const payloadForm = require('./nodenithy/build/securelock/src/payload_form.js');
+
+// The refusal of a payload outside the form of a dApp that keeps saved state.
+const SAVED_STATE_PAYLOAD = 'this dApp keeps saved state: its payload is one call of a function of src/serverless/backend.js, '
+  + 'or of the SDK\'s result and read calls, with literal values, as in hello("World"). Nothing was sent.';
 
 // The end of a run of mode session.
 const SESSION_LATER = 'a session through ecld-run comes with a later version of this SDK.';
@@ -288,6 +293,18 @@ function trustedzoneFor(opts, row, env) {
   return casConfig.nameOnNetwork(env.TRUSTED_ZONE_IMAGE, row.name) || null;
 }
 
+/* The names src/serverless/backend.js of the project in `cwd` declares
+ * callable by a payload (payload_form.declaredFunctions), read from the
+ * file's text, no backend loaded; none where the file is not there or the
+ * parser refuses it. */
+function backendNames(cwd) {
+  try {
+    return payloadForm.declaredFunctions(fs.readFileSync(path.join(cwd, 'src', 'serverless', 'backend.js'), 'utf8'));
+  } catch (e) {
+    return [];
+  }
+}
+
 /* `text` ending in "Nothing was sent.": the sentence after it where `text`
  * does not end in it. */
 function nothingSent(text) {
@@ -325,7 +342,9 @@ Local sibling: ecld-test.
 usage: ecld-run --ipfs <url> 'hello("World")' | ecld-run --ipfs <url> --file payload.js
        ecld-run --ipfs <url> --input data.json 'fn(___etny_data_set___)'
 
-payload:   a code string, or --file <path>; input via --input <file> / --input-text <str>
+payload:   a code string, or --file <path>; input via --input <file> / --input-text <str>; a dApp that keeps saved
+           state takes one call of a function of src/serverless/backend.js, or of the SDK's result and read calls,
+           with literal values, and a script on a dApp without it
 storage:   --ipfs <Kubo RPC API URL> (required): the API a request's files go to, with ECLD_IPFS_TOKEN or IPFS_TOKEN
            as its Authorization header (the public API takes writes only with a writer token)
 network:   --network <a network of this release, any case> (default: BLOCKCHAIN_NETWORK from .env, else
@@ -444,6 +463,16 @@ async function runCommand(argv, {
   if (!securelock) {
     err('ecld-run: no securelock enclave: set PROJECT_NAME in .env (run ecld-init/ecld-publish) or pass --securelock.');
     return 1;
+  }
+  // A Nodenithy dApp that keeps saved state takes a payload of one form
+  // (payload_form.js): sent to the project's own securelock, the payload is
+  // held to a plain task's form with the names its backend file's text
+  // declares, before the runner is loaded or a key is asked for.
+  const ownSecurelock = !opts.securelock || opts.securelock === env.PROJECT_NAME || securelock === casConfig.nameOnNetwork(env.PROJECT_NAME, row.name);
+  if (networks.stateOn(env) && env.SERVICE_TYPE !== 'Pynithy' && ownSecurelock
+    && payloadForm.payloadForm(code, backendNames(cwd)) === null) {
+    err(`ecld-run: ${SAVED_STATE_PAYLOAD}`);
+    return 2;
   }
   const trustedzone = trustedzoneFor(opts, row, env);
 

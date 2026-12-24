@@ -233,6 +233,13 @@ test('the table of the template\'s backend and of the ESR example\'s is their fu
   assert.throws(() => form.declaredFunctions('function hello( {'), (e) => e instanceof SyntaxError && e.loc.line === 1);
   // Names an object of the language answers for are no names of the table.
   for (const name of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) assert.equal(table.has(name), false, name);
+  // The templates' payloads are inside the form of the template's table.
+  for (const road of ['nodenithy', 'pynithy']) {
+    const app = fs.readFileSync(path.join(ROOT, road, 'src', 'ec_helloworld_example.js'), 'utf8');
+    const code = /^const code = `([^`]*)`;$/m.exec(app);
+    assert.ok(code, road);
+    assert.equal(plain(code[1], form.declaredFunctions(template)).call.callee, 'hello', road);
+  }
 });
 
 test('the refusal\'s text and the two bounds are the module\'s constants', () => {

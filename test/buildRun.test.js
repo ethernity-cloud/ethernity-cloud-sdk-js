@@ -85,6 +85,54 @@ test('a src/serverless that holds a package.json and no package-lock.json ends t
   assert.deepEqual(built.state.contexts, [['backend.js', 'package-lock.json', 'package.json']]);
 });
 
+test('with saved state on the build prints the functions a payload may call and the SDK\'s calls; an entry file the parser refuses ends it before docker runs; an empty table and a sample payload outside the form are warnings and the build goes on', (t) => {
+  const p = h.project(t);
+  if (!p) return;
+  const SAVED = `${h.ENV_FILE}ESR_ENABLED=true\n`;
+  const TABLE = [
+    'Saved state is on: a payload of this dApp is one call of one of these functions, with literal values.',
+    '  of src/serverless/backend.js: hello',
+    '  of the SDK: ___etny_result___, ecldResult, ecld.result, esrFetch, ecld.fetch, taskCaller, esrOwner, esrAcl, esrNonce',
+    'Any other payload ends with task code 5 (PAYLOAD_NOT_DEFINED).',
+    'A name that is bound again when the backend loads is not called.',
+  ];
+  const tableIn = (out) => {
+    const lines = out.split('\n');
+    const at = lines.indexOf(TABLE[0]);
+    return at === -1 ? [] : lines.slice(at, at + TABLE.length);
+  };
+  fs.writeFileSync(path.join(p.dir, '.env'), `${SAVED}ECLD_TEST_CODE=hello("World")\n`);
+  const good = h.build(p, h.machine());
+  assert.equal(good.status, 0, good.out + good.err);
+  assert.deepEqual(tableIn(good.out), TABLE);
+  assert.doesNotMatch(good.err, /WARNING: ECLD_TEST_CODE/);
+  // A sample payload outside the form.
+  fs.writeFileSync(path.join(p.dir, '.env'), `${SAVED}ECLD_TEST_CODE=hello(); "a script"\n`);
+  const sample = h.build(p, h.machine());
+  assert.equal(sample.status, 0, sample.out + sample.err);
+  assert.ok(sample.err.includes('WARNING: ECLD_TEST_CODE is not a payload this dApp takes ("PAYLOAD_NOT_DEFINED: the payload is not one call of a backend function with literal arguments"). The build goes on.'), sample.err);
+  // An empty table.
+  fs.writeFileSync(path.join(p.serverless, 'backend.js'), 'const hello = () => "Hello";\nmodule.exports = { hello };\n');
+  fs.writeFileSync(path.join(p.dir, '.env'), SAVED);
+  const empty = h.build(p, h.machine());
+  assert.equal(empty.status, 0, empty.out + empty.err);
+  assert.deepEqual(tableIn(empty.out)[1], '  of src/serverless/backend.js: none');
+  assert.ok(empty.err.includes('WARNING: src/serverless/backend.js declares no function a payload can call. A function is called where the file declares it '
+    + 'at its top as "function name(...)" or "async function name(...)" and exports it under that name.'), empty.err);
+  // An entry file the parser refuses.
+  fs.writeFileSync(path.join(p.serverless, 'backend.js'), 'module.exports = {};\nconst = 1;\nfunction hello() {}\n');
+  fs.writeFileSync(path.join(p.dir, '.env'), SAVED);
+  const refused = h.build(p, h.machine());
+  assert.equal(refused.status, 1, refused.out + refused.err);
+  assert.ok(refused.err.includes('ERROR: src/serverless/backend.js is not read as a script (line 2). With saved state on, a payload calls the functions '
+    + 'this file declares, and none can be listed.'), refused.err);
+  assert.deepEqual(refused.log, []);
+  // Saved state off: no table.
+  fs.writeFileSync(path.join(p.dir, '.env'), h.ENV_FILE);
+  const off = h.build(p, h.machine());
+  assert.deepEqual(tableIn(off.out), []);
+});
+
 test('every port a build publishes is on 127.0.0.1, and none is 5000 of every interface', (t) => {
   const p = h.project(t);
   if (!p) return;

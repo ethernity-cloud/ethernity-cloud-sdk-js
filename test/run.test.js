@@ -36,13 +36,17 @@ let enums = null;
 const driven = runnerFile('enums.js') === null ? runnerNotHeld() : false;
 
 // ecld-run with `args` (and --ipfs `ipfs` where it is not null) in a scratch
-// project whose .env is `envFile`, its environment `env` alone, over a
-// stand-in runner of `scene`: resolves { status, out, err, calls, named,
-// loaded }.
-async function ecldRun(t, args, { envFile = PROJECT, env = { ECLD_PRIVATE_KEY: KEY }, scene = {}, ipfs = IPFS, isTTY = false } = {}) {
+// project whose .env is `envFile` and whose src/serverless/backend.js is
+// `backend` where it is given, its environment `env` alone, over a stand-in
+// runner of `scene`: resolves { status, out, err, calls, named, loaded }.
+async function ecldRun(t, args, { envFile = PROJECT, env = { ECLD_PRIVATE_KEY: KEY }, scene = {}, ipfs = IPFS, isTTY = false, backend = null } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecld-run-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   if (envFile !== null) fs.writeFileSync(path.join(dir, '.env'), envFile);
+  if (backend !== null) {
+    fs.mkdirSync(path.join(dir, 'src', 'serverless'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'serverless', 'backend.js'), backend);
+  }
   const runner = standIn(enums, { quote: QUOTE, ...scene });
   const lines = { out: [], err: [] };
   let loaded = 0;
@@ -372,6 +376,37 @@ test.describe('a run over the stand-in runner', { skip: driven }, () => {
       assert.equal(r.status, 0, r.err.join('\n'));
       assert.equal(ranWith(r).trustedzone, trustedzone, type);
     }
+  });
+
+  test('on a project with saved state on a payload outside the form ends ecld-run with status 2 before a key is asked for and before the runner is loaded; one inside it is sent; with saved state off a script is sent; with --securelock of another dApp nothing is checked', async (t) => {
+    const backend = 'function hello(msg = "World") { return "Hello " + msg; }\nmodule.exports = { hello };\n';
+    const saved = `${PROJECT}ESR_ENABLED=true\n`;
+    const refusal = 'ecld-run: this dApp keeps saved state: its payload is one call of a function of src/serverless/backend.js, or of the SDK\'s '
+      + 'result and read calls, with literal values, as in hello("World"). Nothing was sent.';
+    for (const payload of ['hello(); "a script"', 'greet()', 'esrGrant("k", "0x1111111111111111111111111111111111111111")']) {
+      const refused = await ecldRun(t, [payload], { envFile: saved, backend, env: {} });
+      assert.equal(refused.status, 2, refused.err.join('\n'));
+      assert.deepEqual(refused.err, [refusal]);
+      assert.equal(refused.loaded, 0, 'the runner is not loaded');
+      assert.deepEqual(refused.calls, []);
+    }
+    for (const payload of ['hello("World")', '___etny_result___(hello())', "esrFetch('profile')"]) {
+      const sent = await ecldRun(t, ['--bid-wei', '1', payload], { envFile: saved, backend });
+      assert.equal(sent.status, 0, sent.err.join('\n'));
+      assert.equal(ranWith(sent).code, payload);
+    }
+    const script = 'hello(); "a script"';
+    const off = await ecldRun(t, ['--bid-wei', '1', script], { backend });
+    assert.equal(off.status, 0, off.err.join('\n'));
+    assert.equal(ranWith(off).code, script);
+    const other = await ecldRun(t, ['--bid-wei', '1', '--securelock', 'another-dapp', script], { envFile: saved, backend });
+    assert.equal(other.status, 0, other.err.join('\n'));
+    assert.deepEqual([ranWith(other).securelock, ranWith(other).code], ['another-dapp', script]);
+    // The project's own securelock by its name; a backend the parser refuses gives no function of its own.
+    const own = await ecldRun(t, ['--securelock', 'demo', script], { envFile: saved, backend, env: {} });
+    assert.equal(own.status, 2);
+    const broken = await ecldRun(t, ['hello("World")'], { envFile: saved, backend: 'function hello( {', env: {} });
+    assert.deepEqual([broken.status, broken.err], [2, [refusal]]);
   });
 
   test('a runner that holds no call ecld-run makes ends the run with status 2, naming the call and a newer runner, before anything is constructed', async (t) => {

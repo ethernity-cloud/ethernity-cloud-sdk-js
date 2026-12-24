@@ -58,6 +58,8 @@ const serverlessEnvFiles = require('../serverlessEnvFiles.js');
 const serverlessFiles = require('../serverlessFiles.js');
 const { buildTarget, dockerfileValues } = require('../buildTarget.js');
 const { targetRecord } = require('../publishChecks.js');
+const networks = require('../networks.js');
+const payloadForm = require('./build/securelock/src/payload_form.js');
 
 // src/serverless goes whole into the securelock's image, which is published:
 // a .env file in it ends the build before anything is removed, copied or built.
@@ -140,6 +142,35 @@ try {
 } catch (e) {
   // The lint is best-effort; never block a build on the linter itself failing.
   console.warn(`WARNING: payload safety lint skipped (${e && e.message ? e.message : e})`);
+}
+
+// With saved state on a payload of the dApp is one call of a function the
+// backend declares, or of the SDK's calls (payload_form.js, the securelock's
+// own module): the names the file's text declares callable are printed, a
+// file the parser refuses ends the build, and the project's sample payload,
+// ECLD_TEST_CODE, is held to a plain task's form.
+if (networks.stateOn(process.env)) {
+  let names;
+  try {
+    names = payloadForm.declaredFunctions(fs.readFileSync(backendFile, 'utf8'));
+  } catch (e) {
+    console.error(`ERROR: src/serverless/backend.js is not read as a script (line ${e && e.loc ? e.loc.line : '?'}). `
+      + 'With saved state on, a payload calls the functions this file declares, and none can be listed.');
+    process.exit(1);
+  }
+  console.log('Saved state is on: a payload of this dApp is one call of one of these functions, with literal values.');
+  console.log(`  of src/serverless/backend.js: ${names.length ? names.join(', ') : 'none'}`);
+  console.log(`  of the SDK: ${payloadForm.SDK_CALLS.join(', ')}`);
+  console.log('Any other payload ends with task code 5 (PAYLOAD_NOT_DEFINED).');
+  console.log('A name that is bound again when the backend loads is not called.');
+  if (!names.length) {
+    console.warn('WARNING: src/serverless/backend.js declares no function a payload can call. A function is called where the file '
+      + 'declares it at its top as "function name(...)" or "async function name(...)" and exports it under that name.');
+  }
+  const sample = String(process.env.ECLD_TEST_CODE || '').trim();
+  if (sample && payloadForm.payloadForm(sample, names) === null) {
+    console.warn(`WARNING: ECLD_TEST_CODE is not a payload this dApp takes ("${payloadForm.PAYLOAD_REFUSED_TEXT}"). The build goes on.`);
+  }
 }
 
 // What the image holds of src/serverless (serverlessFiles.js): an entry the

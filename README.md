@@ -421,6 +421,26 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   (`20 SIGNATURE_ERROR`, `34 ESR_GAS_LIMIT_EXCEEDED`, `35 SECURITY_VIOLATION`
   among them); a code other than 0 is the code the network would record
   for the task, and an order whose program fails is paid as run.
+  A dApp with saved state takes a payload of one form: one call of a
+  function that `src/serverless/backend.js` declares, or of the SDK's result
+  and read calls, with literal values: `hello("World")`,
+  `___etny_result___(hello("World"))`, `esrFetch('profile')`. The securelock
+  reads the payload, calls the function itself with those values and
+  evaluates nothing of the payload. A script, a `--file` that holds more
+  than that one call, a function written into the payload and a call of
+  `esrGrant`, `esrRevoke`, `esrSetPublicRead` or `esrTransfer` end with task
+  code 5 over "PAYLOAD_NOT_DEFINED: the payload is not one call of a backend
+  function with literal arguments"; the order is paid as run. A session's
+  payload names its input handler, a function of the backend:
+  `ecld.onInput = handler`. `ecld-test` runs a plain task and no session. A
+  dApp without saved state runs its payload as a script. `ecld-test` and its
+  local API hold a payload to that form where `ESR_ENABLED` of the project's
+  `.env` turns saved state on, and run it as a script where it is off; with
+  saved state on and no `ESR_CONTRACT_ADDRESS` in the environment it names
+  the emulation's registry (`0x0000000000000000000000000000000000000000`) to
+  the executor, and an empty `ESR_CONTRACT_ADDRESS` of the shell ends a task
+  under 32. The emulation runs for every project, under a stand-in identity
+  of the SDK's.
   `npx ecld-test serve` starts a local API (`127.0.0.1:8745` unless `--host`
   and `--port` name others) so the runner's LOCAL mode drives your real
   integration end to end. The payload runs on your machine beside the
@@ -450,6 +470,24 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   it drives the runner end to end — encrypt → on-chain request → the request's
   files added to the IPFS API `--ipfs <url>` names → wait for a node →
   download and decrypt the result. It **costs gas and needs a funded key**.
+  A dApp with saved state takes a payload of one form: one call of a
+  function that `src/serverless/backend.js` declares, or of the SDK's result
+  and read calls, with literal values: `hello("World")`,
+  `___etny_result___(hello("World"))`, `esrFetch('profile')`. The securelock
+  reads the payload, calls the function itself with those values and
+  evaluates nothing of the payload. A script, a `--file` that holds more
+  than that one call, a function written into the payload and a call of
+  `esrGrant`, `esrRevoke`, `esrSetPublicRead` or `esrTransfer` end with task
+  code 5 over "PAYLOAD_NOT_DEFINED: the payload is not one call of a backend
+  function with literal arguments"; the order is paid as run. A session's
+  payload names its input handler, a function of the backend:
+  `ecld.onInput = handler`. A dApp without saved state runs its payload as a
+  script. On a Nodenithy project whose saved state is on, `ecld-run` holds
+  the payload it sends to the project's own securelock to that form, with
+  the functions the text of `src/serverless/backend.js` declares, before the
+  runner is loaded or a key is asked for, and ends with status 2, nothing
+  sent, for one outside it; with saved state off, or with `--securelock` of
+  another dApp, it sends the payload as given.
   `--ipfs` names a Kubo RPC API of your own and has no default: without it
   `ecld-run` ends with status 2 before anything is read or sent.
   `ECLD_IPFS_TOKEN` (or `IPFS_TOKEN`) is its Authorization header, and the
@@ -622,6 +660,26 @@ securelock writes carries the `.securelock` suffix).
   address or of the state registry's configuration is logged by its class
   alone (`ESR_WALLET_ERROR:`, `ESR_STATE_ERROR:`).
   From the ready object on, every end of the securelock's own is status 0.
+- **The payload and the identity key.** On a start that names a state
+  registry the securelock holds the dApp's identity key while a function of
+  the backend runs: the state module seals and signs with keys made from it.
+  On a start that names none the securelock does not read the identity key:
+  it empties the key's file at its start, and a start whose file cannot be
+  emptied ends there. On a start that names a state registry the payload is
+  one call of a function of the backend's table (the functions
+  `src/serverless/backend.js` declares at its top and exports under their
+  own names) or of the SDK's result, fetch and read calls, with literal
+  values or the input's name (`___etny_data_set___`, `ecld.input`), at most
+  65,536 bytes with at most 32 brackets open at once; the securelock calls
+  the function itself, with `this` undefined, awaits its value and evaluates
+  nothing of the payload; any other payload ends under 5, after the mark of
+  the program's start, over "PAYLOAD_NOT_DEFINED: the payload is not one
+  call of a backend function with literal arguments", and the log says that
+  the payload was refused and nothing of it. A session with saved state names
+  a function of the backend as its input handler (`ecld.onInput = handler`):
+  its first run holds no code of the customer's and makes no save, and each
+  input is given to the handler as a string. On a start that names none the
+  payload runs as a script, the backend's functions in its scope.
 - **The hand-over of suite 2.** Every order of a PoX 2.0 network is of suite 2
   (pox-smart-contract-litvm `spec/handover.json`, `spec/key-set.json`). The
   securelock holds its suite-2 seed, the decapsulation key of its
@@ -874,6 +932,8 @@ function hello(msg='World') {
 
 module.exports = { hello };
 ```
+A payload calls a function of backend.js where the file declares it at its top as "function name(...)" or "async function name(...)", exports it under that name (`module.exports = { name }`) and its name does not begin with "_". An arrow function, a function expression, a class and a name taken from another module are not called. ecld-build prints the list. A function receives the values a customer writes; what it does with them is the developer's. With saved state on, `ecld-build` prints the names a payload may call beside the SDK's calls, ends where the file is not read as a script, and warns where it declares none or where `ECLD_TEST_CODE` of `.env` is no payload of that form.
+
 From your frontend application, using the ethernity cloud runner library (`@ethernity-cloud/runner`, installed by `ecld-init` at the version this SDK depends on), you will be calling the function as seen in the below example, where we pass `hello("World");` to be executed on the backend which will run in the Blockchain. `npm start` runs `src/preStart.mjs` first, which fills the constants at the top from the project's `.env`: the securelock name the dApp is published as, the trustedzone it was built against, the network's token address and chain id, the `-unsafe` network when the dApp runs without a CAS, the IPFS API of the dApp's own the task's files go to (`IPFS_ENDPOINT`; without one the page starts no task and says so), and the order's execution object from the `EXEC_*` keys. A `BLOCKCHAIN_NETWORK` of no row, and a row that holds no PoX 2.0, end `npm start` with the sentence `ecld-run` gives.
 ```js
 import './App.css';

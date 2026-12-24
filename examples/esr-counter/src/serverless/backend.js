@@ -8,8 +8,10 @@
  *
  * Every function returns plain data, because ESR state is ENCLAVE-PRIVATE: a
  * client cannot decrypt it. Anything the caller should see has to be returned
- * explicitly — which is the intended pattern: the payload decides what leaves
- * the enclave.
+ * explicitly — which is the intended pattern: the function a payload calls
+ * decides what leaves the enclave. A payload of this dApp, which keeps saved
+ * state, is one call of one of these functions with literal values, as in
+ * `esrIncrementOnce(1)`.
  *
  * Run locally first (free, no chain): `npx ecld-test 'esrSelftest()'` — the
  * local ESR emulator is on by default, so every function here works with zero
@@ -50,9 +52,9 @@ async function esrIncrement(key = 'e2e-counter') {
  * 36 (ESR_NONCE_VIOLATION, its text naming the next number) and the state is
  * untouched: "already applied", not a failure. A save under the number n is
  * made where the key's version is n - 1 (the sequence is 1, 2, 3, ... per
- * key; no gaps, no reuse): pick it with `esrNonce(key) + 1` in the payload
- * scope, or read the version for free from the chain (getState, `ecld-info
- * esr nonce`) before submitting.
+ * key; no gaps, no reuse): read the version with a payload
+ * `esrNonce('e2e-counter')` and add 1, or read it for free from the chain
+ * (getState, `ecld-info esr nonce`) before submitting.
  */
 async function esrIncrementOnce(nonce, key = 'e2e-counter') {
   const { StateRegistry } = require('../ecld_state');

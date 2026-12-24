@@ -167,6 +167,28 @@ test('the local emulation of the state registry is a packed file outside the sec
   assert.ok(fs.readFileSync(path.join(root, 'test.js'), 'utf8').includes("path.join(__dirname, 'local', 'esr_local.js')"));
 });
 
+test('the form\'s module is the one file of the package that the securelock\'s executor, ecld-build and ecld-run load and ecld-test stages; acorn is one exact version in the securelock\'s package.json, its lock file and the SDK\'s package.json', { skip }, () => {
+  const files = new Set(packedFiles());
+  const FORM = 'nodenithy/build/securelock/src/payload_form.js';
+  assert.deepEqual([...files].filter((file) => path.posix.basename(file) === 'payload_form.js'), [FORM]);
+  const imports = (file) => importsOf(fs.readFileSync(path.join(root, file), 'utf8'));
+  assert.ok(imports('nodenithy/build/securelock/src/etny_exec.js').includes('./payload_form'));
+  assert.ok(imports('nodenithy/build.mjs').includes('./build/securelock/src/payload_form.js'));
+  assert.ok(imports('run.js').includes('./nodenithy/build/securelock/src/payload_form.js'));
+  for (const [file, specifier] of [['nodenithy/build/securelock/src/etny_exec.js', './payload_form'], ['nodenithy/build.mjs', './build/securelock/src/payload_form.js'], ['run.js', './nodenithy/build/securelock/src/payload_form.js']]) {
+    assert.equal(resolved(files, file, specifier), FORM, file);
+  }
+  // ecld-test stages the securelock's sources whole, the form's module among them.
+  assert.ok(fs.readFileSync(path.join(root, 'test.js'), 'utf8').includes("const VENDORED_SRC = path.join(__dirname, 'nodenithy', 'build', 'securelock', 'src');"));
+  const sdk = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  const securelock = JSON.parse(fs.readFileSync(path.join(root, 'nodenithy', 'build', 'securelock', 'src', 'package.json'), 'utf8'));
+  const lock = JSON.parse(fs.readFileSync(path.join(root, 'nodenithy', 'build', 'securelock', 'src', 'package-lock.json'), 'utf8'));
+  assert.match(securelock.dependencies.acorn, /^\d+\.\d+\.\d+$/);
+  assert.equal(sdk.dependencies.acorn, securelock.dependencies.acorn);
+  assert.equal(lock.packages['node_modules/acorn'].version, securelock.dependencies.acorn);
+  assert.equal(securelock.dependencies.acorn, '8.19.2');
+});
+
 test('every relative import of a packed JavaScript file names a file of the package', { skip }, () => {
   const files = new Set(packedFiles());
   const imports = [];

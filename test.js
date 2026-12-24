@@ -4,11 +4,24 @@
  *
  * Stages the project's src/serverless next to the vendored securelock
  * executor (the same layout ecld-build produces inside the enclave image) and
- * executes the payload with that executor: same backend reflection, same
- * ___etny_result___ / ___etny_data_set___ scope, same TaskStatus codes.
- * Validates the CALL — names, arguments, result wiring — before anything is
- * paid for on-chain. It does not validate attestation, checksums or
- * encryption; those need a real (testnet) run.
+ * executes the payload with that executor, with the same TaskStatus codes: on
+ * a project whose saved state is on (ESR_ENABLED of the project's .env,
+ * networks.stateOn) the payload is held to the form a securelock with saved
+ * state holds it to, one call of a function of the backend or of the SDK's
+ * result and read calls with literal values (payload_form.js); on a project
+ * whose saved state is off it runs as a script, the backend's functions and
+ * ___etny_result___ / ___etny_data_set___ in its scope. ecld-test runs a
+ * plain task alone. Validates the CALL — names, arguments, result wiring —
+ * before anything is paid for on-chain. It does not validate attestation,
+ * checksums or encryption; those need a real (testnet) run.
+ *
+ * Where the project's saved state is on and the process's environment holds
+ * no ESR_CONTRACT_ADDRESS, the command sets it, before the executor is
+ * loaded, to the registry address its local emulation configures the state
+ * module with (esr_local.js LOCAL_REGISTRY); it changes nothing else of the
+ * process's environment, and a variable of the shell stands (an empty one
+ * ends a task under 32, CONFIG_ERROR). The project's .env is read into an
+ * object of the command's own.
  *
  * Usage, from the project root:
  *
@@ -43,13 +56,14 @@
  * SECURITY_VIOLATION. The module's state is the process's, so the tasks run
  * one at a time: a second request waits for the first task's end.
  *
- * ESR (Enclave State Registry) is emulated locally and ON by default: a
+ * ESR (Enclave State Registry) is emulated locally and ON for every project: a
  * state-using backend -- `require('../ecld_state').StateRegistry`, get/commit,
  * the ownership/ACL API -- runs fully in-process against an in-memory registry
- * + store, with no chain, node, or SGX. State persists between runs in
- * .ecld-esr-local.*.json so a counter advances exactly as it would on-chain.
- * The task caller (the DO owner the trustedzone attests) defaults to your
- * developer address and is set for every task; override with --caller.
+ * + store, with no chain, node, or SGX, under the emulation's stand-in
+ * identity. State persists between runs in .ecld-esr-local.*.json so a
+ * counter advances exactly as it would on-chain. The task caller (the DO
+ * owner the trustedzone attests) defaults to your developer address and is
+ * set for every task; override with --caller.
  *
  * Exit code 0 on TaskStatus SUCCESS, 1 otherwise; with --help or -h the use
  * is printed and nothing is staged or run.
@@ -63,8 +77,10 @@ const net = require('net');
 const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
+const dotenv = require('dotenv');
 const { ethers } = require('ethers');
 const { exitOnHelp } = require('./commandHelp.js');
+const networks = require('./networks.js');
 
 // The names of the task codes a securelock's result carries, the sixteen
 // the trustedzones adopt of a securelock; ecld-test and the local API name a
@@ -133,12 +149,16 @@ function nodeModulesPaths() {
 }
 
 /* Stage the executor + the project's backend the way ecld-build does inside
- * the enclave image, then load the REAL executor from the staged copy. */
-function loadExecutor(projectSrc) {
+ * the enclave image, then load the REAL executor from the staged copy. Where
+ * `savedState` and the process's environment holds no ESR_CONTRACT_ADDRESS,
+ * it is set to the emulation's LOCAL_REGISTRY before the executor is loaded,
+ * so that the executor's start names a state registry. */
+function loadExecutor(projectSrc, { savedState = false } = {}) {
   // The stage lives under the OS temp dir, never inside the SDK package. The
-  // executor's runtime deps (ethers, ...) resolve through NODE_PATH, which is
-  // pointed at the SDK's node_modules, so the staged copy sees the same
-  // modules binary-fs gives the enclave.
+  // executor's runtime deps (ethers, ...) resolve through the module search
+  // folders NODE_PATH gives node's module loader, pointed at the SDK's
+  // node_modules while the loader reads it, so the staged copy sees the same
+  // modules binary-fs gives the enclave; NODE_PATH is as it was after.
   const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'ecld-test-'));
   const cleanup = () => { try { fs.rmSync(stage, { recursive: true, force: true }); } catch (e) {} };
   process.on('exit', cleanup);
@@ -164,12 +184,30 @@ function loadExecutor(projectSrc) {
   } else {
     console.log('backend : none found — running with bare globals, like a stock enclave');
   }
-  process.env.NODE_PATH = [...nodeModulesPaths(), process.env.NODE_PATH]
-    .filter(Boolean).join(path.delimiter);
+  const nodePath = process.env.NODE_PATH;
+  process.env.NODE_PATH = [...nodeModulesPaths(), nodePath].filter(Boolean).join(path.delimiter);
   require('module').Module._initPaths();
+  if (nodePath === undefined) delete process.env.NODE_PATH;
+  else process.env.NODE_PATH = nodePath;
+  if (savedState && !Object.prototype.hasOwnProperty.call(process.env, 'ESR_CONTRACT_ADDRESS')) {
+    process.env.ESR_CONTRACT_ADDRESS = require(path.join(stage, 'esr_local.js')).LOCAL_REGISTRY;
+  }
   const executor = require(path.join(stage, 'etny_exec.js'));
   executor.__stageDir = stage;
   return executor;
+}
+
+/* Whether the saved state of the project in `dir` is on: ESR_ENABLED
+ * (networks.stateOn) of its .env, read into an object of this command's own,
+ * the process's environment standing over it as dotenv's load would let it. */
+function projectSavedState(dir) {
+  let file = {};
+  try {
+    file = dotenv.parse(fs.readFileSync(path.join(dir, '.env')));
+  } catch (e) {
+    file = {};
+  }
+  return networks.stateOn({ ...file, ...process.env });
 }
 
 /* The task caller for local runs -- the DEVELOPER'S address, mirroring the
@@ -389,7 +427,7 @@ async function main() {
   }
 
   const projectSrc = path.resolve(opts.src);
-  const executor = loadExecutor(projectSrc);
+  const executor = loadExecutor(projectSrc, { savedState: projectSavedState(process.cwd()) });
   // Record the backend's exported names once for /v1/health.
   let backendFunctions;
   try {
@@ -444,6 +482,6 @@ if (require.main === module) {
 }
 
 module.exports = {
-  TASK_STATUS_NAMES, REFUSED, loadExecutor, installEsr, runTask, loopbackPeer, loopbackHost, loopbackOrigin,
+  TASK_STATUS_NAMES, REFUSED, loadExecutor, projectSavedState, installEsr, runTask, loopbackPeer, loopbackHost, loopbackOrigin,
   admitted, requestHandler, serve,
 };
