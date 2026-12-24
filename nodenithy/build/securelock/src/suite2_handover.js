@@ -80,6 +80,17 @@ function envelopeHeader({ kind, keyVersion, orderId, ctLen }) {
 // chain id (32 bytes), the PoX (20) and the header's bytes 0 to 24: 90 bytes.
 const sealInfo = ({ chainId, pox, header }) => Buffer.concat([SEAL_LABEL, hpke.uint(chainId, 32), addressBytes(pox), header.subarray(0, 25)]);
 
+// The context of `mode` (hpke.keySchedule) for the hybrid shared secret
+// `sharedSecret`, which is zeroed once the schedule has read it, whether it
+// answers or throws.
+function contextOf(mode, sharedSecret, info, psk, pskId) {
+    try {
+        return hpke.keySchedule(hybrid_kem.KEM_MLKEM1024_P384, mode, sharedSecret, info, psk, pskId);
+    } finally {
+        sharedSecret.fill(0);
+    }
+}
+
 // Seals `plaintext` as one message of `kind` (0x05 or 0x06) to the 1,665-byte
 // `publicKey` with the 80 bytes of `randomness`, mode 0x01 with psk and
 // psk_id for kind 0x06: { envelope, context }.
@@ -88,7 +99,7 @@ function sealEnvelope({ kind, publicKey, keyVersion, orderId, chainId, pox, plai
     const header = envelopeHeader({ kind, keyVersion, orderId, ctLen: plaintext.length + hpke.NT });
     const info = sealInfo({ chainId, pox, header });
     const { enc, sharedSecret } = hybrid_kem.encapsulate(publicKey, randomness, mlkem);
-    const context = hpke.keySchedule(hybrid_kem.KEM_MLKEM1024_P384, MODE_OF_KIND[kind], sharedSecret, info, psk, pskId);
+    const context = contextOf(MODE_OF_KIND[kind], sharedSecret, info, psk, pskId);
     const envelope = Buffer.concat([header, enc, hpke.seal(context.key, hpke.nonceOf(context, 0), header, plaintext)]);
     return { envelope, context };
 }
@@ -97,7 +108,8 @@ function sealEnvelope({ kind, publicKey, keyVersion, orderId, chainId, pox, plai
 // 0x06) for `orderId` with the key pair of `seed`, by the opener's tests of
 // suite2-envelope.json in their order: { plaintext, context, why: null }, or
 // { why } with the first test that fails (form, suite, kind, orderId,
-// lengths, point, aead).
+// lengths, point, aead). It keeps nothing of `seed`, and the shared secret it
+// decapsulates is zeroed before it returns.
 function openEnvelope(envelope, { kind, orderId, seed, chainId, pox, psk, pskId, mlkem }) {
     const fail = (why) => ({ plaintext: null, context: null, why });
     if (envelope.length < HEADER_BYTES || envelope.subarray(0, 4).toString('latin1') !== ENVELOPE_MAGIC || envelope[4] !== ENVELOPE_FORMAT) return fail('form');
@@ -112,7 +124,7 @@ function openEnvelope(envelope, { kind, orderId, seed, chainId, pox, psk, pskId,
     if (!hybrid_kem.p384PointValid(enc.subarray(encLen - 97))) return fail('point');
     const header = envelope.subarray(0, HEADER_BYTES);
     const info = sealInfo({ chainId, pox, header });
-    const context = hpke.keySchedule(hybrid_kem.KEM_MLKEM1024_P384, envelope[11], hybrid_kem.decapsulate(enc, seed, mlkem), info, psk, pskId);
+    const context = contextOf(envelope[11], hybrid_kem.decapsulate(enc, seed, mlkem), info, psk, pskId);
     const plaintext = hpke.open(context.key, hpke.nonceOf(context, 0), header, envelope.subarray(HEADER_BYTES + encLen));
     if (plaintext === null) return fail('aead');
     return { plaintext, context, why: null };

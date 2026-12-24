@@ -235,7 +235,78 @@ async function settle(turns = 512) {
   for (let i = 0; i < turns; i += 1) await Promise.resolve();
 }
 
+// The private values of the suite-2 seed `seed` (32 bytes) by name: the seed,
+// the bytes of its 64 lower-case hex digits, its SHAKE256 expansion of 112
+// bytes, the ML-KEM-1024 seed and the P-384 scalar in it, and the first 64
+// bytes of the ML-KEM-1024 decapsulation key `mlkem` gives (hybrid_kem.js).
+function seedSecrets(seed, mlkem) {
+  const expansion = crypto.createHash('shake256', { outputLength: 112 }).update(seed).digest();
+  return {
+    seed: Buffer.from(seed),
+    digits: Buffer.from(Buffer.from(seed).toString('hex'), 'latin1'),
+    expansion,
+    mlkemSeed: expansion.subarray(0, 64),
+    scalar: expansion.subarray(64),
+    decapsulationKey: mlkem.keyPair1024(expansion.subarray(0, 64)).secretKey.subarray(0, 64),
+  };
+}
+
+// The places under `roots` (name -> value) that hold one of `secrets` (name
+// -> bytes): a Buffer, a typed array or an ArrayBuffer whose bytes hold it as
+// a run, and a string that holds its lower-case hex digits. Own properties,
+// Map and Set entries and array items are followed, each object once, to
+// `depth`; functions are not entered.
+function secretsHeld(roots, secrets, depth = 12) {
+  const found = [];
+  const seen = new Set();
+  const wanted = Object.entries(secrets).map(([name, bytes]) => [name, Buffer.from(bytes), Buffer.from(bytes).toString('hex')]);
+  const visit = (value, at, left) => {
+    if (typeof value === 'string') {
+      const lower = value.toLowerCase();
+      for (const [name, , hex] of wanted) if (lower.includes(hex)) found.push(`${at}: ${name} as hex`);
+      return;
+    }
+    if (value === null || typeof value !== 'object' || seen.has(value)) return;
+    seen.add(value);
+    if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
+      const bytes = value instanceof ArrayBuffer ? Buffer.from(value) : Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+      for (const [name, secret] of wanted) if (bytes.indexOf(secret) !== -1) found.push(`${at}: ${name}`);
+      return;
+    }
+    if (left === 0) return;
+    if (value instanceof Map) {
+      for (const [key, item] of value) {
+        visit(key, `${at}<key>`, left - 1);
+        visit(item, `${at}.get(${String(key)})`, left - 1);
+      }
+      return;
+    }
+    if (value instanceof Set) {
+      for (const item of value) visit(item, `${at}<item>`, left - 1);
+      return;
+    }
+    for (const key of Reflect.ownKeys(value)) {
+      let item;
+      try {
+        item = value[key];
+      } catch (e) {
+        continue;
+      }
+      visit(item, `${at}.${String(key)}`, left - 1);
+    }
+  };
+  for (const [name, root] of Object.entries(roots)) visit(root, name, depth);
+  return found;
+}
+
+// The exports of every module of src/ in require's cache, by file name.
+function srcModules() {
+  return Object.fromEntries(Object.values(require.cache)
+    .filter((m) => m.filename && m.filename.startsWith(SRC + path.sep))
+    .map((m) => [path.relative(SRC, m.filename), m.exports]));
+}
+
 module.exports = {
   SRC, CLOCK_BLOCK, CLOCK_HASH, FIXED_START_EXEC_PATH, FIXED_START_MODULE, clockText, cryptoStub, freshModules, p384KeyPair, StubApp,
-  objectNames, settle,
+  objectNames, settle, seedSecrets, secretsHeld, srcModules,
 };

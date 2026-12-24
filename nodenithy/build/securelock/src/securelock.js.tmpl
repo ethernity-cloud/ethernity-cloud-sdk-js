@@ -102,9 +102,10 @@ class CasUnanswered extends Error {
 // the certificate harvest's.
 const NO_STORE = Object.freeze({ store: false });
 
-// The content of the key file `file` as `encoding` text, the file emptied
-// once read, whatever ETNY_MODE names (fs.truncateSync); null where it is
-// not read. An emptying that fails is logged by its class.
+// The content of the key file `file`, as `encoding` text where one is named
+// and as its bytes otherwise, the file emptied once read, whatever ETNY_MODE
+// names (fs.truncateSync); null where it is not read. An emptying that fails
+// is logged by its class.
 function readAndEmpty(file, encoding) {
     let content;
     try {
@@ -118,6 +119,25 @@ function readAndEmpty(file, encoding) {
         console.log('a key file read was not emptied:', errorClass(e));
     }
     return content;
+}
+
+// The 32 bytes the 64 lower-case hex digits `digits` (their bytes) stand
+// for, in a Buffer of their own; null where `digits` is not that form, the
+// Buffer zeroed. Each digit is read as a byte: no string of the digits and
+// no number of the seed is made.
+function seedOfDigits(digits) {
+    if (digits.length !== 2 * hybrid_kem.SEED_BYTES) return null;
+    const seed = Buffer.alloc(hybrid_kem.SEED_BYTES);
+    for (let i = 0; i < digits.length; i += 1) {
+        const c = digits[i];
+        const nibble = c >= 0x30 && c <= 0x39 ? c - 0x30 : (c >= 0x61 && c <= 0x66 ? c - 0x57 : -1);
+        if (nibble < 0) {
+            seed.fill(0);
+            return null;
+        }
+        seed[i >> 1] |= i % 2 === 0 ? nibble << 4 : nibble;
+    }
+    return seed;
 }
 
 class EtnySecureLock {
@@ -155,9 +175,13 @@ class EtnySecureLock {
         // The suite-2 seed (loadSuite2Seed): on a CAS-provisioned build the
         // session injects its secret SUITE2_KEY into suite2_seed_file as 64
         // lower-case hex, the file named by the secret as the trustedzone's
-        // session names its own.
+        // session names its own. suite2_seed is its 32 bytes until the
+        // hand-over has opened task.securelock (answerHandover), then null;
+        // suite2_public_key, its encapsulation key, is not null exactly while
+        // the seed is held, and tells whether it is.
         this.suite2_seed_file = "/private/__ENCLAVE_NAME_SECURELOCK__/SUITE2_KEY";
         this.suite2_seed = null;
+        this.suite2_public_key = null;
         // The block the first answer of the order's facts was read at; every
         // later read of them names a block not below it (factRead).
         this.facts_block = null;
@@ -1026,7 +1050,9 @@ class EtnySecureLock {
 
     // The key material of the run, held in memory from here on and read from
     // no file after: the identity key and the certificate (loadIdentity),
-    // the suite-2 seed (loadSuite2Seed). The main block calls it first.
+    // the suite-2 seed (loadSuite2Seed), which is held until the hand-over
+    // has opened task.securelock (answerHandover). The main block calls it
+    // first.
     holdKeys() {
         this.loadIdentity();
         this.loadSuite2Seed();
@@ -1060,41 +1086,56 @@ class EtnySecureLock {
     // The securelock's suite-2 seed, the 32 bytes that are its MLKEM1024-P384
     // decapsulation key (pox-smart-contract-litvm spec key-set.json
     // value.seedRule, value.unsafeRule), held in memory alone and written to
-    // no log: on a self-signing build the compiled module's seed of role 0,
-    // derived where the certificate's key is; on a CAS-provisioned build the
-    // session's secret of kind hybrid-kem-seed and key type MLKEM1024-P384,
-    // which the session template injects into suite2_seed_file as 64
-    // lower-case hex (secret-kinds.json injection), the file read once and
-    // emptied at once (readAndEmpty). Stays null where there is none: the
-    // securelock then prints no harvest line and answers no hand-over.
+    // no log: on a CAS-provisioned build the session's secret of kind
+    // hybrid-kem-seed and key type MLKEM1024-P384, which the session template
+    // injects into suite2_seed_file as 64 lower-case hex (secret-kinds.json
+    // injection), the file read once as its bytes and emptied at once
+    // (readAndEmpty); on a self-signing build the compiled module's seed of
+    // role 0, derived where the certificate's key is, a string of 64
+    // lower-case hex digits the module answers, public by value.unsafeRule.
+    // Both are taken the same way: the digits' bytes held to their form and
+    // decoded byte by byte (seedOfDigits), then zeroed; the encapsulation key
+    // computed for the harvest's line (hybrid_kem.publicKeyOf). Stays null
+    // where there is none, the bytes read zeroed: the securelock then prints
+    // no harvest line and answers no hand-over.
     loadSuite2Seed() {
-        let seedHex;
+        let digits;
         try {
-            seedHex = this.casProvisioned()
-                ? readAndEmpty(this.suite2_seed_file, 'utf8')
-                : sgx_report.deriveSuite2Seed(0);
+            digits = this.casProvisioned()
+                ? readAndEmpty(this.suite2_seed_file)
+                : Buffer.from(sgx_report.deriveSuite2Seed(0), 'utf8');
         } catch (e) {
             console.log(`suite 2: this securelock holds no seed (${errorClass(e)})`);
             return;
         }
-        if (seedHex === null) {
+        if (digits === null) {
             console.log('suite 2: this securelock holds no seed (no SUITE2_KEY file)');
             return;
         }
-        if (!/^[0-9a-f]{64}$/.test(seedHex)) {
+        const seed = seedOfDigits(digits);
+        digits.fill(0);
+        if (seed === null) {
             console.log('suite 2: the seed is not 64 lower-case hex digits; this securelock holds no seed');
             return;
         }
-        const seed = Buffer.from(seedHex, 'hex');
         try {
-            this.suite2_public_key = hybrid_kem.keyPair(seed, mlkem).publicKey;
+            this.suite2_public_key = hybrid_kem.publicKeyOf(seed, mlkem);
         } catch (e) {
             // A seed whose P-384 scalar is 0 or not below the group order,
             // or no ML-KEM addon: no key pair.
+            seed.fill(0);
             console.log(`suite 2: the seed gives no key pair; this securelock holds no seed (${errorClass(e)})`);
             return;
         }
         this.suite2_seed = seed;
+    }
+
+    // The seed zeroed and let go with its encapsulation key: from here on
+    // the securelock holds no seed and answers no hand-over.
+    dropSuite2Seed() {
+        if (this.suite2_seed !== null) this.suite2_seed.fill(0);
+        this.suite2_seed = null;
+        this.suite2_public_key = null;
     }
 
     // Whether this build's certificate comes from a CAS session: mainnet, or a
@@ -1114,7 +1155,7 @@ class EtnySecureLock {
             console.log(`PUBLIC_KEY:`);
             console.log(this.cert_pem);
         }
-        if (this.suite2_seed !== null) console.log(key_set.harvestLine(this.suite2_public_key));
+        if (this.suite2_public_key !== null) console.log(key_set.harvestLine(this.suite2_public_key));
         this.emitEsrWalletAddress();
     }
 
@@ -1248,27 +1289,38 @@ class EtnySecureLock {
     // false at the first step whose answer refuses, with nothing written and
     // nothing run: the trustedzone ends the order by its rules for a
     // securelock that does not answer.
+    // The seed's one use is the opening of step 1: on every way out of it,
+    // and out of every step before it, an envelope that opens, one that is
+    // not this order's, an error thrown, a return before the opening, the
+    // seed is zeroed and let go (dropSuite2Seed) before anything else is
+    // done, so that a second call answers that the securelock holds no seed.
     async answerHandover() {
+        let taskBytes;
+        let task;
         try {
-            await this.loadOrderMetadata();
-        } catch (e) {
-            console.log(`Hand-over: the request's strings are refused (${errorClass(e)}); no ready object is written`);
-            return false;
+            try {
+                await this.loadOrderMetadata();
+            } catch (e) {
+                console.log(`Hand-over: the request's strings are refused (${errorClass(e)}); no ready object is written`);
+                return false;
+            }
+            if (this.suite2_public_key === null) {
+                console.log('Hand-over: this securelock holds no suite-2 seed; it answers no hand-over');
+                return false;
+            }
+            await this.waitForObjectInBucket(s2.TASK_OBJECT);
+            taskBytes = await this.storedBytes(s2.TASK_OBJECT);
+            if (taskBytes === null) {
+                console.log('Hand-over: no task.securelock; no ready object is written');
+                return false;
+            }
+            task = s2.openEnvelope(taskBytes, {
+                kind: s2.KIND_TASK, orderId: this.order_id, seed: this.suite2_seed,
+                chainId: this.chain_id, pox: this.smart_contract_address, mlkem,
+            });
+        } finally {
+            this.dropSuite2Seed();
         }
-        if (this.suite2_seed === null) {
-            console.log('Hand-over: this securelock holds no suite-2 seed; it answers no hand-over');
-            return false;
-        }
-        await this.waitForObjectInBucket(s2.TASK_OBJECT);
-        const taskBytes = await this.storedBytes(s2.TASK_OBJECT);
-        if (taskBytes === null) {
-            console.log('Hand-over: no task.securelock; no ready object is written');
-            return false;
-        }
-        const task = s2.openEnvelope(taskBytes, {
-            kind: s2.KIND_TASK, orderId: this.order_id, seed: this.suite2_seed,
-            chainId: this.chain_id, pox: this.smart_contract_address, mlkem,
-        });
         const binding = task.why === null ? s2.readTaskPlaintext(task.plaintext, this.order_id) : null;
         if (binding === null) {
             console.log(`Hand-over: task.securelock is not this order's (${task.why || 'plaintext'}); no ready object is written`);

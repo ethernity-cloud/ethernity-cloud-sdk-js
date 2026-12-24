@@ -341,8 +341,8 @@ test('the template answers the hand-over and starts the probe before the payload
   // the ready object, then the beats.
   const handover = tmpl.slice(tmpl.indexOf('async answerHandover()'), tmpl.indexOf('async stopProbe()'));
   const step = (re) => { const i = handover.search(re); assert.ok(i >= 0, String(re)); return i; };
-  assert.ok(step(/await this\.loadOrderMetadata\(\)/) < step(/this\.suite2_seed === null/));
-  assert.ok(step(/this\.suite2_seed === null/) < step(/waitForObjectInBucket\(s2\.TASK_OBJECT\)/));
+  assert.ok(step(/await this\.loadOrderMetadata\(\)/) < step(/this\.suite2_public_key === null/));
+  assert.ok(step(/this\.suite2_public_key === null/) < step(/waitForObjectInBucket\(s2\.TASK_OBJECT\)/));
   assert.ok(step(/s2\.openEnvelope\(taskBytes/) < step(/await trustedzoneKeySet\(/));
   assert.ok(step(/await trustedzoneKeySet\(/) < step(/s2\.sealEnvelope\(/));
   assert.ok(step(/await this\.putUntilTaken\(s2\.READY_OBJECT, ready\.envelope\)/) < step(/probe\.start\(\)/));

@@ -35,7 +35,7 @@ const util = require('util');
 const Module = require('module');
 const realEthers = require('ethers');
 const { notHeld, specJson } = require('./helpers/litvmCheckout');
-const { SRC, FIXED_START_EXEC_PATH, FIXED_START_MODULE, clockText, cryptoStub, freshModules, p384KeyPair } = require('./helpers/securelock_app');
+const { SRC, FIXED_START_EXEC_PATH, FIXED_START_MODULE, clockText, cryptoStub, freshModules, p384KeyPair, seedSecrets, secretsHeld, srcModules } = require('./helpers/securelock_app');
 const standin = require('./helpers/mlkem_standin');
 
 const answered = require(path.join(SRC, 'answered.js'));
@@ -685,6 +685,52 @@ test.describe('the key files and the harvest', { skip }, () => {
     }
   });
 
+  test('on a CAS-provisioned build SUITE2_KEY is read as its bytes, with no encoding: the Buffer the read answered holds zeros once the seed is decoded, and the seed, its key and the harvest\'s line are key-set.json\'s', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecld-seed-bytes-'));
+    const files = { key: path.join(dir, 'key.pem'), seed: path.join(dir, 'SUITE2_KEY'), cert: path.join(dir, 'cert.pem') };
+    try {
+      fs.writeFileSync(files.key, p384KeyPair().privateKeyPem);
+      fs.writeFileSync(files.seed, images.securelock.seed.slice(2));
+      fs.writeFileSync(files.cert, '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n');
+      const reads = [];
+      const fsStandIn = new Proxy(fs, {
+        get(target, name) {
+          if (name !== 'readFileSync') return target[name];
+          return (...args) => {
+            const content = target.readFileSync(...args);
+            reads.push({ file: args[0], options: args[1], content });
+            return content;
+          };
+        },
+      });
+      const T = template({ store: memStore(freshModules(), { '.env': ORDER_ENV }), fsStandIn });
+      const proto = T.EtnySecureLock.prototype;
+      const set = proto.setInitializers;
+      proto.setInitializers = function () {
+        set.call(this);
+        this.key_file = files.key;
+        this.suite2_seed_file = files.seed;
+        this.cert_file = files.cert;
+      };
+      const { lines } = await logged(() => T.main());
+      const app = T.app();
+      const seedReads = reads.filter((r) => r.file === files.seed);
+      assert.equal(seedReads.length, 1);
+      assert.equal(seedReads[0].options, undefined, 'the read names no encoding');
+      assert.ok(Buffer.isBuffer(seedReads[0].content), 'the read answers bytes');
+      assert.equal(seedReads[0].content.length, 64);
+      assert.ok(seedReads[0].content.every((byte) => byte === 0), 'the bytes read hold zeros');
+      assert.equal(fs.readFileSync(files.seed).length, 0, 'SUITE2_KEY emptied');
+      // The run ends at the CAS check (no quote), before the hand-over: the
+      // seed is held.
+      assert.ok(app.suite2_seed.equals(hex(images.securelock.seed)));
+      assert.ok(app.suite2_public_key.equals(hex(images.securelock.publicKey)));
+      assert.equal(lines.filter((l) => l.startsWith('SUITE2_KEY:')).join('\n'), images.securelock.harvestLine);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   // The template on a self-signing testnet build (no ValidatorRegistry): the
   // certificate and key of self_sign's stand-in, the seed of the module's
   // stand-in, ESR_CONTRACT_ADDRESS set.
@@ -939,6 +985,28 @@ test.describe('the run\'s calls and its exit statuses', { skip }, () => {
     for (const taken of outputsTaken) assert.ok(order.indexOf(taken) < resultPut, `${taken} before the result's put`);
     assert.equal(order.at(-1), 'taken result_code.txt.securelock');
     assert.ok(order.indexOf('taken result.txt.securelock') < order.indexOf('put result_code.txt.securelock'));
+  });
+
+  test('a self-signing build takes the module\'s seed by the same road: the harvest\'s line printed, the seed let go once the hand-over opened task.securelock, and at the program\'s first line no value of the seed held by the securelock or by a module of src/', async () => {
+    const secrets = seedSecrets(hex(images.securelock.seed), standin);
+    let running = null;
+    const found = [];
+    globalThis.ecldTestSeek = () => { found.push('asked', ...secretsHeld({ app: running, modules: srcModules() }, secrets)); };
+    try {
+      const r = await runOrder({
+        payload: 'ecldTestSeek(); ecld.result("ran " + ecld.input)',
+        hooks: { execute: (run) => async function () { running = this; return run.call(this); } },
+      });
+      assert.equal(r.T.process.exitCode, undefined);
+      assert.equal(r.back('result_code.txt.securelock').plaintext.toString(), '0');
+      assert.equal(r.lines.filter((l) => l.startsWith('SUITE2_KEY:')).join('\n'), images.securelock.harvestLine);
+      assert.equal(running, r.app);
+      assert.equal(r.app.suite2_seed, null);
+      assert.equal(r.app.suite2_public_key, null);
+    } finally {
+      delete globalThis.ecldTestSeek;
+    }
+    assert.deepEqual(found, ['asked']);
   });
 
   test('each exit status with its end: 0 before the ready object with nothing written, 0 from it on after the result, the failure report and a transfer', async () => {

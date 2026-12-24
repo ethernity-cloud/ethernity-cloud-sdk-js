@@ -47,7 +47,8 @@ const labeledExpand = (kemId, prk, label, info, length) =>
 
 // The context of `mode` for `sharedSecret` and `info`: { kemId, key,
 // baseNonce, exporterSecret }. Mode 0x00 takes an empty psk and psk_id,
-// mode 0x01 a psk and a psk_id that are both not empty.
+// mode 0x01 a psk and a psk_id that are both not empty. The schedule's
+// secret, the extract of `sharedSecret`, is zeroed before it returns.
 function keySchedule(kemId, mode, sharedSecret, info, psk = Buffer.alloc(0), pskId = Buffer.alloc(0)) {
     if (mode !== MODE_BASE && mode !== MODE_PSK) throw new Error(`no HPKE mode ${mode}`);
     if ((mode === MODE_PSK) !== (psk.length > 0) || (psk.length > 0) !== (pskId.length > 0)) throw new Error('inconsistent PSK inputs');
@@ -55,12 +56,16 @@ function keySchedule(kemId, mode, sharedSecret, info, psk = Buffer.alloc(0), psk
     const infoHash = labeledExtract(kemId, Buffer.alloc(0), 'info_hash', info);
     const context = Buffer.concat([Buffer.from([mode]), pskIdHash, infoHash]);
     const secret = labeledExtract(kemId, sharedSecret, 'secret', psk);
-    return {
-        kemId,
-        key: labeledExpand(kemId, secret, 'key', context, NK),
-        baseNonce: labeledExpand(kemId, secret, 'base_nonce', context, NN),
-        exporterSecret: labeledExpand(kemId, secret, 'exp', context, NH),
-    };
+    try {
+        return {
+            kemId,
+            key: labeledExpand(kemId, secret, 'key', context, NK),
+            baseNonce: labeledExpand(kemId, secret, 'base_nonce', context, NN),
+            exporterSecret: labeledExpand(kemId, secret, 'exp', context, NH),
+        };
+    } finally {
+        secret.fill(0);
+    }
 }
 
 // The nonce of message `seq` of a context: its base nonce XOR seq, 12 bytes.

@@ -17,6 +17,15 @@
 // point, 97 bytes); its shared secret is
 // SHA3-256(ss_PQ || ss_T || ct_T || ek_T || "MLKEM1024-P384"), ss_T the
 // 48-byte x-coordinate of the ECDH point.
+//
+// Every private value of a seed (the 112 bytes of its expansion, the P-384
+// scalar, the ML-KEM-1024 decapsulation key) and ss_PQ and ss_T of an
+// encapsulation or a decapsulation are Buffers this module zeroes before the
+// call that made them returns or throws; the hybrid shared secret is the
+// caller's, which zeroes it once it is used. No string and no number is made
+// of a private value. What node:crypto's Hash and ECDH objects and the ML-KEM
+// addon hold of them lies in their own memory, which no reference of this
+// module reaches once the call returns.
 const crypto = require('crypto');
 
 const KEM_MLKEM1024_P384 = 0x0051;
@@ -28,13 +37,24 @@ const ENC_BYTES = MLKEM1024_EK_BYTES + P384_POINT_BYTES;
 const RANDOMNESS_BYTES = 80;
 const LABEL = Buffer.from('MLKEM1024-P384', 'ascii');
 
-// P-384 (SEC 2): the field prime, the curve's b and the group order.
+// P-384 (SEC 2): the field prime and the curve's b, and the group order as
+// its 48 bytes, big-endian.
 const P384_P = (1n << 384n) - (1n << 128n) - (1n << 96n) + (1n << 32n) - 1n;
 const P384_B = BigInt('0xb3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef');
-const P384_N = BigInt('0xffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973');
+const P384_N = Buffer.from('ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973', 'hex');
+const P384_SCALAR_BYTES = 48;
 
+// The number the bytes of a public value stand for, big-endian: a point's
+// coordinate.
 const bigOf = (bytes) => BigInt('0x' + Buffer.from(bytes).toString('hex'));
-const sha3 = (parts) => crypto.createHash('sha3-256').update(Buffer.concat(parts)).digest();
+
+// SHA3-256 of the concatenation of `parts`, each part given to the hash as it
+// stands, so that no Buffer of their concatenation is made.
+function sha3(parts) {
+    const hash = crypto.createHash('sha3-256');
+    for (const part of parts) hash.update(part);
+    return hash.digest();
+}
 
 function modPow(base, exponent, modulus) {
     let result = 1n;
@@ -73,44 +93,61 @@ function mlkemModulusCheck(ek, k) {
     return true;
 }
 
+// True where the 48 bytes `scalar` are a P-384 scalar: at least 1 and below
+// the group order, compared as bytes.
+function scalarValid(scalar) {
+    return scalar.length === P384_SCALAR_BYTES && Buffer.compare(scalar, P384_N) < 0 && scalar.some((byte) => byte !== 0);
+}
+
 // The key pair whose decapsulation key is the 32-byte `seed`:
 // { publicKey (1,665 bytes), pqSecretKey (the ML-KEM-1024 decapsulation
-// key), ecdh (node:crypto's P-384 ECDH holding the scalar) }. Throws where
-// the scalar is 0 or at least the group order.
+// key, which the caller zeroes), ecdh (node:crypto's P-384 ECDH holding the
+// scalar) }. The 112 bytes of the seed's expansion, the scalar among them,
+// are zeroed before it returns or throws. Throws where the scalar is 0 or at
+// least the group order.
 function keyPair(seed, mlkem) {
     if (seed.length !== SEED_BYTES) throw new Error('an MLKEM1024-P384 seed is 32 bytes');
     const expanded = crypto.createHash('shake256', { outputLength: 112 }).update(seed).digest();
-    const pq = mlkem.keyPair1024(expanded.subarray(0, 64));
-    const scalar = expanded.subarray(64, 112);
-    const value = bigOf(scalar);
-    if (value === 0n || value >= P384_N) throw new Error('the seed gives no P-384 scalar');
-    const ecdh = crypto.createECDH('secp384r1');
-    ecdh.setPrivateKey(scalar);
-    expanded.fill(0);
-    return { publicKey: Buffer.concat([pq.publicKey, ecdh.getPublicKey()]), pqSecretKey: pq.secretKey, ecdh };
+    try {
+        const scalar = expanded.subarray(64, 112);
+        if (!scalarValid(scalar)) throw new Error('the seed gives no P-384 scalar');
+        const ecdh = crypto.createECDH('secp384r1');
+        ecdh.setPrivateKey(scalar);
+        const pq = mlkem.keyPair1024(expanded.subarray(0, 64));
+        return { publicKey: Buffer.concat([pq.publicKey, ecdh.getPublicKey()]), pqSecretKey: pq.secretKey, ecdh };
+    } finally {
+        expanded.fill(0);
+    }
+}
+
+// The 1,665-byte encapsulation key of the 32-byte `seed`, the private values
+// of its key pair zeroed before it returns.
+function publicKeyOf(seed, mlkem) {
+    const pair = keyPair(seed, mlkem);
+    pair.pqSecretKey.fill(0);
+    return pair.publicKey;
 }
 
 // The shared secret of the 1,665-byte encapsulation `enc` for the key pair
-// of `seed`. Its ct_T is a point of P-384, which the envelope's opener tests
-// before.
+// of `seed`: a Buffer of its own, which the caller zeroes once it is used.
+// The decapsulation key and both shared secrets it is made of are zeroed
+// before it returns or throws. Its ct_T is a point of P-384, which the
+// envelope's opener tests before.
 function decapsulate(enc, seed, mlkem) {
     if (enc.length !== ENC_BYTES) throw new Error('an MLKEM1024-P384 encapsulation is 1665 bytes');
     const pair = keyPair(seed, mlkem);
-    const ctT = enc.subarray(MLKEM1024_EK_BYTES);
-    const ssPq = mlkem.decapsulate1024(enc.subarray(0, MLKEM1024_EK_BYTES), pair.pqSecretKey);
-    const ssT = pair.ecdh.computeSecret(ctT);
-    const shared = sha3([ssPq, ssT, ctT, pair.publicKey.subarray(MLKEM1024_EK_BYTES), LABEL]);
-    pair.pqSecretKey.fill(0);
-    ssPq.fill(0);
-    ssT.fill(0);
-    return shared;
-}
-
-// True where the 48 bytes `scalar` are a P-384 scalar: at least 1 and below
-// the group order.
-function scalarValid(scalar) {
-    const value = bigOf(scalar);
-    return value !== 0n && value < P384_N;
+    let ssPq = null;
+    let ssT = null;
+    try {
+        const ctT = enc.subarray(MLKEM1024_EK_BYTES);
+        ssPq = mlkem.decapsulate1024(enc.subarray(0, MLKEM1024_EK_BYTES), pair.pqSecretKey);
+        ssT = pair.ecdh.computeSecret(ctT);
+        return sha3([ssPq, ssT, ctT, pair.publicKey.subarray(MLKEM1024_EK_BYTES), LABEL]);
+    } finally {
+        pair.pqSecretKey.fill(0);
+        if (ssPq !== null) ssPq.fill(0);
+        if (ssT !== null) ssT.fill(0);
+    }
 }
 
 // 80 bytes of encapsulation randomness from the system's source, drawn again
@@ -154,6 +191,7 @@ module.exports = {
     p384PointValid,
     mlkemModulusCheck,
     keyPair,
+    publicKeyOf,
     decapsulate,
     freshRandomness,
     encapsulate,

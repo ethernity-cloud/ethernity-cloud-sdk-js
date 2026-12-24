@@ -478,8 +478,9 @@ securelock writes carries the `.securelock` suffix).
 
 - **The start.** The securelock reads its key files
   (`/private/<session>/key.pem` and `/private/<session>/SUITE2_KEY`) once,
-  first, and empties each at once; the identity key, the certificate and the
-  seed are held in memory, and the securelock writes no file. It prints the
+  first, and empties each at once; the identity key and the certificate are
+  held in memory, the seed until the hand-over has opened `task.securelock`,
+  and the securelock writes no file. It prints the
   certificate after `PUBLIC_KEY:`, the line `SUITE2_KEY:0051:` and the ESR
   wallet's address before it reads the bucket's `.env`; on a network with no
   store (the certificate harvest) the start ends there with status 0. Every
@@ -498,7 +499,12 @@ securelock writes carries the `.securelock` suffix).
   MLKEM1024-P384 key pair: the CAS session's secret `SUITE2_KEY` of kind
   `hybrid-kem-seed` (injected into `/private/<session>/SUITE2_KEY`), or, on a
   self-signing `-unsafe` build, the seed `sgx_report.node` derives from its
-  measurement. It reads the order, opens `task.securelock` (an envelope of
+  measurement. The file's 64 hex digits are read as bytes and decoded byte by
+  byte, those bytes zeroed; the seed's one use is the opening of
+  `task.securelock`, and once that opening has answered, whatever it answered,
+  the seed is zeroed and let go, before anything of the order's program is
+  read: a second hand-over in the same process is not answered. It reads the
+  order, opens `task.securelock` (an envelope of
   kind 0x05 sealed to its key, holding the order, the enclave challenge, the
   task caller and the commits and new keys the purchase declares), reads the
   trustedzone's key set from the Image Registry and checks it (K1 to K7: the

@@ -15,20 +15,26 @@
 //     the result and its code read under Kb; each refusal (no seed,
 //     another order's task.securelock, a task.securelock of another
 //     securelock's key, a key set that fails its checks) writes nothing; a
-//     payload under another key ends in code 20 with nothing run.
+//     payload under another key ends in code 20 with nothing run;
+//   - the seed's one use: zeroed and let go on every way out of the opening
+//     of task.securelock, a second hand-over answered with no seed, and at
+//     the program's first line no value of the seed held by the securelock
+//     or by a module of src/.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 const Module = require('module');
 const { notHeld, specJson } = require('./helpers/litvmCheckout');
-const { FIXED_START_EXEC_PATH, FIXED_START_MODULE, cryptoStub, freshModules, settle } = require('./helpers/securelock_app');
+const { FIXED_START_EXEC_PATH, FIXED_START_MODULE, cryptoStub, freshModules, settle, seedSecrets, secretsHeld, srcModules } = require('./helpers/securelock_app');
 const standin = require('./helpers/mlkem_standin');
 const { REGISTRY, VALIDATOR_REGISTRY, startKeySetChain } = require('./helpers/keySetChain');
 
 const SRC = path.join(__dirname, '..', 'nodenithy', 'build', 'securelock', 'src');
 const s2 = require(path.join(SRC, 'suite2_handover.js'));
+const hybrid_kem = require(path.join(SRC, 'hybrid_kem.js'));
 const key_set = require(path.join(SRC, 'key_set.js'));
 const { trustedzoneKeySet } = require(path.join(SRC, 'trustedzone_key_set.js'));
 const answered = require(path.join(SRC, 'answered.js'));
@@ -131,9 +137,9 @@ test.describe('trustedzone_key_set.js', { skip }, () => {
 });
 
 // The template compiled off SGX for chain 31337 and handover.json's PoX,
-// with the stand-ins of ML-KEM and of the trustedzone's key set: its
-// EtnySecureLock class, its reportFailure and the modules it loaded.
-function loadTemplate({ keySetAnswer, validatorRegistry = '', sgxReport = null }) {
+// with the stand-ins of ML-KEM (`mlkem`) and of the trustedzone's key set:
+// its EtnySecureLock class, its reportFailure and the modules it loaded.
+function loadTemplate({ keySetAnswer, validatorRegistry = '', sgxReport = null, mlkem = standin }) {
   const mods = freshModules();
   const rendered = {
     __ETNY_NETWORK_TYPE__: 'testnet',
@@ -152,7 +158,7 @@ function loadTemplate({ keySetAnswer, validatorRegistry = '', sgxReport = null }
   const keySetCalls = [];
   const standIns = {
     './etny_crypto': cryptoStub,
-    './mlkem': standin,
+    './mlkem': mlkem,
     './swift_stream_service': class SwiftStreamService {},
     './self_sign': { generateCertFromMrEnclave() { throw new Error('no SGX report off the enclave'); } },
     './trustedzone_key_set': { trustedzoneKeySet: async (args) => { keySetCalls.push(args); return keySetAnswer; } },
@@ -173,15 +179,18 @@ test.describe('the securelock\'s hand-over', { skip }, () => {
   const images = keySet && keySet.vectors.images;
   const tzAnswer = () => ({ hash: TZ_HASH, value: hex(images.trustedzone.value), keyVersion: 1, publicKey: hex(images.trustedzone.publicKey), refusal: null });
 
-  // A securelock of `seed` for order `orderId`, its store holding `task`
-  // (bytes) as task.securelock, the order's metadata naming the trustedzone.
-  function securelock({ seed = hex(images.securelock.seed), orderId = v.orderId, task = hex(v.task.envelope), keySetAnswer = tzAnswer(), validatorRegistry = '' } = {}) {
-    const L = loadTemplate({ keySetAnswer, validatorRegistry });
+  // A securelock of `seed` for order `orderId` over `mlkem`, holding `seed`
+  // (the Buffer the test gives) and its encapsulation key as loadSuite2Seed
+  // leaves them, its store holding `task` (bytes) as task.securelock, the
+  // order's metadata naming the trustedzone.
+  function securelock({ seed = hex(images.securelock.seed), orderId = v.orderId, task = hex(v.task.envelope), keySetAnswer = tzAnswer(), validatorRegistry = '', mlkem = standin } = {}) {
+    const L = loadTemplate({ keySetAnswer, validatorRegistry, mlkem });
     const swift = new L.mods.esrLocal.MemSwift(null);
     const app = new L.EtnySecureLock(swift);
     app.order_id = BigInt(orderId);
     app.w3 = null;
     app.suite2_seed = seed;
+    app.suite2_public_key = seed === null ? null : hybrid_kem.publicKeyOf(seed, standin);
     app.loadOrderMetadata = async () => {
       app._metadata = {
         image_metadata: `v3:QmSecurelock:${TZ_NAME}`,
@@ -343,6 +352,148 @@ test.describe('the securelock\'s hand-over', { skip }, () => {
 
   test('key_set.js: the value of the securelock image is the vector\'s', () => {
     assert.equal(`0x${key_set.valueOf(1, hex(images.securelock.publicKey)).toString('hex')}`, images.securelock.value);
+  });
+
+  test('loadSuite2Seed takes the module\'s seed on a self-signing build as it takes the file: the digits held to their form, the seed and the harvest\'s line of key-set.json, printed on both builds', (t) => {
+    const seedHex = images.securelock.seed.slice(2);
+    const lines = [];
+    t.mock.method(console, 'log', (...a) => { lines.push(a.join(' ')); });
+    for (const text of [seedHex.toUpperCase(), `${seedHex}\n`, seedHex.slice(2), `${seedHex}00`]) {
+      const other = new (loadTemplate({ keySetAnswer: null, sgxReport: { deriveSuite2Seed: () => text } }).EtnySecureLock)(null);
+      other.loadSuite2Seed();
+      assert.equal(other.suite2_seed, null, JSON.stringify(text));
+      assert.equal(other.suite2_public_key, null, JSON.stringify(text));
+    }
+    const own = new (loadTemplate({ keySetAnswer: null, sgxReport: { deriveSuite2Seed: () => seedHex } }).EtnySecureLock)(null);
+    own.loadSuite2Seed();
+    assert.ok(own.suite2_seed.equals(hex(seedHex)));
+    assert.ok(own.suite2_public_key.equals(hex(images.securelock.publicKey)));
+    const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'ecld-suite2-seed-'));
+    const attested = new (loadTemplate({ keySetAnswer: null, validatorRegistry: VALIDATOR_REGISTRY }).EtnySecureLock)(null);
+    attested.suite2_seed_file = path.join(dir, 'SUITE2_KEY');
+    fs.writeFileSync(attested.suite2_seed_file, seedHex);
+    attested.loadSuite2Seed();
+    fs.rmSync(dir, { recursive: true, force: true });
+    lines.length = 0;
+    own.printPublicCert();
+    attested.printPublicCert();
+    assert.deepEqual(lines, [images.securelock.harvestLine, images.securelock.harvestLine]);
+  });
+
+  test('the seed is zeroed and let go on every way out of the opening of task.securelock: an envelope that opens, one of another order, one sealed to another key, an opening that throws, and each return before it', async () => {
+    const throwing = { ...standin, decapsulate1024() { throw new Error('ML-KEM-1024 decapsulation failed'); } };
+    const toTrustedzone = s2.sealEnvelope({
+      kind: s2.KIND_TASK, publicKey: hex(images.trustedzone.publicKey), keyVersion: 1, orderId: v.orderId, chainId: v.chainId, pox: v.pox,
+      plaintext: Buffer.from(v.task.plaintext, 'utf8'), randomness: hybrid_kem.freshRandomness(), mlkem: standin,
+    }).envelope;
+    for (const [what, options, answer] of [
+      ['an envelope that opens', {}, true],
+      ['another order\'s task.securelock', { orderId: v.orderId + 1 }, false],
+      ['a task.securelock sealed to another key', { task: toTrustedzone }, false],
+      ['an opening that throws', { mlkem: throwing }, 'throws'],
+      ['no task.securelock', { task: null }, false],
+      ['the request\'s strings refused', { refused: true }, false],
+    ]) {
+      const seed = hex(images.securelock.seed);
+      const { refused, ...rest } = options;
+      const { app, get } = securelock({ seed, ...rest });
+      if (refused) app.loadOrderMetadata = async () => { throw new Error('Invalid payload metadata type'); };
+      let got;
+      try {
+        got = await app.answerHandover().then((value) => value, (e) => (answer === 'throws' ? 'throws' : e));
+      } finally {
+        halt(app);
+      }
+      assert.equal(got, answer, what);
+      assert.equal(app.suite2_seed, null, what);
+      assert.equal(app.suite2_public_key, null, what);
+      assert.equal(seed.length, 32, what);
+      assert.ok(seed.every((byte) => byte === 0), `${what}: the seed's Buffer holds zeros`);
+      assert.equal(get(s2.READY_OBJECT) !== undefined, answer === true, what);
+    }
+  });
+
+  test('a second hand-over in one process answers that the securelock holds no seed: no second ready object, the first channel kept', async (t) => {
+    const { app, get } = securelock();
+    assert.equal(await app.answerHandover(), true);
+    const first = { probe: app.probe, channel: app.channel, ready: Buffer.from(get(s2.READY_OBJECT)) };
+    const lines = [];
+    t.mock.method(console, 'log', (...a) => { lines.push(a.join(' ')); });
+    try {
+      assert.equal(await app.answerHandover(), false);
+    } finally {
+      halt(app);
+      halt(first);
+    }
+    assert.ok(lines.includes('Hand-over: this securelock holds no suite-2 seed; it answers no hand-over'), lines.join('\n'));
+    assert.ok(get(s2.READY_OBJECT).equals(first.ready));
+    assert.equal(app.channel, first.channel);
+    assert.equal(app.probe, first.probe);
+  });
+
+  test('at the program\'s first line neither the securelock nor a module of src/ holds the seed, its digits, its expansion, its scalar or its decapsulation key: the hand-over of handover.json, then a plain task whose program asks for them', async () => {
+    const seed = hex(images.securelock.seed);
+    const secrets = seedSecrets(seed, standin);
+    const { app, swift } = securelock({ seed });
+    assert.equal(await app.answerHandover(), true);
+    const payload = 'ecldTestSeek(); ecld.result("ran")';
+    app._metadata.payload_metadata_obj = { has_checksum: true, checksum: cryptoStub.sha256(payload) };
+    const found = [];
+    globalThis.ecldTestSeek = () => { found.push('asked', ...secretsHeld({ app, modules: srcModules() }, secrets)); };
+    try {
+      let counter = 0;
+      for (const [name, text] of [[s2.CLOCK_OBJECT, v.clock.plaintext], ['payload.etny.securelock', payload], ['input.txt.securelock', 'the input']]) {
+        swift._store.set(`${BUCKET}/${name}`, s2.sealObject({ key: app.channel.kf, direction: s2.FORWARD, name, counter, plaintext: Buffer.from(text, 'utf8') }));
+        counter += 1;
+      }
+      assert.equal(await app.execute(), true);
+    } finally {
+      delete globalThis.ecldTestSeek;
+      halt(app);
+    }
+    assert.equal(Number(app.task_code), 0);
+    assert.deepEqual(found, ['asked']);
+  });
+
+  test('the built template reads the seed\'s file as its bytes, lets the seed go between the opening of task.securelock and the next statement, and reads the order\'s program only after the hand-over', () => {
+    let built = fs.readFileSync(path.join(SRC, 'securelock.js.tmpl'), 'utf8').replace(/\r\n/g, '\n');
+    for (const [token, value] of Object.entries({ __ETNY_CHAIN_ID__: '31337', __ETNY_NETWORK_TYPE__: 'testnet_cas' })) built = built.split(token).join(value);
+    built = built.replace(/__[A-Z][A-Z0-9_]*__/g, 'x');
+    assert.doesNotThrow(() => new vm.Script(built, { filename: 'securelock.js' }));
+    const part = (from, to) => {
+      const start = built.indexOf(from);
+      assert.ok(start >= 0, from);
+      return built.slice(start, built.indexOf(to, start));
+    };
+    const order = (text, patterns) => {
+      const places = patterns.map((re) => { const i = text.search(re); assert.ok(i >= 0, String(re)); return i; });
+      assert.deepEqual(places, [...places].sort((a, b) => a - b), patterns.map(String).join(' < '));
+    };
+    // The file: one read, its path the one argument, so its bytes.
+    const load = part('    loadSuite2Seed() {', '    dropSuite2Seed() {');
+    assert.deepEqual([...load.matchAll(/readAndEmpty\(([^)]*)\)/g)].map((m) => m[1]), ['this.suite2_seed_file']);
+    assert.doesNotMatch(load, /toString|\.test\(|\.exec\(|\.match\(|BigInt|'hex'/);
+    assert.deepEqual([...load.matchAll(/\$\{([^}]*)\}/g)].map((m) => m[1]), ['errorClass(e)', 'errorClass(e)']);
+    order(load, [/const seed = seedOfDigits\(digits\);/, /digits\.fill\(0\);/, /hybrid_kem\.publicKeyOf\(seed, mlkem\)/]);
+    const decode = part('function seedOfDigits(digits) {', 'class EtnySecureLock {');
+    assert.doesNotMatch(decode, /toString|BigInt|parseInt|Number\(|String\(|\.test\(/);
+    // The seed's member: set, used once by the opening, and let go.
+    assert.deepEqual(built.split('\n').filter((line) => /this\.suite2_seed\b(?!_file)/.test(line)).map((line) => line.trim()), [
+      'this.suite2_seed = null;',
+      'this.suite2_seed = seed;',
+      'if (this.suite2_seed !== null) this.suite2_seed.fill(0);',
+      'this.suite2_seed = null;',
+      'kind: s2.KIND_TASK, orderId: this.order_id, seed: this.suite2_seed,',
+    ]);
+    const handover = part('    async answerHandover() {', '    async stopProbe() {');
+    order(handover, [/this\.suite2_public_key === null/, /s2\.openEnvelope\(taskBytes, \{/, /\} finally \{\n\s+this\.dropSuite2Seed\(\);\n\s+\}/, /s2\.readTaskPlaintext\(/, /await trustedzoneKeySet\(/, /s2\.sealEnvelope\(/]);
+    // The run: the keys, the harvest, the .env, the CAS check, the hand-over,
+    // then the payload's wait; the program read and run in execute().
+    const main = part('async function execute() {', '\n}\n');
+    order(main, [/app\.holdKeys\(\)/, /app\.printPublicCert\(\)/, /await app\.readEnv\(\)/, /await app\.create\(\)/, /await app\.answerHandover\(\)/, /await app\.waitForPayloadAndInput\(\)/, /await app\.execute\(\)/]);
+    const execute = part('    async execute() {', 'function attachTaskAttestation(');
+    order(execute, [/await this\.forwardBytes\('payload\.etny'\)/, /await this\.forwardBytes\('input\.txt'\)/, /this\.validateClientPayload\(/, /await executeTask\(payload_data, input_data\)/]);
+    assert.doesNotMatch(handover, /executeTask|runSession|payload\.etny|waitForPayloadAndInput/);
   });
 });
 

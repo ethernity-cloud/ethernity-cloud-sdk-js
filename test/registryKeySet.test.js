@@ -139,7 +139,7 @@ test('the securelock prints the harvest\'s line after PUBLIC_KEY: and the certif
   const print = tmpl.slice(tmpl.indexOf('printPublicCert() {'), tmpl.indexOf('async savePublicCert()'));
   const at = (text) => { const i = print.indexOf(text); assert.ok(i >= 0, text); return i; };
   assert.ok(at('console.log(`PUBLIC_KEY:`);') < at('console.log(this.cert_pem);'));
-  assert.ok(at('console.log(this.cert_pem);') < at('if (this.suite2_seed !== null) console.log(key_set.harvestLine(this.suite2_public_key));'));
+  assert.ok(at('console.log(this.cert_pem);') < at('if (this.suite2_public_key !== null) console.log(key_set.harvestLine(this.suite2_public_key));'));
 });
 
 for (const runner of ['nodenithy/run.js', 'pynithy/run.js']) {

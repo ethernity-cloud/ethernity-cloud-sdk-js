@@ -245,6 +245,87 @@ test.describe('suite-2 primitives of the nodenithy securelock', { skip }, () => 
     assert.ok(hybrid_kem.decapsulate(enc, seedOf('trustedzone'), standin).equals(sharedSecret));
   });
 
+  test('hybrid_kem.js: a scalar is 1 to the group order less 1, compared as its 48 bytes', () => {
+    const key = hex(images.trustedzone.publicKey);
+    const coins = hex(v.ready.randomness).subarray(0, 32);
+    const order = hex('ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973');
+    const less = Buffer.from(order);
+    less[47] -= 1;
+    const one = Buffer.alloc(48);
+    one[47] = 1;
+    for (const refused of [order, Buffer.alloc(48, 0xff), Buffer.alloc(48)]) {
+      assert.throws(() => hybrid_kem.encapsulate(key, Buffer.concat([coins, refused]), standin), /no P-384 scalar/, zeroX(refused));
+    }
+    for (const taken of [less, one]) assert.equal(hybrid_kem.encapsulate(key, Buffer.concat([coins, taken]), standin).enc.length, 1665, zeroX(taken));
+  });
+
+  test('hybrid_kem.js and suite2_handover.js zero what they make of a seed: the expansion of a key pair and of a refused scalar, the decapsulation key of publicKeyOf and of a decapsulation, ss_PQ and ss_T, and the shared secret an envelope is opened and sealed with', (t) => {
+    const made = { expansions: [], secretKeys: [], parts: [], scalar: null };
+    const recording = {
+      keyPair1024: (seed) => { const pair = standin.keyPair1024(seed); made.secretKeys.push(pair.secretKey); return pair; },
+      decapsulate1024: (cipherText, secretKey) => { const ss = standin.decapsulate1024(cipherText, secretKey); made.parts.push(ss); return ss; },
+      encapsulate1024: (publicKey, coins) => { const out = standin.encapsulate1024(publicKey, coins); made.parts.push(out.sharedSecret); return out; },
+    };
+    // The seed's expansion, SHAKE256 to 112 bytes (the ML-KEM stand-in's own
+    // SHAKE256 calls are of other lengths).
+    const createHash = crypto.createHash;
+    t.mock.method(crypto, 'createHash', (algorithm, options) => {
+      const hash = createHash.call(crypto, algorithm, options);
+      if (algorithm !== 'shake256' || !options || options.outputLength !== 112) return hash;
+      const digest = hash.digest.bind(hash);
+      hash.digest = (...args) => {
+        const out = digest(...args);
+        if (made.scalar !== null) made.scalar.copy(out, 64);
+        made.expansions.push(out);
+        return out;
+      };
+      return hash;
+    });
+    const createECDH = crypto.createECDH;
+    t.mock.method(crypto, 'createECDH', (curve) => {
+      const ecdh = createECDH.call(crypto, curve);
+      const computeSecret = ecdh.computeSecret.bind(ecdh);
+      ecdh.computeSecret = (...args) => { const out = computeSecret(...args); made.parts.push(out); return out; };
+      return ecdh;
+    });
+    const zeroed = (what, buffers, count) => {
+      assert.equal(buffers.length, count, what);
+      for (const bytes of buffers) assert.ok(bytes.every((byte) => byte === 0), `${what}: zeroed`);
+      buffers.length = 0;
+    };
+    assert.equal(zeroX(hybrid_kem.publicKeyOf(seedOf('securelock'), recording)), images.securelock.publicKey);
+    zeroed('publicKeyOf: the expansion', made.expansions, 1);
+    zeroed('publicKeyOf: the decapsulation key', made.secretKeys, 1);
+    // openEnvelope: the expansion, the decapsulation key, ss_PQ and ss_T, and
+    // the shared secret decapsulate answers, which the opening zeroes.
+    const decapsulate = hybrid_kem.decapsulate;
+    const shared = [];
+    t.mock.method(hybrid_kem, 'decapsulate', (...args) => { const out = decapsulate(...args); shared.push(out); return out; });
+    const opened = s2.openEnvelope(hex(v.task.envelope), at({ kind: s2.KIND_TASK, orderId: v.orderId, seed: seedOf('securelock'), mlkem: recording }));
+    assert.equal(opened.why, null);
+    assert.equal(zeroX(s2.pskOf(opened.context)), v.task.psk);
+    zeroed('openEnvelope: the expansion', made.expansions, 1);
+    zeroed('openEnvelope: the decapsulation key', made.secretKeys, 1);
+    zeroed('openEnvelope: ss_PQ and ss_T', made.parts, 2);
+    zeroed('openEnvelope: the shared secret', shared, 1);
+    // sealEnvelope: ss_PQ and ss_T, and the shared secret encapsulate answers.
+    const encapsulate = hybrid_kem.encapsulate;
+    t.mock.method(hybrid_kem, 'encapsulate', (...args) => { const out = encapsulate(...args); shared.push(out.sharedSecret); return out; });
+    const ready = s2.sealEnvelope(at({
+      kind: s2.KIND_READY, publicKey: hex(images.trustedzone.publicKey), keyVersion: v.keys.trustedzoneKeyVersion, orderId: v.orderId, mlkem: recording,
+      plaintext: Buffer.from(v.ready.plaintext, 'utf8'), psk: hex(v.task.psk), pskId: hex(v.task.pskId), randomness: hex(v.ready.randomness),
+    }));
+    assert.equal(zeroX(ready.envelope), v.ready.envelope);
+    zeroed('sealEnvelope: ss_PQ and ss_T', made.parts, 2);
+    zeroed('sealEnvelope: the shared secret', shared, 1);
+    // A seed whose scalar is the group order gives no key pair, its
+    // expansion zeroed and no ML-KEM key made.
+    made.scalar = hex('ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973');
+    assert.throws(() => hybrid_kem.publicKeyOf(seedOf('securelock'), recording), /no P-384 scalar/);
+    zeroed('a refused scalar: the expansion', made.expansions, 1);
+    zeroed('a refused scalar: the decapsulation key', made.secretKeys, 0);
+  });
+
   test('key-set.json readers: every case\'s first failing check on the attested road and on the -unsafe road', () => {
     const valueOf = (c) => (c.valueIs ? hex(c.valueIs.split('.').reduce((o, k) => o[k], keySet.vectors)) : hex(c.value));
     const recordOf = (c) => ({ version: c.record.version, key: hex(c.record.key) });
