@@ -24,6 +24,24 @@
  * @ethernity-cloud/runner >= 0.3.6 executes every run() against this API
  * instead of the blockchain.
  *
+ * The payload runs on the developer's machine, beside the project's files,
+ * so the server answers this machine's loopback alone: a request whose
+ * peer's address is not a loopback address (127.0.0.0/8, ::1, an IPv4
+ * loopback address mapped into IPv6), one whose Host is not localhost,
+ * 127.0.0.1 or [::1] at any port, and one with an Origin that is not http or
+ * https on one of those hosts at any port (`null` among them) is answered
+ * 403 before its body is read, on every method. A request without an Origin,
+ * a program's, passes from a loopback peer with a loopback Host; an Origin
+ * that passes is echoed in Access-Control-Allow-Origin with Vary: Origin. A
+ * server started with --host on another address answers no other machine.
+ *
+ * Every task is a run of its own: the state module is configured again for
+ * it, over the store and the registry the process holds, and finished after
+ * it, as a securelock's plain task finishes it before its result; a task
+ * whose save carried another caller than the task's answers
+ * SECURITY_VIOLATION. The module's state is the process's, so the tasks run
+ * one at a time: a second request waits for the first task's end.
+ *
  * ESR (Enclave State Registry) is emulated locally and ON by default: a
  * state-using backend -- `require('../ecld_state').StateRegistry`, get/commit,
  * the ownership/ACL API -- runs fully in-process against an in-memory registry
@@ -32,15 +50,20 @@
  * The task caller (the DO owner the trustedzone attests) defaults to your
  * developer address and is set for every task; override with --caller.
  *
- * Exit code 0 on TaskStatus SUCCESS, 1 otherwise.
+ * Exit code 0 on TaskStatus SUCCESS, 1 otherwise; with --help or -h the use
+ * is printed and nothing is staged or run.
  */
+
+'use strict';
 
 const fs = require('fs');
 const os = require('os');
+const net = require('net');
 const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
 const { ethers } = require('ethers');
+const { exitOnHelp } = require('./commandHelp.js');
 
 const TASK_STATUS_NAMES = {
   0: 'SUCCESS',
@@ -60,9 +83,24 @@ const TASK_STATUS_NAMES = {
   61: 'CONTENT_TOO_LARGE',
 };
 
+// The result of a task whose save carried another caller than the task's,
+// the text a securelock's plain task ends with.
+const FORGED_RUN_TEXT = 'SECURITY_VIOLATION: the task attempted to forge the state commit caller. The attested submitter was re-asserted and the task was terminated.';
+
 const VENDORED_SRC = path.join(__dirname, 'nodenithy', 'build', 'securelock', 'src');
 // The files the local registry and store persist in, in the project's root.
 const ESR_FILE_PREFIX = '.ecld-esr-local';
+
+// The hosts a request's Host and Origin may name: this machine's loopback.
+const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
+const ORIGIN_SCHEMES = ['http:', 'https:'];
+// The answer of a request the server does not answer.
+const REFUSED = { error: 'this server answers this machine\'s loopback alone' };
+// The loopback addresses: 127.0.0.0/8 and ::1; an IPv4 address mapped into
+// IPv6 is checked as its IPv4 address.
+const LOOPBACK = new net.BlockList();
+LOOPBACK.addSubnet('127.0.0.0', 8, 'ipv4');
+LOOPBACK.addAddress('::1', 'ipv6');
 
 function copyDir(src, dest) {
   fs.mkdirSync(dest, { recursive: true });
@@ -149,34 +187,54 @@ function resolveCaller(explicit) {
   return DEFAULT_TEST_CALLER;
 }
 
-/* Install the local ESR emulator + set the task caller (ON by default). */
+/* Install the local ESR emulator (ON by default): the store and the registry
+ * the process holds for its tasks, with the staged state module, the
+ * emulation and the task codes. */
 function installEsr(executor, caller) {
   try {
     const stage = executor.__stageDir;
     const ecldState = require(path.join(stage, 'ecld_state.js'));
     const esrLocal = require(path.join(stage, 'esr_local.js'));
-    esrLocal.install(ecldState, { caller, filePrefix: ESR_FILE_PREFIX });
-    return { ecldState, esrLocal };
+    const { TaskStatus } = require(path.join(stage, 'task_status.js'));
+    const handles = esrLocal.install(ecldState, { caller, filePrefix: ESR_FILE_PREFIX });
+    return { ecldState, esrLocal, handles, TaskStatus };
   } catch (e) {
     console.log(`esr     : emulation unavailable (${e.message})`);
     return null;
   }
 }
 
+// The end of the task that holds the state module, which the next task
+// waits for.
+let taskTurn = Promise.resolve();
+
 async function runTask(executor, payload, input, esr, caller) {
-  // Each task is a run of its own, as in the real securelock: the registry
-  // configured again with the task caller the trustedzone hands it, the DO
-  // owner, for every task, ESR or not.
-  if (esr && esr.ecldState) {
-    try { esr.esrLocal.install(esr.ecldState, { caller: caller || null, filePrefix: ESR_FILE_PREFIX }); } catch (e) { /* ignore */ }
+  const turn = taskTurn.then(() => runAlone(executor, payload, input, esr, caller));
+  taskTurn = turn.then(() => {}, () => {});
+  return turn;
+}
+
+// One task with the state module to itself: the module configured again
+// for it with the task caller the trustedzone hands it, the DO owner, over
+// the store and the registry the process holds; the run finished before the
+// result is answered.
+async function runAlone(executor, payload, input, esr, caller) {
+  if (esr) {
+    try {
+      esr.esrLocal.install(esr.ecldState, { caller: caller || null, swift: esr.handles.swift, contract: esr.handles.contract });
+    } catch (e) { /* the run goes on without the emulation */ }
   }
   // executeTask is async (ESR reads/commits await); the real securelock awaits
   // it too (securelock.js: `await executeTask(...)`).
-  const [code, resultRaw] = await executor.executeTask(payload, input || '');
+  let [code, resultRaw] = await executor.executeTask(payload, input || '');
+  if (esr && (await esr.ecldState.finish()).tampered) {
+    code = esr.TaskStatus.SECURITY_VIOLATION;
+    resultRaw = FORGED_RUN_TEXT;
+  }
   const result = typeof resultRaw === 'string' ? resultRaw : JSON.stringify(resultRaw);
   const checksum = crypto.createHash('sha256').update(result, 'utf8').digest('hex');
   const challenge = Array.from({ length: 20 }, () =>
-    'abcdefghijklmnopqrstuvwxyz0123456789'[Math.floor(Math.random() * 36)]
+    'abcdefghijklmnopqrstuvwxyz0123456789'[crypto.randomInt(36)]
   ).join('');
   return {
     task_code: code,
@@ -188,59 +246,127 @@ async function runTask(executor, payload, input, esr, caller) {
   };
 }
 
-function serve(executor, host, port, esr, defaultCaller) {
-  const server = http.createServer((req, res) => {
-    const send = (status, obj) => {
+/* Whether the peer address `address` (a request's socket.remoteAddress) is
+ * a loopback address: 127.0.0.0/8, ::1, or an IPv4 loopback address mapped
+ * into IPv6; a zone index is dropped. */
+function loopbackPeer(address) {
+  const text = String(address == null ? '' : address).split('%')[0];
+  const family = net.isIPv4(text) ? 'ipv4' : net.isIPv6(text) ? 'ipv6' : null;
+  return family !== null && LOOPBACK.check(text, family);
+}
+
+/* The host of `authority` (a Host header, host[:port] or [v6][:port]), lower
+ * case; null for none, for user information and for a port that is no
+ * number. */
+function hostOf(authority) {
+  const text = String(authority).trim();
+  if (text === '' || /[@/\\?#\s]/.test(text)) return null;
+  try {
+    return new URL(`http://${text}`).hostname.toLowerCase();
+  } catch (e) {
+    return null;
+  }
+}
+
+/* Whether the Host header `host` names this machine's loopback. */
+function loopbackHost(host) {
+  return host !== undefined && LOOPBACK_HOSTS.includes(hostOf(host));
+}
+
+/* Whether the Origin header `origin` is http or https on this machine's
+ * loopback, at any port, with no path beyond /, no query, fragment or user
+ * information; `null` and every other origin are not. */
+function loopbackOrigin(origin) {
+  const text = String(origin).trim();
+  let url;
+  try {
+    url = new URL(text);
+  } catch (e) {
+    return false;
+  }
+  return ORIGIN_SCHEMES.includes(url.protocol) && text.toLowerCase().startsWith(`${url.protocol}//`)
+    && (url.pathname === '' || url.pathname === '/') && !url.search && !url.hash && !url.username && !url.password
+    && LOOPBACK_HOSTS.includes(url.hostname);
+}
+
+/* Whether the request `req` may be answered: its peer a loopback address,
+ * its Host loopback and its Origin, where one is sent, loopback. */
+function admitted(req) {
+  const origin = req.headers.origin;
+  return loopbackPeer(req.socket.remoteAddress) && loopbackHost(req.headers.host)
+    && (origin === undefined || loopbackOrigin(origin));
+}
+
+/* The local API's request listener over `executor`, `esr` and the caller of
+ * a task that names none, `defaultCaller`; `backendFunctions` are the names
+ * /v1/health answers. A request admitted() refuses is answered 403 with its
+ * body unread and its connection closed. */
+function requestHandler({ executor, esr, defaultCaller, backendFunctions = [] }) {
+  return (req, res) => {
+    const origin = req.headers.origin;
+    const send = (status, obj, close = false) => {
       const body = JSON.stringify(obj);
-      res.writeHead(status, {
-        'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(body),
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Headers': 'Content-Type',
-      });
+      const headers = { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) };
+      // A browser dApp on a loopback origin (the runner's LOCAL mode) reads
+      // the answer.
+      if (origin !== undefined && loopbackOrigin(origin)) {
+        Object.assign(headers, { 'Access-Control-Allow-Origin': origin.trim(), 'Access-Control-Allow-Headers': 'Content-Type', Vary: 'Origin' });
+      }
+      if (close) headers.Connection = 'close';
+      res.writeHead(status, headers);
       res.end(body);
     };
+    if (!admitted(req)) return send(403, REFUSED, true);
     if (req.method === 'OPTIONS') return send(204, {});
     if (req.method === 'GET' && req.url === '/v1/health') {
-      // Probe with an expression that lists scope? Keep it simple: report ok.
-      return send(200, { status: 'ok', backend: serve.backendFunctions || [] });
+      return send(200, { status: 'ok', backend: backendFunctions });
     }
     if (req.method === 'POST' && req.url === '/v1/task') {
       let raw = '';
       req.on('data', (c) => { raw += c; });
       req.on('end', () => {
+        let body;
         try {
-          const body = JSON.parse(raw || '{}');
-          if (typeof body.payload !== 'string' || !body.payload.trim()) {
-            return send(400, { error: 'payload (string) is required' });
-          }
-          let input = body.input;
-          if (input !== undefined && input !== null && typeof input !== 'string') {
-            input = JSON.stringify(input);
-          }
-          const caller = body.caller !== undefined ? body.caller : defaultCaller;
-          runTask(executor, body.payload, input, esr, caller)
-            .then((out) => {
-              console.log(`[local-api] task -> ${out.task_code} (${out.task_code_name})`);
-              send(200, out);
-            })
-            .catch((e) => send(500, { error: e.message }));
+          body = JSON.parse(raw || '{}');
         } catch (e) {
-          if (e instanceof SyntaxError) return send(400, { error: 'invalid JSON body' });
-          return send(500, { error: e.message });
+          return send(400, { error: 'invalid JSON body' });
         }
+        if (body === null || typeof body.payload !== 'string' || !body.payload.trim()) {
+          return send(400, { error: 'payload (string) is required' });
+        }
+        let input = body.input;
+        if (input !== undefined && input !== null && typeof input !== 'string') {
+          input = JSON.stringify(input);
+        }
+        // A request may name the task caller (the DO owner the trustedzone
+        // would attest); else the server's default caller is used.
+        const caller = body.caller !== undefined ? body.caller : defaultCaller;
+        return runTask(executor, body.payload, input, esr, caller)
+          .then((out) => {
+            console.log(`[local-api] task -> ${out.task_code} (${out.task_code_name})`);
+            send(200, out);
+          })
+          .catch((e) => send(500, { error: e.message }));
       });
-      return;
+      return undefined;
     }
-    send(404, { error: 'not found' });
-  });
+    return send(404, { error: 'not found' });
+  };
+}
+
+// The local API on `host`:`port`. A request without a Host reaches the
+// listener, which refuses it as it refuses any other.
+function serve(executor, host, port, esr, defaultCaller, backendFunctions) {
+  const server = http.createServer({ requireHostHeader: false }, requestHandler({ executor, esr, defaultCaller, backendFunctions }));
   server.listen(port, host, () => {
-    console.log(`[local-api] listening on http://${host}:${port}  (POST /v1/task, GET /v1/health)`);
+    console.log(`[local-api] listening on http://${host}:${port}  (POST /v1/task, GET /v1/health); it answers this machine's loopback alone`);
   });
+  return server;
 }
 
 async function main() {
   const argv = process.argv.slice(2);
+  exitOnHelp('ecld-test', argv);
   const opts = { src: 'src', host: '127.0.0.1', port: 8745 };
   const positional = [];
   for (let i = 0; i < argv.length; i++) {
@@ -258,10 +384,11 @@ async function main() {
   const projectSrc = path.resolve(opts.src);
   const executor = loadExecutor(projectSrc);
   // Record the backend's exported names once for /v1/health.
+  let backendFunctions;
   try {
-    serve.backendFunctions = Object.keys(require(path.join(projectSrc, 'serverless', 'backend.js')));
+    backendFunctions = Object.keys(require(path.join(projectSrc, 'serverless', 'backend.js')));
   } catch (e) {
-    serve.backendFunctions = [];
+    backendFunctions = [];
   }
 
   // ESR emulation ON by default so a state-using backend runs locally exactly
@@ -273,7 +400,8 @@ async function main() {
   if (esr) console.log(`esr     : local emulation ON   caller ${caller}`);
 
   if (positional[0] === 'serve') {
-    return serve(executor, opts.host, opts.port, esr, caller);
+    serve(executor, opts.host, opts.port, esr, caller, backendFunctions);
+    return;
   }
 
   let payload;
@@ -304,4 +432,11 @@ async function main() {
   process.exit(out.task_code === 0 ? 0 : 1);
 }
 
-main().catch((e) => { console.error(e && e.stack ? e.stack : String(e)); process.exit(1); });
+if (require.main === module) {
+  main().catch((e) => { console.error(e && e.stack ? e.stack : String(e)); process.exit(1); });
+}
+
+module.exports = {
+  TASK_STATUS_NAMES, FORGED_RUN_TEXT, REFUSED, loadExecutor, installEsr, runTask, loopbackPeer, loopbackHost, loopbackOrigin,
+  admitted, requestHandler, serve,
+};

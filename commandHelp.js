@@ -1,7 +1,8 @@
 'use strict';
 
-// The use of ecld-init, ecld-build and ecld-publish, printed for --help or
-// -h before anything is read from a chain or written to the project.
+// The use of ecld-init, ecld-build, ecld-publish, ecld-test and ecld-info,
+// printed for --help or -h before anything is read from a chain, staged or
+// written to the project. ecld-run prints its own (run.js HELP).
 const USAGE = {
   'ecld-init': [
     'Usage: ecld-init',
@@ -21,6 +22,19 @@ const USAGE = {
     'ECLD_PRIVATE_KEY (and ECLD_KEY_PASSWORD) give the key without a terminal; DEVELOPER_FEE the publisher\'s fee;',
     'ECLD_ASSUME_YES (1, true or yes) answers the question of the extraction service; ECLD_REMOTE_CERT_EXTRACTION=always',
     'uses it without a terminal.',
+  ],
+  'ecld-test': [
+    'Usage: ecld-test <code> | ecld-test --file <payload.js> [--input <file> | --input-text <text>] [--caller <address>]',
+    '       ecld-test serve [--port 8745] [--host 127.0.0.1]',
+    'Runs a payload against src/serverless/backend.js with the securelock\'s own executor, without SGX and without a chain;',
+    'saved state is emulated in .ecld-esr-local.*.json. serve starts the local API of the runner\'s LOCAL mode, which answers',
+    'this machine\'s loopback alone and runs one task at a time.',
+  ],
+  'ecld-info': [
+    'Usage: ecld-info [network | trustedzone | securelock | execution | esr address|count|state|version|nonce|list]',
+    '       [--network <name>] [--ipfs <hash>] [--name <name>] [--enclave <wallet>] [--key <key>] [--json]',
+    'Reads the network, the registrations of the trustedzone and the securelock, the saved state and the order\'s execution',
+    'object; sends nothing and needs no key.',
   ],
 };
 

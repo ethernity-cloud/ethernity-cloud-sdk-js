@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 const { execSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
@@ -49,13 +50,13 @@ const bumpVersion = () => {
         const scriptPath = path.resolve(__dirname, 'nodenithy/build.mjs');
         console.log(`Running script: ${scriptPath}`);
         execSync(`node ${scriptPath}`, { stdio: 'inherit' });
-        console.log(`Build script finished. You can now proceed to publish: npm run ecld-publish.`);
+        console.log(`Build script finished. You can now proceed to publish: npx ecld-publish.`);
     } else if (serviceType === "Pynithy") {
         console.log("Adding prerequisites for Pynithy...");
         const scriptPath = path.resolve(__dirname, 'pynithy/build.mjs');
         console.log(`Running script: ${scriptPath}`);
         execSync(`node ${scriptPath}`, { stdio: 'inherit' });
-        console.log(`Build script finished. You can now proceed to publish: npm run ecld-publish.`);
+        console.log(`Build script finished. You can now proceed to publish: npx ecld-publish.`);
     } else {
         console.error("Something went wrong");
         process.exit(1);

@@ -820,7 +820,7 @@ const main = async () => {
         await sessionRegistry.linkImage(row, process.env.PRIVATE_KEY, ENCLAVE_NAME_SECURELOCK, process.env.IPFS_HASH);
         console.log(`\t✔  Session ${ENCLAVE_NAME_SECURELOCK} linked to image ${process.env.IPFS_HASH}`);
     }
-    console.log("Script completed successfully. You can start testing the application now. (eg. npm run start)");
+    console.log("Script completed successfully. You can start testing the application now (the Hello World template: npm start, with the start script README.md names).");
     process.exit(0);
 };
 

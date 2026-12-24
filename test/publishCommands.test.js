@@ -99,15 +99,20 @@ test('an interrupt, an end and a hang-up signal the publish receives are passed 
   }
 });
 
-test('ecld-init, ecld-build and ecld-publish asked for their help print their use and write nothing', (t) => {
-  for (const [file, command] of [['init.js', 'ecld-init'], ['build.js', 'ecld-build'], ['publish.js', 'ecld-publish']]) {
+test('each of the six commands asked for its help prints its use with status 0, and stages, reads from a chain and writes nothing', (t) => {
+  for (const [file, command] of [['init.js', 'ecld-init'], ['build.js', 'ecld-build'], ['publish.js', 'ecld-publish'],
+    ['test.js', 'ecld-test'], ['info.js', 'ecld-info'], ['run.js', 'ecld-run']]) {
     for (const flag of ['--help', '-h']) {
       const dir = scratch(t, PROJECT);
-      const r = spawnSync(process.execPath, [path.join(ROOT, file), flag], { cwd: dir, encoding: 'utf8', env: base(), input: '' });
+      const r = spawnSync(process.execPath, ['-r', path.join(__dirname, 'helpers', 'standin_chain_preload.js'), path.join(ROOT, file), flag],
+        { cwd: dir, encoding: 'utf8', env: { ...base(), ECLD_STANDIN_CHAIN: path.join(dir, 'chain.json') }, input: '' });
       assert.equal(r.status, 0, r.stdout + r.stderr);
-      assert.match(r.stdout, new RegExp(`^Usage: ${command}$`, 'm'));
+      assert.match(r.stdout, command === 'ecld-run' ? /^ecld-run — submit a payload/ : new RegExp(`^Usage: ${command}`), `${command} ${flag}`);
+      assert.equal(r.stderr, '', `${command} ${flag}`);
+      assert.doesNotMatch(r.stdout, /^backend :/m);
       assert.equal(fs.readFileSync(path.join(dir, '.env'), 'utf8'), PROJECT);
       assert.deepEqual(fs.readdirSync(dir).sort(), ['.env', 'chain.json']);
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'chain.json'), 'utf8')).reads, [], `${command} ${flag}`);
     }
   }
 });

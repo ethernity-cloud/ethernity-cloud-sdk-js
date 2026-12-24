@@ -38,8 +38,8 @@
 const fs = require('fs');
 const path = require('path');
 const { ethers } = require('ethers');
-try { require('dotenv').config(); } catch (e) { /* dotenv optional */ }
 const casConfig = require('./cas/config.js');
+const { exitOnHelp } = require('./commandHelp.js');
 const execution = require('./execution.js');
 const networks = require('./networks.js');
 
@@ -370,6 +370,9 @@ function printFull(info) {
 }
 
 async function main() {
+  // --help or -h prints the use and ends before .env or the chain is read.
+  exitOnHelp('ecld-info', process.argv.slice(2));
+  require('dotenv').config();
   const args = parseArgs(process.argv.slice(2));
   const section = args._[0];               // network | trustedzone | securelock | esr | execution | undefined
   // The execution section reads .env alone: no network is resolved and no

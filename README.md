@@ -14,15 +14,23 @@ This project provides a set of tools and scripts to work with the Ethernity Clou
 
 ## Installation
 
-To install the package and its dependencies, run:
+To install the package and its dependencies into your project, run in the
+project's directory:
 
 ```sh
-npm install ethernity-cloud-sdk-js
+npm install @ethernity-cloud/sdk-js
 ```
+
+The package runs no script at its install and writes nothing into your
+project's `package.json`.
 
 ## Usage
 
-After installation, you can use the provided scripts to build, publish, and initialize your project.
+The package installs its commands as the binaries of `node_modules/.bin`,
+run with `npx` from the project's directory: `npx ecld-init`,
+`npx ecld-build`, `npx ecld-publish`, `npx ecld-test`, `npx ecld-run` and
+`npx ecld-info`. Each, asked for `--help` or `-h`, prints its use and does
+nothing else.
 
 ## Pre-requisites
 The sdk requires the following to be installed on your system:
@@ -124,7 +132,7 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
 
 - **Initialize**: To initialize the project, run:
   ```sh
-  npm run ecld-init
+  npx ecld-init
   ```
   at this step, all the initial configurations will be set up and the project will be ready to be built, published and run.
   Run again in a project, it keeps what stands: each file of the Hello World
@@ -143,7 +151,7 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
 
 - **Build**: To build the project, run:
   ```sh
-  npm run ecld-build
+  npx ecld-build
   ```
     the project will be built and the docker repository output will be stored in the `registry/` directory. This is the stage where the backend functions are added to the secure images.
   Everything in `src/serverless` is published with the enclave image and
@@ -169,7 +177,7 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
 
 - **Publish**: To publish the project, run:
   ```sh
-  npm run ecld-publish
+  npx ecld-publish
   ```
   Required after build, to build and integrate the secure certificates that will be used during executions and to register the project to the Ethernity Cloud Image Register.
   Before its first send the publish checks, in this order, and ends with
@@ -355,8 +363,22 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   get/commit, ownership/ACL, and `taskCaller()` all work in-process against an
   in-memory registry, and persist between runs in `.ecld-esr-local.*.json`. The
   task caller defaults to your developer address; override it with `--caller`.
-  `npx ecld-test serve` starts a local API so the runner's LOCAL mode drives your
-  real integration end to end. Exit code 0 on `SUCCESS`, 1 otherwise.
+  `npx ecld-test serve` starts a local API (`127.0.0.1:8745` unless `--host`
+  and `--port` name others) so the runner's LOCAL mode drives your real
+  integration end to end. The payload runs on your machine beside the
+  project's files, so the API answers this machine's loopback alone: a
+  request from a peer that is no loopback address (127.0.0.0/8, `::1`, an
+  IPv4 loopback address mapped into IPv6), with a `Host` that is not
+  `localhost`, `127.0.0.1` or `[::1]` at any port, or with an `Origin` that
+  is not `http` or `https` on one of those hosts at any port (`null` among
+  them), is answered 403 before its body is read, on every method; an
+  `Origin` that passes is echoed in `Access-Control-Allow-Origin` with
+  `Vary: Origin`. A server started with `--host` on another address answers
+  no other machine. Each task is a run of its own, finished as a
+  securelock's plain task is before its result (a save that carried another
+  caller than the task's answers 35, `SECURITY_VIOLATION`), and the tasks
+  run one at a time: a second request waits for the first task's end. Exit
+  code 0 on `SUCCESS`, 1 otherwise.
 
 - **Run (on the network)**: To submit a payload to the network and print the
   decrypted result, run:
@@ -730,7 +752,6 @@ demo/
 init.js
 nodenithy/
 package.json
-postinstall.js
 publish.js
 pynithy/
 ```
@@ -740,14 +761,16 @@ pynithy/
 - **[`build.js`](command:_github.copilot.openRelativePath?%5B%7B%22scheme%22%3A%22file%22%2C%22authority%22%3A%22%22%2C%22path%22%3A%22%2FUsers%2Fbullet%2Fethernity%2Fethernity-cloud-sdk-js%2Fbuild.js%22%2C%22query%22%3A%22%22%2C%22fragment%22%3A%22%22%7D%5D "/Users/bullet/ethernity/ethernity-cloud-sdk-js/build.js")**: Script to build the project.
 - **[`init.js`](command:_github.copilot.openRelativePath?%5B%7B%22scheme%22%3A%22file%22%2C%22authority%22%3A%22%22%2C%22path%22%3A%22%2FUsers%2Fbullet%2Fethernity%2Fethernity-cloud-sdk-js%2Finit.js%22%2C%22query%22%3A%22%22%2C%22fragment%22%3A%22%22%7D%5D "/Users/bullet/ethernity/ethernity-cloud-sdk-js/init.js")**: Script to initialize the project.
 - **[`publish.js`](command:_github.copilot.openRelativePath?%5B%7B%22scheme%22%3A%22file%22%2C%22authority%22%3A%22%22%2C%22path%22%3A%22%2FUsers%2Fbullet%2Fethernity%2Fethernity-cloud-sdk-js%2Fpublish.js%22%2C%22query%22%3A%22%22%2C%22fragment%22%3A%22%22%7D%5D "/Users/bullet/ethernity/ethernity-cloud-sdk-js/publish.js")**: Script to publish the project.
-- **[`postinstall.js`](command:_github.copilot.openRelativePath?%5B%7B%22scheme%22%3A%22file%22%2C%22authority%22%3A%22%22%2C%22path%22%3A%22%2FUsers%2Fbullet%2Fethernity%2Fethernity-cloud-sdk-js%2Fpostinstall.js%22%2C%22query%22%3A%22%22%2C%22fragment%22%3A%22%22%7D%5D "/Users/bullet/ethernity/ethernity-cloud-sdk-js/postinstall.js")**: Script that runs after the package is installed.
 - **[`nodenithy/`](command:_github.copilot.openRelativePath?%5B%7B%22scheme%22%3A%22file%22%2C%22authority%22%3A%22%22%2C%22path%22%3A%22%2FUsers%2Fbullet%2Fethernity%2Fethernity-cloud-sdk-js%2Fnodenithy%2F%22%2C%22query%22%3A%22%22%2C%22fragment%22%3A%22%22%7D%5D "/Users/bullet/ethernity/ethernity-cloud-sdk-js/nodenithy/")**: Contains various scripts and modules for the project.
 - **[`pynithy/`](command:_github.copilot.openRelativePath?%5B%7B%22scheme%22%3A%22file%22%2C%22authority%22%3A%22%22%2C%22path%22%3A%22%2FUsers%2Fbullet%2Fethernity%2Fethernity-cloud-sdk-js%2Fpynithy%2F%22%2C%22query%22%3A%22%22%2C%22fragment%22%3A%22%22%7D%5D "/Users/bullet/ethernity/ethernity-cloud-sdk-js/pynithy/")**: Contains Python-related scripts and configurations.
 
 ## Usage
 
 To use the SDK:
-- after installation, run `npm run ecld-init` to initialize the project
+- after installation, run `npx ecld-init` to initialize the project
+- the Hello World template is started with `npm start` once the project's
+  `package.json` holds the script `"start": "node src/preStart.mjs && react-scripts start"`,
+  which no script of this package writes
 - in you workspace, you will find the `scr/serverless` directory, this contains a `backend.js` file. This file will be imported in the dApp images to provide the backend functions for calling from the frontend of your application, eg.:
 ```js
 function hello(msg='World') {

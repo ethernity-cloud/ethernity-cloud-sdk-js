@@ -8,7 +8,6 @@
     "ecld-publish": "cross-env node ./node_modules/@ethernity-cloud/sdk-js/publish.js",
     "ecld-init": "cross-env node ./node_modules/@ethernity-cloud/sdk-js/init.js",
     "ecld-run": "cross-env node ./node_modules/@ethernity-cloud/sdk-js/run.js",
-    "postinstall": "node postinstall.js",
     "ecld-test": "cross-env node ./node_modules/@ethernity-cloud/sdk-js/test.js",
     "ecld-info": "cross-env node ./node_modules/@ethernity-cloud/sdk-js/info.js"
   },
@@ -16,7 +15,6 @@
     "ecld-build": "./build.js",
     "ecld-publish": "./publish.js",
     "ecld-init": "./init.js",
-    "postinstall": "./postinstall.js",
     "ecld-test": "./test.js",
     "ecld-info": "./info.js",
     "ecld-run": "./run.js"
@@ -29,7 +27,6 @@
     "init.js",
     "publish.js",
     "privateKey.js",
-    "postinstall.js",
     "test.js",
     "info.js",
     "run.js",

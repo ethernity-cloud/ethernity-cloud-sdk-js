@@ -125,6 +125,19 @@ test('the parsers this file reads the packed files with are dependencies the pac
 const unavailable = npmUnavailable();
 const skip = unavailable ? `npm cannot be run here, so the list npm pack makes cannot be read: ${unavailable}` : false;
 
+test('every bin of package.json is a command of the package, a packed file that begins with #!/usr/bin/env node; the package runs no script at its install', { skip }, () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  const files = new Set(packedFiles());
+  assert.deepEqual(Object.keys(manifest.bin).sort(), ['ecld-build', 'ecld-info', 'ecld-init', 'ecld-publish', 'ecld-run', 'ecld-test']);
+  for (const [name, file] of Object.entries(manifest.bin)) {
+    const packed = path.posix.normalize(file);
+    assert.ok(files.has(packed), `${name}: ${packed} is not packed`);
+    assert.ok(fs.readFileSync(path.join(root, packed), 'utf8').startsWith('#!/usr/bin/env node\n'), `${name}: ${packed}`);
+  }
+  for (const script of ['preinstall', 'install', 'postinstall', 'prepare']) assert.equal(manifest.scripts[script], undefined, script);
+  assert.ok(!files.has('postinstall.js'));
+});
+
 test('every relative import of a packed JavaScript file names a file of the package', { skip }, () => {
   const files = new Set(packedFiles());
   const imports = [];
