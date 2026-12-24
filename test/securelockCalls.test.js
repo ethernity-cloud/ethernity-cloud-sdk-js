@@ -35,7 +35,7 @@ const util = require('util');
 const Module = require('module');
 const realEthers = require('ethers');
 const { notHeld, specJson } = require('./helpers/litvmCheckout');
-const { SRC, FIXED_START_EXEC_PATH, FIXED_START_MODULE, clockText, freshModules, p384KeyPair, seedSecrets, secretsHeld, srcModules } = require('./helpers/securelock_app');
+const { SRC, FIXED_START_EXEC_PATH, FIXED_START_MODULE, clockText, freshModules, p384KeyPair, seedSecrets, secretsHeld, srcModules, stateRegistryNamed, textHeld } = require('./helpers/securelock_app');
 const standin = require('./helpers/mlkem_standin');
 
 const answered = require(path.join(SRC, 'answered.js'));
@@ -688,7 +688,9 @@ function recordingFs(calls) {
 test.describe('the key files and the harvest', { skip }, () => {
   const images = keySet && keySet.vectors.images;
 
-  test('on a CAS-provisioned build key.pem and SUITE2_KEY are read once, first, and emptied at once in every mode; neither is read after, the key and the seed held in memory', async () => {
+  test('on a CAS-provisioned build key.pem and SUITE2_KEY are read once, first, and emptied at once in every mode; neither is read after, the key and the seed held in memory', async (t) => {
+    // A start that keeps saved state: the identity key is read.
+    stateRegistryNamed(t, '0x00000000000000000000000000000000000000e5');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecld-key-files-'));
     const files = { key: path.join(dir, 'key.pem'), seed: path.join(dir, 'SUITE2_KEY'), cert: path.join(dir, 'cert.pem') };
     const { privateKeyPem } = p384KeyPair();
@@ -701,7 +703,7 @@ test.describe('the key files and the harvest', { skip }, () => {
         const calls = [];
         const mods = freshModules();
         const store = memStore(mods, { '.env': ORDER_ENV });
-        const env = { ESR_CONTRACT_ADDRESS: '0x00000000000000000000000000000000000000e5', ...(mode ? { ETNY_MODE: mode } : {}) };
+        const env = mode ? { ETNY_MODE: mode } : {};
         const T = template({ store, env, fsStandIn: recordingFs(calls) });
         const proto = T.EtnySecureLock.prototype;
         const set = proto.setInitializers;
@@ -734,6 +736,108 @@ test.describe('the key files and the harvest', { skip }, () => {
       }
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // main() of the template on a CAS-provisioned build whose key files are
+  // `files`, over a store holding the order's .env whose every call is
+  // recorded, with the fs `fsStandIn`: its lines, its app, its process and
+  // the store's calls.
+  async function withKeyFiles(files, fsStandIn) {
+    const mods = freshModules();
+    const store = memStore(mods, { '.env': ORDER_ENV });
+    const storeCalls = [];
+    for (const method of ['getFileContentBytes', 'putFileContent', 'isObjectInBucket']) {
+      const real = store[method].bind(store);
+      store[method] = async (...args) => { storeCalls.push([method, args[1]]); return real(...args); };
+    }
+    const T = template({ store, fsStandIn });
+    const proto = T.EtnySecureLock.prototype;
+    const set = proto.setInitializers;
+    proto.setInitializers = function () {
+      set.call(this);
+      this.key_file = files.key;
+      this.suite2_seed_file = files.seed;
+      this.cert_file = files.cert;
+    };
+    const { lines } = await logged(() => T.main());
+    return { T, lines, app: T.app(), storeCalls };
+  }
+
+  // Key files in a directory of the test's own, written unless `absent`
+  // names them.
+  function keyFiles(t, privateKeyPem, absent = []) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecld-key-files-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const files = { key: path.join(dir, 'key.pem'), seed: path.join(dir, 'SUITE2_KEY'), cert: path.join(dir, 'cert.pem') };
+    if (!absent.includes('key')) fs.writeFileSync(files.key, privateKeyPem);
+    if (!absent.includes('seed')) fs.writeFileSync(files.seed, images.securelock.seed.slice(2));
+    fs.writeFileSync(files.cert, '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n');
+    return files;
+  }
+
+  test('on a start that names no state registry a build its CAS provisions empties the identity key\'s file unread: neither the securelock, nor a module of src/, nor the state module holds the key, and no ESR wallet is printed', async (t) => {
+    stateRegistryNamed(t, undefined);
+    const { privateKeyPem } = p384KeyPair();
+    const files = keyFiles(t, privateKeyPem);
+    const calls = [];
+    const { T, lines, app } = await withKeyFiles(files, recordingFs(calls));
+    assert.equal(fs.readFileSync(files.key, 'utf8'), '');
+    assert.deepEqual(calls.filter(([, at]) => at === files.key), [['truncateSync', files.key]]);
+    assert.equal(fs.readFileSync(files.seed, 'utf8'), '', 'SUITE2_KEY read and emptied');
+    assert.ok(app.suite2_seed !== null && app.cert_pem !== null);
+    assert.equal(app.identity_private_key_pem, null);
+    assert.deepEqual(textHeld({ app, modules: srcModules() }, privateKeyPem), []);
+    assert.equal(JSON.parse(T.mods.ecldState.envelopeText(0, 0, '', [], new Map())).esr.wallet, null);
+    assert.ok(!lines.some((l) => l.startsWith('ESR_WALLET_ADDRESS:') || l.startsWith('ESR_WALLET_ERROR:')));
+    assert.ok(lines.includes('PUBLIC_KEY:'));
+  });
+
+  test('a present and empty ESR_CONTRACT_ADDRESS is a start without saved state whose key file is emptied unread, and its program still ends under 32', async (t) => {
+    stateRegistryNamed(t, '');
+    const { privateKeyPem } = p384KeyPair();
+    const files = keyFiles(t, privateKeyPem);
+    const calls = [];
+    const { app } = await withKeyFiles(files, recordingFs(calls));
+    assert.equal(fs.readFileSync(files.key, 'utf8'), '');
+    assert.deepEqual(calls.filter(([, at]) => at === files.key), [['truncateSync', files.key]]);
+    assert.equal(app.identity_private_key_pem, null);
+    const [code, text] = await require(path.join(SRC, 'etny_exec.js')).executeTask('"a script"', '');
+    assert.equal(code, 32);
+    assert.match(text, /^ENCLAVE CONFIG ERROR: required value\(s\) empty inside the enclave: ESR_CONTRACT_ADDRESS/);
+  });
+
+  test('a key file whose emptying fails ends the start, the identity key\'s and the seed\'s, with saved state and without: nothing read from the store and nothing put; a key file that is not there ends nothing', async (t) => {
+    stateRegistryNamed(t, undefined);
+    const { privateKeyPem } = p384KeyPair();
+    for (const savedState of [true, false]) {
+      for (const failing of ['key', 'seed']) {
+        const what = `${failing}, saved state ${savedState}`;
+        if (savedState) process.env.ESR_CONTRACT_ADDRESS = '0x00000000000000000000000000000000000000e5';
+        else delete process.env.ESR_CONTRACT_ADDRESS;
+        const files = keyFiles(t, privateKeyPem);
+        const refusing = new Proxy(fs, {
+          get(target, name) {
+            if (name !== 'truncateSync') return target[name];
+            return (file, ...rest) => {
+              if (file === files[failing]) throw Object.assign(new Error(`EPERM: operation not permitted, open '${file}'`), { code: 'EPERM' });
+              return target.truncateSync(file, ...rest);
+            };
+          },
+        });
+        const { T, lines, app, storeCalls } = await withKeyFiles(files, refusing);
+        assert.deepEqual(storeCalls, [], what);
+        assert.ok(lines.includes('securelock failed: Error'), what);
+        assert.ok(!lines.includes('PUBLIC_KEY:'), what);
+        assert.equal(T.process.exitCode, undefined, what);
+        assert.equal(app.suite2_seed, null, what);
+        if (failing === 'key') assert.equal(app.identity_private_key_pem, null, what);
+      }
+      // Key files that are not there.
+      const files = keyFiles(t, privateKeyPem, ['key', 'seed']);
+      const { lines, storeCalls } = await withKeyFiles(files, fs);
+      assert.ok(!lines.includes('securelock failed: Error'), `absent, saved state ${savedState}`);
+      assert.ok(storeCalls.some(([method, name]) => method === 'getFileContentBytes' && name === '.env'), `absent, saved state ${savedState}`);
     }
   });
 
@@ -785,13 +889,12 @@ test.describe('the key files and the harvest', { skip }, () => {
 
   // The template on a self-signing testnet build (no ValidatorRegistry): the
   // certificate and key of self_sign's stand-in, the seed of the module's
-  // stand-in, ESR_CONTRACT_ADDRESS set.
+  // stand-in.
   function selfSigning(store, calls) {
     const { privateKeyPem } = p384KeyPair();
     const certPem = '-----BEGIN CERTIFICATE-----\nMIIBself\n-----END CERTIFICATE-----\n';
     return template({
       store,
-      env: { ESR_CONTRACT_ADDRESS: '0x00000000000000000000000000000000000000e5' },
       rendered: { ...RENDERED, __ETNY_NETWORK_TYPE__: 'testnet', __ETNY_VALIDATOR_REGISTRY_ADDRESS__: '' },
       fsStandIn: recordingFs(calls),
       more: {
@@ -801,7 +904,8 @@ test.describe('the key files and the harvest', { skip }, () => {
     });
   }
 
-  test('the harvest with no store: the certificate, the suite-2 line and the ESR wallet\'s address printed before the .env is read; a store whose host the resolver does not know ends the start with status 0, nothing written', async () => {
+  test('the harvest with no store: the certificate, the suite-2 line and the ESR wallet\'s address printed before the .env is read; a store whose host the resolver does not know ends the start with status 0, nothing written', async (t) => {
+    stateRegistryNamed(t, '0x00000000000000000000000000000000000000e5');
     const lookup = storeError('getaddrinfo ENOTFOUND etny-swift-stream', 'ENOTFOUND');
     let reads = 0;
     const store = {
@@ -853,17 +957,15 @@ test.describe('the key files and the harvest', { skip }, () => {
     }
   });
 
-  test('the ESR wallet\'s address is followed by the warning that the wallet is reproducible on a self-signing build alone, in the Python SDK\'s sentence', async () => {
+  test('the ESR wallet\'s address is followed by the warning that the wallet is reproducible on a self-signing build alone, in the Python SDK\'s sentence', async (t) => {
+    stateRegistryNamed(t, '0x00000000000000000000000000000000000000e5');
     const esrWallet = require(path.join(SRC, 'esr_wallet.js'));
     assert.equal(esrWallet.INSECURE_IDENTITY_WARNING, '[TESTNET-INSECURE] This network runs the enclave on SGX but WITHOUT attestation, so the '
       + 'ESR wallet\'s keypair — though generated inside the enclave — is reproducible by anyone who rebuilds the image (its derivation '
       + 'input, MR_ENCLAVE, is public and nothing verifies the enclave). Treat the wallet as disposable and do not fund it with real value.');
     assert.ok(!('isSecretIdentity' in esrWallet));
     for (const [registry, warned] of [[VALIDATOR_REGISTRY, false], ['', true]]) {
-      const T = template({
-        store: memStore(freshModules()), env: { ESR_CONTRACT_ADDRESS: '0x00000000000000000000000000000000000000e5' },
-        rendered: { ...RENDERED, __ETNY_VALIDATOR_REGISTRY_ADDRESS__: registry },
-      });
+      const T = template({ store: memStore(freshModules()), rendered: { ...RENDERED, __ETNY_VALIDATOR_REGISTRY_ADDRESS__: registry } });
       const app = new T.EtnySecureLock(null);
       app.identity_private_key_pem = p384KeyPair().privateKeyPem;
       const { lines } = await logged(() => app.emitEsrWalletAddress());
@@ -910,9 +1012,9 @@ test.describe('the run\'s calls and its exit statuses', { skip }, () => {
   // clock, the payload and the input under the Kf of the ready object once
   // it is there, then each [object, text] of `forward`; `stageTrustedzone`
   // false stages nothing; `probeReplace` the further [from, to] of the
-  // heartbeat's compiled source. The run's statuses, its lines, its app and
-  // its store.
-  async function runOrder({ store, metadata = 'suite 2', keySetAnswer = 'pass', stageTrustedzone = true, task = taskEnvelope(), payload = PAYLOAD, input = INPUT, hooks = {}, probeReplace = [], forward = [] } = {}) {
+  // heartbeat's compiled source; `identity` the key pair the self-signing
+  // derivation gives. The run's statuses, its lines, its app and its store.
+  async function runOrder({ store, metadata = 'suite 2', keySetAnswer = 'pass', stageTrustedzone = true, task = taskEnvelope(), payload = PAYLOAD, input = INPUT, hooks = {}, probeReplace = [], forward = [], identity = p384KeyPair() } = {}) {
     const mods = freshModules();
     const swift = store || memStore(mods, { '.env': ORDER_ENV.replace('ETNY_ORDER_ID=7', `ETNY_ORDER_ID=${v.orderId}`) });
     if (task) swift._store.set(`${BUCKET}/${s2.TASK_OBJECT}`, Buffer.from(task));
@@ -921,7 +1023,7 @@ test.describe('the run\'s calls and its exit statuses', { skip }, () => {
       store: swift,
       rendered: { ...RENDERED, __ETNY_NETWORK_TYPE__: 'testnet', __ETNY_VALIDATOR_REGISTRY_ADDRESS__: '', __ETNY_SMART_CONTRACT_ADDRESS__: v.pox, __ETNY_CHAIN_ID__: String(v.chainId) },
       more: {
-        './self_sign': { generateCertFromMrEnclave: () => ({ ...p384KeyPair(), certPem: '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n', mrEnclaveHex: 'aa'.repeat(32) }) },
+        './self_sign': { generateCertFromMrEnclave: () => ({ privateKeyPem: identity.privateKeyPem, certPem: '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n', mrEnclaveHex: 'aa'.repeat(32) }) },
         './sgx_report': { deriveSuite2Seed: () => images.securelock.seed.slice(2) },
         // The heartbeat with no idle tail: the tests end at once.
         './securelock_probe': compiledModule('securelock_probe.js', { replace: [['const IDLE_TAIL_SECONDS = 10;', 'const IDLE_TAIL_SECONDS = 0;'], ...probeReplace] }),
@@ -969,8 +1071,65 @@ test.describe('the run\'s calls and its exit statuses', { skip }, () => {
       const bytes = swift._store.get(`${BUCKET}/${name}`);
       return bytes === undefined ? null : s2.readObject(bytes, { key: keys.kb, direction: s2.BACK, name, last: null });
     };
-    return { T, lines, app, swift, back, names: () => objectNames(swift) };
+    return { T, lines, app, swift, back, identity, names: () => objectNames(swift) };
   }
+
+  test('on a self-signing start that names no state registry the derivation\'s key is held by nothing: at the program\'s first line neither the securelock, nor a module of src/, nor the state module holds it, and no ESR wallet is printed', async (t) => {
+    stateRegistryNamed(t, undefined);
+    let running = null;
+    const found = [];
+    const identity = p384KeyPair();
+    globalThis.ecldTestSeek = () => {
+      const ecldState = require(path.join(SRC, 'ecld_state.js'));
+      found.push('asked', ...textHeld({ app: running, modules: srcModules() }, identity.privateKeyPem));
+      found.push(JSON.parse(ecldState.envelopeText(0, 0, '', [], new Map())).esr.wallet);
+    };
+    try {
+      const r = await runOrder({
+        identity,
+        payload: 'ecldTestSeek(); ecld.result("ran " + ecld.input)',
+        hooks: { execute: (run) => async function () { running = this; return run.call(this); } },
+      });
+      assert.equal(r.back('result_code.txt.securelock').plaintext.toString(), '0');
+      assert.ok(r.lines.includes('PUBLIC_KEY:'));
+      assert.ok(!r.lines.some((l) => l.startsWith('ESR_WALLET_ADDRESS:')));
+    } finally {
+      delete globalThis.ecldTestSeek;
+    }
+    assert.deepEqual(found, ['asked', null]);
+  });
+
+  test('on a start that names a state registry the securelock holds no identity key once configureStateRegistry has answered, whatever configure answers, and the state module holds it; the harvest prints the ESR wallet\'s address', async (t) => {
+    const REGISTRY = '0x00000000000000000000000000000000000000e5';
+    stateRegistryNamed(t, REGISTRY);
+    const identity = p384KeyPair();
+    const address = require(path.join(SRC, 'esr_wallet.js')).deriveWalletAddress(identity.privateKeyPem);
+    let seen = null;
+    const r = await runOrder({
+      identity,
+      payload: 'taskCaller()',
+      hooks: {
+        configureStateRegistry: (run) => function () {
+          const before = textHeld({ app: this }, identity.privateKeyPem);
+          run.call(this);
+          const ecldState = require(path.join(SRC, 'ecld_state.js'));
+          seen = { before, after: textHeld({ app: this }, identity.privateKeyPem), wallet: JSON.parse(ecldState.envelopeText(0, 0, '', [], new Map())).esr.wallet };
+        },
+      },
+    });
+    assert.ok(r.lines.includes(`ESR_WALLET_ADDRESS: ${address}`));
+    assert.deepEqual(seen.before, ['app.identity_private_key_pem']);
+    assert.deepEqual(seen.after, []);
+    assert.equal(seen.wallet, address.toLowerCase());
+    // A state registry the state module refuses: the securelock has let go of the key all the same.
+    process.env.ESR_CONTRACT_ADDRESS = 'no address';
+    const T = template({ store: memStore(freshModules()) });
+    const app = new T.EtnySecureLock(null);
+    app.identity_private_key_pem = identity.privateKeyPem;
+    const { lines } = await logged(() => app.configureStateRegistry());
+    assert.deepEqual(lines, ['ESR_STATE_ERROR: could not configure StateRegistry: Error']);
+    assert.equal(app.identity_private_key_pem, null);
+  });
 
   test('a plain task over a store that answers no call of the run before its third attempt: every read, presence check and put made again, each back object\'s bytes the same at every put', async () => {
     const mods = freshModules();

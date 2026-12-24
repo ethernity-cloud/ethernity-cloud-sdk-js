@@ -18,7 +18,7 @@ const fs = require('fs');
 const path = require('path');
 const Module = require('module');
 const { notHeld, specJson } = require('./helpers/litvmCheckout');
-const { SRC, FIXED_START_EXEC_PATH, FIXED_START_MODULE, emulation, freshModules, p384KeyPair, StubApp } = require('./helpers/securelock_app');
+const { SRC, FIXED_START_EXEC_PATH, FIXED_START_MODULE, emulation, freshModules, p384KeyPair, stateRegistryNamed, StubApp } = require('./helpers/securelock_app');
 const s2 = require(path.join(SRC, 'suite2_handover.js'));
 const { resultBytes } = require(path.join(SRC, 'result_format.js'));
 
@@ -323,8 +323,10 @@ test('esrFetch throws what its reads throw: a key the caller may not read and a 
   assert.deepEqual(JSON.parse(text).esr.entries.map((e) => e.state), [{ n: 1 }]);
 });
 
-test('a plain task\'s saves leave in save envelopes, session.output.<n> from 0, before its result; a record whose callerUsed is not the attested caller ends it under 35', async () => {
+test('a plain task\'s saves leave in save envelopes, session.output.<n> from 0, before its result; a record whose callerUsed is not the attested caller ends it under 35', async (t) => {
   const REGISTRY = `0x${'00'.repeat(19)}e5`;
+  // The start names the state registry in the process the executor's module reads.
+  stateRegistryNamed(t, REGISTRY);
   for (const forged of [false, true]) {
     let ecldState = null;
     // Where `forged`, the state module is configured with another caller
@@ -336,7 +338,7 @@ test('a plain task\'s saves leave in save envelopes, session.output.<n> from 0, 
       registry.commit('first', () => ({ n: 1 }));
       await registry.commit('second', () => ({ n: 2 }));
       return [0, '{"ecld":1,"type":"text","data":"x","esr":null}'];
-    }, { ESR_CONTRACT_ADDRESS: REGISTRY }, { configured });
+    }, {}, { configured });
     // The registry the template configures, read through esr_local's chain.
     app.w3 = new (emulation().MemContract)(null, { chainId: 31337, registry: REGISTRY }).provider;
     app.identity_private_key_pem = 'template test identity';

@@ -594,11 +594,17 @@ securelock writes carries the `.securelock` suffix).
 
 - **The start.** The securelock reads its key files
   (`/private/<session>/key.pem` and `/private/<session>/SUITE2_KEY`) once,
-  first, and empties each at once; the identity key and the certificate are
-  held in memory, the seed until the hand-over has opened `task.securelock`,
-  and the securelock writes no file. It prints the
-  certificate after `PUBLIC_KEY:`, the line `SUITE2_KEY:0051:` and the ESR
-  wallet's address before it reads the bucket's `.env`; on a network with no
+  first, and empties each at once; the certificate is held in memory, the
+  seed until the hand-over has opened `task.securelock`, and the securelock
+  writes no file. On a start that names a state registry
+  (`ESR_CONTRACT_ADDRESS`, read once and held for the process) the identity
+  key is held until the state module takes it for the run; on a start that
+  names none `key.pem` is emptied without being read, and a self-signing
+  build keeps the derived certificate and not its key. A key file whose
+  emptying fails ends the start there, nothing read from the store or the
+  chain and nothing written. It prints the
+  certificate after `PUBLIC_KEY:`, the line `SUITE2_KEY:0051:` and, with
+  saved state, the ESR wallet's address before it reads the bucket's `.env`; on a network with no
   store (the certificate harvest) the start ends there with status 0. Every
   read and every put of the store and every read of the chain is made again a
   second after an attempt that got no answer, until it answers; the store's

@@ -74,6 +74,21 @@ function emulation() {
   return compiled.exports;
 }
 
+// ESR_CONTRACT_ADDRESS of this process's environment, the state registry a
+// start of the securelock names (etny_exec.js startStateRegistry, read from
+// the process's environment at its first ask), set to `value`, or taken away
+// where it is undefined, for the rest of the test `t`, and as it stood after
+// it.
+function stateRegistryNamed(t, value) {
+  const kept = process.env.ESR_CONTRACT_ADDRESS;
+  const set = (v) => {
+    if (v === undefined) delete process.env.ESR_CONTRACT_ADDRESS;
+    else process.env.ESR_CONTRACT_ADDRESS = v;
+  };
+  set(value);
+  t.after(() => set(kept));
+}
+
 // Drops the cached securelock modules, so the next require of any of them
 // loads fresh, and loads the emulation anew.
 function freshModules() {
@@ -284,6 +299,51 @@ function secretsHeld(roots, secrets, depth = 12) {
   return found;
 }
 
+// The places under `roots` (name -> value) that hold the text `text`: a
+// string that holds it, a Buffer, a typed array or an ArrayBuffer whose bytes
+// hold its UTF-8 bytes as a run. Followed as secretsHeld follows them.
+function textHeld(roots, text, depth = 12) {
+  const found = [];
+  const seen = new Set();
+  const bytes = Buffer.from(text, 'utf8');
+  const visit = (value, at, left) => {
+    if (typeof value === 'string') {
+      if (value.includes(text)) found.push(at);
+      return;
+    }
+    if (value === null || typeof value !== 'object' || seen.has(value)) return;
+    seen.add(value);
+    if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
+      const held = value instanceof ArrayBuffer ? Buffer.from(value) : Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+      if (held.indexOf(bytes) !== -1) found.push(at);
+      return;
+    }
+    if (left === 0) return;
+    if (value instanceof Map) {
+      for (const [key, item] of value) {
+        visit(key, `${at}<key>`, left - 1);
+        visit(item, `${at}.get(${String(key)})`, left - 1);
+      }
+      return;
+    }
+    if (value instanceof Set) {
+      for (const item of value) visit(item, `${at}<item>`, left - 1);
+      return;
+    }
+    for (const key of Reflect.ownKeys(value)) {
+      let item;
+      try {
+        item = value[key];
+      } catch (e) {
+        continue;
+      }
+      visit(item, `${at}.${String(key)}`, left - 1);
+    }
+  };
+  for (const [name, root] of Object.entries(roots)) visit(root, name, depth);
+  return found;
+}
+
 // The exports of every module of src/ in require's cache, by file name.
 function srcModules() {
   return Object.fromEntries(Object.values(require.cache)
@@ -292,6 +352,6 @@ function srcModules() {
 }
 
 module.exports = {
-  SRC, CLOCK_BLOCK, CLOCK_HASH, FIXED_START_EXEC_PATH, FIXED_START_MODULE, clockText, emulation, freshModules, p384KeyPair, StubApp,
-  objectNames, settle, seedSecrets, secretsHeld, srcModules,
+  SRC, CLOCK_BLOCK, CLOCK_HASH, FIXED_START_EXEC_PATH, FIXED_START_MODULE, clockText, emulation, freshModules, p384KeyPair, stateRegistryNamed, StubApp,
+  objectNames, settle, seedSecrets, secretsHeld, textHeld, srcModules,
 };

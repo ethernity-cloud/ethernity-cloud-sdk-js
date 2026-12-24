@@ -24,7 +24,7 @@ const crypto = require('crypto');
 const {isUtf8} = require('buffer');
 const fs = require("fs");
 const {DOReqMetadata, Order} = require("./models");
-const {executeTask} = require("./etny_exec");
+const {executeTask, startStateRegistry} = require("./etny_exec");
 const {TaskStatus} = require("./task_status");
 const SwiftStreamService = require("./swift_stream_service");
 const {SecurelockProbe} = require("./securelock_probe");
@@ -111,7 +111,7 @@ const NO_STORE = Object.freeze({ store: false });
 // The content of the key file `file`, as `encoding` text where one is named
 // and as its bytes otherwise, the file emptied once read, whatever ETNY_MODE
 // names (fs.truncateSync); null where it is not read. An emptying that fails
-// is logged by its class.
+// throws its error, the bytes read zeroed: the start ends there.
 function readAndEmpty(file, encoding) {
     let content;
     try {
@@ -122,9 +122,21 @@ function readAndEmpty(file, encoding) {
     try {
         fs.truncateSync(file, 0);
     } catch (e) {
-        console.log('a key file read was not emptied:', errorClass(e));
+        if (Buffer.isBuffer(content)) content.fill(0);
+        throw e;
     }
     return content;
+}
+
+// The key file `file` emptied without being read (fs.truncateSync); a file
+// that is not there is left so. An emptying that fails throws its error: the
+// start ends there.
+function emptyUnread(file) {
+    try {
+        fs.truncateSync(file, 0);
+    } catch (e) {
+        if (e.code !== 'ENOENT') throw e;
+    }
 }
 
 // The 32 bytes the 64 lower-case hex digits `digits` (their bytes) stand
@@ -161,8 +173,9 @@ class EtnySecureLock {
         // The identity key's PEM and the certificate, held in memory from the
         // start on (holdKeys): on a CAS-provisioned build read from the
         // session's injection files, key_file emptied once read; on a
-        // self-signing build derived from MR_ENCLAVE. null where there is
-        // none.
+        // self-signing build derived from MR_ENCLAVE. The key is held on a
+        // start that keeps saved state alone, until configureStateRegistry
+        // hands it to the state module. null where there is none.
         this.identity_private_key_pem = null;
         this.cert_pem = null;
         this.key_file = "/private/__ENCLAVE_NAME_SECURELOCK__/key.pem";
@@ -1062,25 +1075,35 @@ class EtnySecureLock {
     }
 
     // The key material of the run, held in memory from here on and read from
-    // no file after: the identity key and the certificate (loadIdentity),
-    // the suite-2 seed (loadSuite2Seed), which is held until the hand-over
-    // has opened task.securelock (answerHandover). The main block calls it
-    // first.
+    // no file after: the identity key, on a start that keeps saved state
+    // alone, and the certificate (loadIdentity), the suite-2 seed
+    // (loadSuite2Seed), which is held until the hand-over has opened
+    // task.securelock (answerHandover). The main block calls it first; its
+    // ask of the start's state registry (startStateRegistry) is the
+    // template's first, before a key file is opened. A key file whose
+    // emptying fails ends the start here.
     holdKeys() {
-        this.loadIdentity();
+        const savedState = startStateRegistry() !== '';
+        this.loadIdentity(savedState);
         this.loadSuite2Seed();
     }
 
-    // The identity key's PEM and the certificate. On a CAS-provisioned build
-    // the session's injection files: key_file read once and emptied at once
-    // (readAndEmpty), cert_file, which is public, read. On a self-signing
-    // testnet build both derived from MR_ENCLAVE (self_sign.js) and written
-    // to no file: on testnet there is no CAS and no attestation, so nothing
+    // The certificate and, where `savedState`, the identity key's PEM. On a
+    // CAS-provisioned build the session's injection files: cert_file, which
+    // is public, read; key_file read once and emptied at once (readAndEmpty)
+    // where `savedState`, else emptied unread (emptyUnread). On a
+    // self-signing testnet build both derived from MR_ENCLAVE (self_sign.js)
+    // and written to no file, the key bound to nothing but where
+    // `savedState`: on testnet there is no CAS and no attestation, so nothing
     // provisions or protects a key at rest. The derivation is a function of
     // the enclave's identity, the same at every start.
-    loadIdentity() {
+    loadIdentity(savedState) {
         if (this.casProvisioned()) {
-            this.identity_private_key_pem = readAndEmpty(this.key_file, 'utf8');
+            if (savedState) {
+                this.identity_private_key_pem = readAndEmpty(this.key_file, 'utf8');
+            } else {
+                emptyUnread(this.key_file);
+            }
             try {
                 this.cert_pem = fs.readFileSync(this.cert_file, 'utf8');
             } catch (e) {
@@ -1090,10 +1113,16 @@ class EtnySecureLock {
         }
         if (NETWORK_TYPE !== "testnet") return;
         console.log("[SecureLock] TESTNET: self-signing certificate from MR_ENCLAVE (no CAS) [TESTNET-INSECURE]");
-        const {privateKeyPem, certPem, mrEnclaveHex} = generateCertFromMrEnclave("SecureLock Enclave");
-        console.log(`[SecureLock] MR_ENCLAVE: ${mrEnclaveHex}`);
-        this.identity_private_key_pem = privateKeyPem;
-        this.cert_pem = certPem;
+        if (savedState) {
+            const {privateKeyPem, certPem, mrEnclaveHex} = generateCertFromMrEnclave("SecureLock Enclave");
+            this.identity_private_key_pem = privateKeyPem;
+            this.cert_pem = certPem;
+            console.log(`[SecureLock] MR_ENCLAVE: ${mrEnclaveHex}`);
+        } else {
+            const {certPem, mrEnclaveHex} = generateCertFromMrEnclave("SecureLock Enclave");
+            this.cert_pem = certPem;
+            console.log(`[SecureLock] MR_ENCLAVE: ${mrEnclaveHex}`);
+        }
     }
 
     // The securelock's suite-2 seed, the 32 bytes that are its MLKEM1024-P384
@@ -1110,16 +1139,19 @@ class EtnySecureLock {
     // decoded byte by byte (seedOfDigits), then zeroed; the encapsulation key
     // computed for the harvest's line (hybrid_kem.publicKeyOf). Stays null
     // where there is none, the bytes read zeroed: the securelock then prints
-    // no harvest line and answers no hand-over.
+    // no harvest line and answers no hand-over. A seed file whose emptying
+    // fails ends the start, as the identity key's does (readAndEmpty throws).
     loadSuite2Seed() {
         let digits;
-        try {
-            digits = this.casProvisioned()
-                ? readAndEmpty(this.suite2_seed_file)
-                : Buffer.from(sgx_report.deriveSuite2Seed(0), 'utf8');
-        } catch (e) {
-            console.log(`suite 2: this securelock holds no seed (${errorClass(e)})`);
-            return;
+        if (this.casProvisioned()) {
+            digits = readAndEmpty(this.suite2_seed_file);
+        } else {
+            try {
+                digits = Buffer.from(sgx_report.deriveSuite2Seed(0), 'utf8');
+            } catch (e) {
+                console.log(`suite 2: this securelock holds no seed (${errorClass(e)})`);
+                return;
+            }
         }
         if (digits === null) {
             console.log('suite 2: this securelock holds no seed (no SUITE2_KEY file)');
@@ -1179,8 +1211,8 @@ class EtnySecureLock {
         await this.putUntilTaken('cert.pem', Buffer.from(this.cert_pem, 'utf8'));
     }
 
-    // ESR wallet address emission (RFC §5.2). Gated on ESR_CONTRACT_ADDRESS being
-    // set, exactly like the Python securelock, so non-ESR images print nothing.
+    // ESR wallet address emission (RFC §5.2), on a start that keeps saved
+    // state alone (startStateRegistry): a start without it prints nothing.
     // Derived from the enclave's own identity private key (the certificate key)
     // as held in memory: on a build its CAS provisions, the identity key is
     // the CAS session's and exists only inside this enclave, so nobody
@@ -1190,7 +1222,7 @@ class EtnySecureLock {
     // key. A failure is logged as ESR_WALLET_ERROR with the error's class and
     // never breaks cert harvest or a task.
     emitEsrWalletAddress() {
-        if (!String(process.env.ESR_CONTRACT_ADDRESS || "").trim()) return;
+        if (startStateRegistry() === '') return;
         try {
             if (this.identity_private_key_pem === null) throw new Error('this securelock holds no identity key');
             const esrAddress = esr_wallet.deriveWalletAddress(this.identity_private_key_pem);
@@ -1237,28 +1269,33 @@ class EtnySecureLock {
         await this.pushForTrustedzone(text, `session.output.${n}`);
     }
 
-    // Make StateRegistry usable from payload code, if ESR is enabled.
+    // On a start that keeps saved state (startStateRegistry), the state
+    // module configured for the run, so that the backend's functions read and
+    // save through StateRegistry:
     //
-    // Wires ecld_state to this enclave's identity key, the SwiftStream client
-    // and bucket the node shares with us, the registry address baked in at build
-    // time, the provider, the order's chain id, id and declared counts from
-    // task.securelock, the newest clock's block as the floor of its reads, and
-    // the securelock's own calls and outputs. Payload code then just does:
-    //
-    //     const {StateRegistry} = require('./ecld_state');
+    //     const {StateRegistry} = require('../ecld_state');
     //     await new StateRegistry().commit('key', s => ...);
     //
-    // No-op when ESR is disabled, so non-ESR enclaves are unaffected. Never
-    // throws: a setup problem must not stop the task from running -- payload
-    // code that then uses StateRegistry gets a clear error from the registry
-    // itself rather than a task that died before starting.
+    // Wires ecld_state to the start's state registry, this enclave's identity
+    // key, the SwiftStream client and bucket the node shares with us, the
+    // provider, the order's chain id, id and declared counts from
+    // task.securelock, the newest clock's block as the floor of its reads,
+    // and the securelock's own calls and outputs. The identity key is taken
+    // out of this object before anything else and handed to the state
+    // module: the securelock holds none from then on, whatever configure
+    // answers. Nothing on a start without saved state. Never throws: a setup
+    // problem must not stop the task from running -- a backend function that
+    // then uses StateRegistry gets a clear error from the registry itself
+    // rather than a task that died before starting.
     configureStateRegistry() {
-        const contractAddress = String(process.env.ESR_CONTRACT_ADDRESS || "").trim();
+        const contractAddress = startStateRegistry();
         if (!contractAddress) return;
+        const identityPriv = this.identity_private_key_pem;
+        this.identity_private_key_pem = null;
         try {
             const caller = this.task_caller || null;
             ecld_state.configure({
-                identityPriv: this.identity_private_key_pem,
+                identityPriv,
                 swiftStreamService: this.swiftStreamService,
                 bucket: this.etny_bucket,
                 contractAddress: contractAddress,

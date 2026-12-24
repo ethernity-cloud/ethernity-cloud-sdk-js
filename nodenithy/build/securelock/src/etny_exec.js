@@ -123,6 +123,19 @@ async function esrFetch(...keys) {
     return ecldResult(null, { keys: keys.length ? keys : null });
 }
 
+// The state registry the start names: the value of ESR_CONTRACT_ADDRESS in
+// the process's environment, the white space at its ends removed, read the
+// first time it is asked and the same answer at every later ask of the
+// process. A start keeps saved state where it is not empty: the state module
+// is configured with it and the identity key is held past the start's first
+// lines (securelock.js); a start without saved state reads no identity key.
+let startRegistry = null;
+
+function startStateRegistry() {
+    if (startRegistry === null) startRegistry = String(process.env.ESR_CONTRACT_ADDRESS || '').trim();
+    return startRegistry;
+}
+
 // Names of *_ADDRESS-style enclave config vars that are set but EMPTY.
 // The enclave is sealed: env can only come from the image, so a present-but-
 // empty required value is always a build/render defect, never a runtime
@@ -369,6 +382,7 @@ function failure(error) {
 
 module.exports = {
     ProgramResult,
+    startStateRegistry,
     executeTask,
     exec,
     programEnd,

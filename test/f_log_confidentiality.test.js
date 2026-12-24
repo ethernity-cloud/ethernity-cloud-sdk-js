@@ -36,7 +36,7 @@ const path = require('path');
 const util = require('util');
 const crypto = require('crypto');
 const Module = require('module');
-const { SRC, CLOCK_BLOCK, CLOCK_HASH, clockText, freshModules, p384KeyPair, settle } = require('./helpers/securelock_app');
+const { SRC, CLOCK_BLOCK, CLOCK_HASH, clockText, freshModules, p384KeyPair, settle, stateRegistryNamed } = require('./helpers/securelock_app');
 
 const TEMPLATE = path.join(SRC, 'securelock.js.tmpl');
 const BUCKET = 'etny-suite-v3';
@@ -319,17 +319,20 @@ test('a run that fails and a failure report that fails are logged by class', asy
   assert.deepEqual(report.lines, ['could not report the failure result: Error']);
 });
 
-test('an error of the ESR wallet\'s address and of the state registry\'s configuration is logged by its class, none of its text', async () => {
+test('an error of the ESR wallet\'s address and of the state registry\'s configuration is logged by its class, none of its text', async (t) => {
+  stateRegistryNamed(t, `0x${'00'.repeat(19)}e5`);
   const L = loadTemplate();
-  L.process.env.ESR_CONTRACT_ADDRESS = `0x${'00'.repeat(19)}e5`;
   const app = new L.EtnySecureLock(new L.mods.esrLocal.MemSwift());
   // An identity key whose text cannot be read: the derivation throws an error that carries data.
   app.identity_private_key_pem = { toString() { throw new Error(`the key ${INPUT} cannot be read`); } };
   const wallet = await written(() => app.emitEsrWalletAddress());
   assertNothingOf(wallet.lines, [INPUT], 'the ESR wallet\'s error');
   assert.deepEqual(wallet.lines, ['ESR_WALLET_ERROR: Error']);
-  L.process.env.ESR_CONTRACT_ADDRESS = `not an address ${INPUT}`;
-  const state = await written(() => app.configureStateRegistry());
+  // A start whose state registry is no address: the state module refuses it.
+  process.env.ESR_CONTRACT_ADDRESS = `not an address ${INPUT}`;
+  const other = loadTemplate();
+  const refused = new other.EtnySecureLock(new other.mods.esrLocal.MemSwift());
+  const state = await written(() => refused.configureStateRegistry());
   assertNothingOf(state.lines, [INPUT], 'the state registry\'s error');
   assert.deepEqual(state.lines, ['ESR_STATE_ERROR: could not configure StateRegistry: Error']);
 });
