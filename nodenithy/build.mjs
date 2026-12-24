@@ -1,4 +1,24 @@
-import shell from 'shelljs';
+// ecld-build of a Nodenithy project: the securelock's image, built from the
+// project's src/serverless, and the image tree the publish uploads.
+//
+// The build's own docker objects are the registry it pushes to
+// (`ecld-build-<project>-registry`, on 127.0.0.1 at a port free there, its
+// storage a volume of its own; localRegistry.js LocalRegistry.forBuild), the
+// container it reads its images' files with (`ecld-build-<project>-read`),
+// the image it builds (`etny-securelock:latest`) and the tags of its
+// registry's address; it removes no other container and no other image.
+// Every docker command runs from an argument list, without a shell
+// (buildDocker.js), and one that fails ends the build with status 1 and its
+// reason. The registry, with its volume and those tags, and the copy of
+// src/serverless in the build's context are removed when the build ends, on
+// every end: a good one, a step that fails, an interrupt, end or hang-up
+// signal.
+//
+// The tree is the build registry's storage, copied out as
+// <project>/registry: the securelock, the trustedzone the network's pipeline
+// published and, but on an -unsafe network, the LAS, each in its repository
+// with the tag latest. The digest of each manifest pushed is recorded in
+// .env, and the publish holds the tree to the three.
 import fs from 'fs';
 import path from 'path';
 import { createRequire } from 'module';
@@ -32,7 +52,8 @@ const require = createRequire(import.meta.url);
 const casConfig = require('../cas/config.js');
 const nodeFlags = require('./nodeFlags.js');
 const securelockDockerfile = require('./securelockDockerfile.js');
-const localRegistry = require('../localRegistry.js');
+const { LocalRegistry } = require('../localRegistry.js');
+const buildDocker = require('../buildDocker.js');
 const serverlessEnvFiles = require('../serverlessEnvFiles.js');
 const { buildTarget, dockerfileValues } = require('../buildTarget.js');
 const { targetRecord } = require('../publishChecks.js');
@@ -57,46 +78,16 @@ try {
   (e.lines || [`ERROR: ${e.message}`]).forEach((line) => console.error(line));
   process.exit(1);
 }
-const unsafe = Boolean(target.row.twinOf);
 writeEnv('TRUSTED_ZONE_IMAGE', target.trustedzone);
 if (target.stateRegistry) {
   writeEnv('ESR_CONTRACT_ADDRESS', target.stateRegistry);
   console.log(`\t✔  ESR registry [the state registry of the network's PoX 2.0]: ${target.stateRegistry}`);
 }
 
-const runCommand = (command, canPass = false) => {
-  if (shell.exec(command).code !== 0 && !canPass) {
-    console.error(`Error executing command: ${command}`);
-    process.exit(1);
-  }
-};
-
-// Removes the containers this build and publish create, matched by exact name:
-// `--filter name=` matches a substring, so name=las would also match the LAS of
-// a CAS validator set on the same host. `-v` removes their anonymous volumes
-// too: registry:2 keeps its pushed images in one, about 1.3 GB per build.
-const removeContainer = (name) => {
-  const ids = shell.exec(`docker ps -a -q --filter "name=^/${name}$"`, { silent: true }).stdout.trim();
-  if (ids) {
-    runCommand(`docker rm -f -v ${ids.split('\n').join(' ')}`);
-  }
-};
-
-// Downloading dependencies
-shell.rm('-rf', './registry');
+// The tree of a build before.
+const treeDir = path.join(currentDir, 'registry');
+fs.rmSync(treeDir, { recursive: true, force: true });
 const buildDir = path.join(currentDir, 'node_modules/@ethernity-cloud/sdk-js/nodenithy/build');
-
-['registry', 'las', 'etny-securelock', 'etny-trustedzone', 'etny-swift-stream'].forEach(removeContainer);
-const dockerImg = shell.exec('docker images --filter reference="*etny*" -q', { silent: true }).stdout.trim();
-if (dockerImg) {
-  runCommand(`docker rmi ${dockerImg.split('\n').join(' ')} -f`);
-}
-const dockerImgReg = shell.exec('docker images --filter reference="*registry*" -q', { silent: true }).stdout.trim();
-if (dockerImgReg) {
-  runCommand(`docker rmi ${dockerImgReg.split('\n').join(' ')} -f`);
-}
-
-
 
 const srcDir = './src/serverless';
 const destDir = path.join(buildDir, 'securelock/src/serverless');
@@ -153,149 +144,150 @@ try {
   console.warn(`WARNING: payload safety lint skipped (${e && e.message ? e.message : e})`);
 }
 
-console.log(`Creating destination directory: ${destDir}`);
-fs.mkdirSync(destDir, { recursive: true });
-
-console.log(`Copying files from ${srcDir} to ${destDir}`);
-fs.readdirSync(srcDir).forEach(file => {
-  fs.copyFileSync(path.join(srcDir, file), path.join(destDir, file));
+// The build's own objects, removed when the build ends, on every end: the
+// registry with its volume and the tags of its address, and the copy of
+// src/serverless in the build's context. An interrupt, end or hang-up
+// signal ends the build through process.exit, status 130, so that the
+// 'exit' listener runs.
+const project = process.env.PROJECT_NAME || 'build';
+const registry = LocalRegistry.forBuild(project);
+process.on('exit', () => {
+  registry.stop();
+  fs.rmSync(destDir, { recursive: true, force: true });
 });
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => process.exit(130));
+
+// src/serverless as it is, its links kept as links, in place of what the
+// build's context held.
+console.log(`Copying ${srcDir} to ${destDir}`);
+fs.rmSync(destDir, { recursive: true, force: true });
+fs.cpSync(srcDir, destDir, { recursive: true, verbatimSymlinks: true });
 
 process.chdir(buildDir);
 
 const ENCLAVE_NAME_TRUSTEDZONE = target.trustedzone;
-
-runCommand('docker pull registry:2');
-runCommand('docker run -d --restart=always -p 5000:5000 --name registry registry:2');
-// runCommand(`docker login ${process.env.DOCKER_REPO_URL} -u ${process.env.DOCKER_LOGIN} -p ${process.env.DOCKER_PASSWORD}`);
-
-// const CI_COMMIT_BRANCH = process.env.PROJECT_NAME;
-// aleXPRoj-securelock-v3-testnet-0.1.0...
 const ENCLAVE_NAME_SECURELOCK = `${process.env.PROJECT_NAME}-SECURELOCK-V3-${casConfig.sessionTag(process.env.BLOCKCHAIN_NETWORK)}-${VERSION}`.replace(/\//g, '_').replace(/-/g, '_');
-console.log(`ENCLAVE_NAME_SECURELOCK: ${ENCLAVE_NAME_SECURELOCK}`);
-writeEnv('ENCLAVE_NAME_SECURELOCK', ENCLAVE_NAME_SECURELOCK);
+// The image the build makes of the securelock.
+const SECURELOCK_BUILT = 'etny-securelock:latest';
 
-// The trustedzone is not built here: the etny-nodenithy CI builds, measures and
-// registers it on-chain, and publishes that exact image to the ethernity registry
-// under <image_name>/trustedzone:<tag>, the row's trustedzone and tag. Bundling
-// anything else would pair the securelock with a trustedzone whose key does not
-// match the on-chain cert, so a failed pull fails the build.
-const trustedZoneImage = target.reference;
-console.log(`Pulling the published trustedzone: ${trustedZoneImage}`);
-runCommand(`docker pull ${trustedZoneImage}`);
+// The images of the tree, pushed to the build's registry, and the tree
+// copied out of it; each is recorded in .env as it is pushed. Throws where a
+// docker command fails (buildDocker.js BuildError) and where the registry
+// does not start or its storage cannot be copied.
+async function buildImages() {
+  console.log(`Starting the build's registry ${registry.container}`);
+  await registry.start();
+  console.log(`\t✔  The build's registry answers at ${registry.host}`);
 
-console.log('Building etny-securelock');
-process.chdir('securelock');
+  console.log(`ENCLAVE_NAME_SECURELOCK: ${ENCLAVE_NAME_SECURELOCK}`);
+  writeEnv('ENCLAVE_NAME_SECURELOCK', ENCLAVE_NAME_SECURELOCK);
 
-// The SGX key-gen module ships as a PREBUILT sgx_report.node (never the .c
-// source). It is a build artifact of the etny-nodenithy pipeline; the
-// securelock Dockerfile bakes it into binary-fs but does not compile it. Fail
-// fast with a clear message if it is missing, rather than producing an enclave
-// that crashes on the missing addon at runtime.
-if (!fs.existsSync('src/sgx_report.node')) {
-  console.error('ERROR: securelock/src/sgx_report.node not found.');
-  console.error('       The SDK ships the SGX key-gen module as a prebuilt .node, not source.');
-  console.error('       It is a build artifact of the etny-nodenithy pipeline; copy it into');
-  console.error('       securelock/src/ (see src/README-keygen.md) before building.');
-  process.exit(1);
+  // The trustedzone is not built here: the etny-nodenithy CI builds, measures and
+  // registers it on-chain, and publishes that exact image to the ethernity registry
+  // under <image_name>/trustedzone:<tag>, the row's trustedzone and tag. Bundling
+  // anything else would pair the securelock with a trustedzone whose key does not
+  // match the on-chain cert, so a failed pull fails the build.
+  const trustedZoneImage = target.reference;
+  console.log(`Pulling the published trustedzone: ${trustedZoneImage}`);
+  buildDocker.docker(['pull', trustedZoneImage]);
+
+  console.log('Building etny-securelock');
+  process.chdir('securelock');
+
+  // The SGX key-gen module ships as a PREBUILT sgx_report.node (never the .c
+  // source). It is a build artifact of the etny-nodenithy pipeline; the
+  // securelock Dockerfile bakes it into binary-fs but does not compile it. Fail
+  // fast with a clear message if it is missing, rather than producing an enclave
+  // that crashes on the missing addon at runtime.
+  if (!fs.existsSync('src/sgx_report.node')) {
+    console.error('ERROR: securelock/src/sgx_report.node not found.');
+    console.error('       The SDK ships the SGX key-gen module as a prebuilt .node, not source.');
+    console.error('       It is a build artifact of the etny-nodenithy pipeline; copy it into');
+    console.error('       securelock/src/ (see src/README-keygen.md) before building.');
+    process.exit(1);
+  }
+  // The ML-KEM addon of suite 2 ships prebuilt the same way: mlkem.node, the
+  // trustedzone build's addon over its vendored mlkem-native, which mlkem.js
+  // loads. Without it the securelock holds no suite-2 key and answers no
+  // hand-over.
+  if (!fs.existsSync('src/mlkem.node')) {
+    console.error('ERROR: securelock/src/mlkem.node not found.');
+    console.error('       The SDK ships the ML-KEM addon of suite 2 as a prebuilt .node.');
+    console.error('       It is a build artifact of the etny-nodenithy pipeline; copy it into');
+    console.error('       securelock/src/ (see src/README-keygen.md) before building.');
+    process.exit(1);
+  }
+
+  // The securelock's protected heap (SCONE_HEAP), signed into the enclave and
+  // set on the run/docker-compose securelock service; ECLD_MEMORY_TO_ALLOCATE
+  // overrides the default. The default 1024M keeps V8's JIT, whose code range
+  // (512 MB, reserved at start) fits no smaller heap; a heap under 1024M runs
+  // node --jitless (nodeFlags.js), the backend's JavaScript interpreted.
+  const MEMORY_TO_ALLOCATE = (process.env.ECLD_MEMORY_TO_ALLOCATE || '1024M').trim();
+  const NODE_FLAGS = nodeFlags.securelockNodeFlags(MEMORY_TO_ALLOCATE);
+  // Read back by ecld-publish (run.js), which renders them into the composes'
+  // securelock service and the CAS session's command.
+  writeEnv('MEMORY_TO_ALLOCATE', MEMORY_TO_ALLOCATE);
+  writeEnv('SECURELOCK_NODE_FLAGS', NODE_FLAGS.join(' '));
+
+  // A securelock of a row that is no twin is signed --production: its CAS
+  // session admits production enclaves only, and a debug-signed one is refused
+  // at attestation. A twin's securelock self-signs and is signed debug with the
+  // same explicit params.
+  fs.writeFileSync('Dockerfile', securelockDockerfile.renderSecurelockDockerfile(fs.readFileSync('Dockerfile.tmpl', 'utf8'),
+    dockerfileValues(target, { enclaveName: ENCLAVE_NAME_SECURELOCK, memory: MEMORY_TO_ALLOCATE, nodeFlags: NODE_FLAGS })));
+
+  // The trustedzone image is also the securelock's SCONE node (Dockerfile.tmpl,
+  // SCONE_NODE).
+  buildDocker.docker(['build', '--build-arg', `SCONE_NODE=${trustedZoneImage}`,
+    '--build-arg', `ENCLAVE_NAME_SECURELOCK=${ENCLAVE_NAME_SECURELOCK}`, '-t', SECURELOCK_BUILT, '.']);
+  buildDocker.push(SECURELOCK_BUILT, registry, 'etny-securelock');
+
+  // The securelock this build pushed, recorded for ecld-publish to check the
+  // image its tree serves against before measuring it (localRegistry.js): the
+  // digest of the pushed manifest and the MRENCLAVE scone-signer signed, from
+  // the image's /signed_mrenclave.txt. A publish of a build without these
+  // records is refused.
+  const pushed = buildDocker.pushedImage(project, registry.image('etny-securelock'), SECURELOCK_BUILT, 'securelock');
+  writeEnv('SECURELOCK_IMAGE_DIGEST', pushed.digest);
+  writeEnv('MRENCLAVE_SECURELOCK_SIGNED', pushed.signed);
+  console.log(`\t✔  Securelock image ${pushed.digest}, signed MRENCLAVE ${pushed.signed}`);
+  process.chdir('..');
+
+  console.log(`ENCLAVE_NAME_TRUSTEDZONE: ${ENCLAVE_NAME_TRUSTEDZONE}`);
+  writeEnv('ENCLAVE_NAME_TRUSTEDZONE', ENCLAVE_NAME_TRUSTEDZONE);
+
+  buildDocker.push(trustedZoneImage, registry, 'etny-trustedzone');
+
+  // The trustedzone this build bundles, recorded for ecld-publish
+  // (publishChecks.js): the tag it was pulled by, the digest of the manifest
+  // pushed into the tree and the measurement it is signed with.
+  const bundled = buildDocker.pushedImage(project, registry.image('etny-trustedzone'), trustedZoneImage, 'trustedzone');
+  writeEnv('TRUSTEDZONE_IMAGE_REF', trustedZoneImage);
+  writeEnv('TRUSTEDZONE_IMAGE_DIGEST', bundled.digest);
+  writeEnv('MRENCLAVE_TRUSTEDZONE_SIGNED', bundled.signed);
+  console.log(`\t✔  Trustedzone image ${bundled.digest}, signed MRENCLAVE ${bundled.signed}`);
+
+  // Every network but an -unsafe one runs a LAS beside the enclaves: the SCONE
+  // 6.0.7 LAS the trustedzones are built and attested with. An -unsafe
+  // network's compose carries none, and its tree none either. The digest of
+  // the LAS's manifest pushed is recorded for ecld-publish (publishChecks.js),
+  // empty where none is.
+  const lasDigest = buildDocker.pushLas(target.row, registry);
+  writeEnv('LAS_IMAGE_DIGEST', lasDigest);
+  if (lasDigest) console.log(`\t✔  LAS image ${lasDigest}`);
+
+  process.chdir(currentDir);
+  console.log(`Saving the image tree to ${treeDir}`);
+  registry.saveTree(treeDir);
 }
-// The ML-KEM addon of suite 2 ships prebuilt the same way: mlkem.node, the
-// trustedzone build's addon over its vendored mlkem-native, which mlkem.js
-// loads. Without it the securelock holds no suite-2 key and answers no
-// hand-over.
-if (!fs.existsSync('src/mlkem.node')) {
-  console.error('ERROR: securelock/src/mlkem.node not found.');
-  console.error('       The SDK ships the ML-KEM addon of suite 2 as a prebuilt .node.');
-  console.error('       It is a build artifact of the etny-nodenithy pipeline; copy it into');
-  console.error('       securelock/src/ (see src/README-keygen.md) before building.');
-  process.exit(1);
-}
 
-// The securelock's protected heap (SCONE_HEAP), signed into the enclave and
-// set on the run/docker-compose securelock service; ECLD_MEMORY_TO_ALLOCATE
-// overrides the default. The default 1024M keeps V8's JIT, whose code range
-// (512 MB, reserved at start) fits no smaller heap; a heap under 1024M runs
-// node --jitless (nodeFlags.js), the backend's JavaScript interpreted.
-const MEMORY_TO_ALLOCATE = (process.env.ECLD_MEMORY_TO_ALLOCATE || '1024M').trim();
-const NODE_FLAGS = nodeFlags.securelockNodeFlags(MEMORY_TO_ALLOCATE);
-// Read back by ecld-publish (run.js), which renders them into the composes'
-// securelock service and the CAS session's command.
-writeEnv('MEMORY_TO_ALLOCATE', MEMORY_TO_ALLOCATE);
-writeEnv('SECURELOCK_NODE_FLAGS', NODE_FLAGS.join(' '));
-
-// A securelock of a row that is no twin is signed --production: its CAS
-// session admits production enclaves only, and a debug-signed one is refused
-// at attestation. A twin's securelock self-signs and is signed debug with the
-// same explicit params.
-fs.writeFileSync('Dockerfile', securelockDockerfile.renderSecurelockDockerfile(fs.readFileSync('Dockerfile.tmpl', 'utf8'),
-  dockerfileValues(target, { enclaveName: ENCLAVE_NAME_SECURELOCK, memory: MEMORY_TO_ALLOCATE, nodeFlags: NODE_FLAGS })));
-
-
-
-
-// The trustedzone image is also the securelock's SCONE node (Dockerfile.tmpl,
-// SCONE_NODE).
-runCommand(`docker build --build-arg SCONE_NODE=${trustedZoneImage} --build-arg ENCLAVE_NAME_SECURELOCK=${ENCLAVE_NAME_SECURELOCK} -t etny-securelock:latest .`);
-runCommand('docker tag etny-securelock localhost:5000/etny-securelock');
-runCommand('docker push localhost:5000/etny-securelock');
-
-// The securelock this build pushed, recorded for ecld-publish to check the
-// image its tree serves against before measuring it (localRegistry.js): the
-// digest of the pushed manifest and the MRENCLAVE scone-signer signed, from
-// the image's /signed_mrenclave.txt. A publish of a build without these
-// records is refused.
-let pushed;
 try {
-  pushed = localRegistry.pushedSecurelock((command) => shell.exec(command, { silent: true }).stdout);
+  await buildImages();
 } catch (e) {
   console.error(`ERROR: ${e.message}`);
   process.exit(1);
 }
-writeEnv('SECURELOCK_IMAGE_DIGEST', pushed.digest);
-writeEnv('MRENCLAVE_SECURELOCK_SIGNED', pushed.signed);
-console.log(`\t✔  Securelock image ${pushed.digest}, signed MRENCLAVE ${pushed.signed}`);
-process.chdir('..');
-
-console.log(`ENCLAVE_NAME_TRUSTEDZONE: ${ENCLAVE_NAME_TRUSTEDZONE}`);
-writeEnv('ENCLAVE_NAME_TRUSTEDZONE', ENCLAVE_NAME_TRUSTEDZONE);
-
-runCommand(`docker tag ${trustedZoneImage} localhost:5000/etny-trustedzone`);
-runCommand('docker push localhost:5000/etny-trustedzone');
-
-// The trustedzone this build bundles, recorded for ecld-publish
-// (publishChecks.js): the tag it was pulled by, the digest of the manifest
-// pushed into the tree and the measurement it is signed with.
-let bundled;
-try {
-  bundled = localRegistry.pushedTrustedzone((command) => shell.exec(command, { silent: true }).stdout, trustedZoneImage);
-} catch (e) {
-  console.error(`ERROR: ${e.message}`);
-  process.exit(1);
-}
-writeEnv('TRUSTEDZONE_IMAGE_REF', trustedZoneImage);
-writeEnv('TRUSTEDZONE_IMAGE_DIGEST', bundled.digest);
-writeEnv('MRENCLAVE_TRUSTEDZONE_SIGNED', bundled.signed);
-console.log(`\t✔  Trustedzone image ${bundled.digest}, signed MRENCLAVE ${bundled.signed}`);
-
-
-// Every network but an -unsafe one runs a LAS beside the enclaves: the SCONE
-// 6.0.7 LAS the trustedzones are built and attested with (etny-nodenithy
-// v3/build/las). An -unsafe network's compose carries none, and its bundle
-// none either.
-if (!unsafe) {
-  const lasImage = 'registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/sconecuratedimages/las:scone6.0.7';
-  console.log('Pulling etny-las');
-  runCommand(`docker pull ${lasImage}`);
-  runCommand(`docker tag ${lasImage} localhost:5000/etny-las`);
-  runCommand('docker push localhost:5000/etny-las');
-}
-
-
-process.chdir(currentDir);
-runCommand('docker cp registry:/var/lib/registry registry');
-
-console.log('Cleaning up');
-fs.rmSync(destDir, { recursive: true, force: true });
 
 // The build's target, written last: a build that stopped before records
 // none, and ecld-publish refuses it (publishChecks.js targetRefusal).

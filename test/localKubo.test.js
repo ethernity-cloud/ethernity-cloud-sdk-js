@@ -17,7 +17,8 @@ const path = require('path');
 const { LocalKubo, ownEndpoint, dappEndpoint, apiPortIn, freePort } = require('../localKubo.js');
 
 const PEER = '12D3KooWB8qpxeHqcdb6xTNu3FXjrWE4zTFPverw8XMpms2Qm4pJ';
-const KUBO_IMAGE = process.env.ECLD_KUBO_IMAGE || 'ipfs/kubo:release';
+// The Kubo image: ECLD_KUBO_IMAGE, else ipfs/kubo by the digest the Python SDK runs it by.
+const KUBO_IMAGE = process.env.ECLD_KUBO_IMAGE || 'ipfs/kubo@sha256:31b965f24ee47e3cb3832a5e3973f5102dd643932a9621a8c2fd7dbe5a0a799b';
 const SWARM_PORT = Number(process.env.ECLD_KUBO_SWARM_PORT || 4001);
 const ROOT = path.join(__dirname, '..');
 const LOCAL_KUBO = path.join(ROOT, 'localKubo.js');

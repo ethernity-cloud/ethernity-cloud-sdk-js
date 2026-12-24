@@ -30,7 +30,7 @@ const writeEnv = (key, value) => {
 
 const require = createRequire(import.meta.url);
 const casConfig = require('../cas/config.js');
-const localRegistry = require('../localRegistry.js');
+const buildDocker = require('../buildDocker.js');
 const serverlessEnvFiles = require('../serverlessEnvFiles.js');
 const { SDK_REGISTRY, buildTarget } = require('../buildTarget.js');
 
@@ -211,11 +211,11 @@ runCommand('docker push localhost:5000/etny-securelock');
 // The securelock this build pushed, recorded for ecld-publish to check the
 // image its tree serves against before measuring it (localRegistry.js): the
 // digest of the pushed manifest and the MRENCLAVE scone-signer signed, from
-// the image's /signed_mrenclave.txt. A publish of a build without these
-// records is refused.
+// the image's /signed_mrenclave.txt (buildDocker.js pushedImage). A publish
+// of a build without these records is refused.
 let pushed;
 try {
-  pushed = localRegistry.pushedSecurelock((command) => shell.exec(command, { silent: true }).stdout);
+  pushed = buildDocker.pushedImage(process.env.PROJECT_NAME, 'localhost:5000/etny-securelock', 'etny-securelock:latest', 'securelock');
 } catch (e) {
   console.error(`ERROR: ${e.message}`);
   process.exit(1);

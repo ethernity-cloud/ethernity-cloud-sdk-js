@@ -12,7 +12,8 @@
 // The entries run the build when loaded, so each is started as a process in a
 // scratch project with a PATH that holds no program: it finds no docker, and a
 // build the refusal does not end stops at its first docker command that must
-// succeed, after it copied src/serverless.
+// succeed, after it copied src/serverless. nodenithy/build.mjs removes its
+// copy as it ends; pynithy/build.mjs leaves it.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -30,10 +31,18 @@ const TAIL = [
 ];
 // Names that are not .env and not .env.<anything>.
 const OTHER_NAMES = ['env.js', 'config.env.json', '.envrc', '.environment', 'dotenv', 'a.env', 'env', '.env_local', 'x.env.production'];
-// Each entry, its backend file and the directory it copies src/serverless into.
+// Each entry, its backend file, the directory it copies src/serverless into,
+// the line its first docker command prints where it finds no docker, and
+// whether the copy stands after the build ended.
 const ENTRIES = [
-  { entry: 'nodenithy/build.mjs', backend: ['backend.js', 'module.exports = {};\n'], dest: 'node_modules/@ethernity-cloud/sdk-js/nodenithy/build/securelock/src/serverless' },
-  { entry: 'pynithy/build.mjs', backend: ['backend.py', 'x = 1\n'], dest: 'node_modules/@ethernity-cloud/sdk-js/pynithy/build/securelock/src/serverless' },
+  {
+    entry: 'nodenithy/build.mjs', backend: ['backend.js', 'module.exports = {};\n'], dest: 'node_modules/@ethernity-cloud/sdk-js/nodenithy/build/securelock/src/serverless',
+    noDocker: /^ERROR: docker could not start registry@sha256:[0-9a-f]{64}: /, copyStays: false,
+  },
+  {
+    entry: 'pynithy/build.mjs', backend: ['backend.py', 'x = 1\n'], dest: 'node_modules/@ethernity-cloud/sdk-js/pynithy/build/securelock/src/serverless',
+    noDocker: /^Error executing command: docker pull registry:2$/, copyStays: true,
+  },
 ];
 // The variables of the test's own environment an entry reads.
 const ENTRY_VARIABLE = /^(path|blockchain_network|trusted_zone_image|project_name|version|memory_to_allocate|ecld_.*|esr_.*)$/i;
@@ -181,9 +190,9 @@ for (const entry of ENTRIES) {
     put(dir, '.env', 'A=1\n');
     const run = build(t, entry, dir, { BLOCKCHAIN_NETWORK: 'Bloxberg_Testnet' });
     assert.ok(!run.lines.some((line) => line === HEAD || TAIL.includes(line)), run.lines.join('\n'));
-    assert.ok(run.lines.includes('Error executing command: docker pull registry:2'), run.lines.join('\n'));
+    assert.ok(run.lines.some((line) => entry.noDocker.test(line)), run.lines.join('\n'));
     assert.equal(run.status, 1);
-    for (const name of [entry.backend[0], ...OTHER_NAMES]) assert.ok(fs.existsSync(path.join(dir, entry.dest, name)), name);
+    for (const name of [entry.backend[0], ...OTHER_NAMES]) assert.equal(fs.existsSync(path.join(dir, entry.dest, name)), entry.copyStays, name);
   });
 }
 

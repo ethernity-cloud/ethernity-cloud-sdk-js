@@ -1,13 +1,16 @@
-// The registry a publish serves its own build's image tree from, and the
-// record ecld-build leaves for it: the digest and signed MRENCLAVE read after
-// the push, the container over the tree on a loopback port, the local compose
-// rendered against it while the shipped one keeps localhost:5000, the gate
-// that refuses a tree serving another securelock, and the removal of the
-// publish's containers on every exit. No docker and no network: the docker
-// client and the readiness probe are replaced, and the readiness deadline
-// runs on mocked timers; run.js and build.mjs are read as text, since they
-// run the publish and the build when loaded (localKubo.test.js drives the
-// interruption they wire up).
+// The registries of a build and of a publish, and the record ecld-build
+// leaves for the publish: the build's registry taking pushes into its own
+// volume and the publish's serving the tree read-only, each on a loopback
+// port and removed with its volume and the tags of its address, the build's
+// storage copied out as the tree, the local compose rendered against the
+// publish's while the shipped one keeps localhost:5000, the gate that refuses
+// a tree serving another securelock, and the removal of the publish's
+// containers on every exit. No docker and no network: the docker client and
+// the readiness probe are replaced, and the readiness deadline runs on mocked
+// timers; run.js and pynithy/build.mjs are read as text, since they run the
+// publish and the build when loaded (localKubo.test.js drives the
+// interruption they wire up; buildRun.test.js runs nodenithy/build.mjs under
+// a docker stand-in).
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -15,7 +18,7 @@ const os = require('os');
 const path = require('path');
 const casConfig = require('../cas/config.js');
 const {
-  LocalRegistry, REPOSITORIES, SECURELOCK_IMAGE, REPO_DIGESTS_FORMAT, repoDigestIn, mrenclaveIn, pushedSecurelock,
+  LocalRegistry, REPOSITORIES, REPO_DIGESTS_FORMAT, containerName, repoDigestIn, mrenclaveIn,
   recordedSecurelockBuild, servedDigest, composeAgainst, buildGateRefusal,
 } = require('../localRegistry.js');
 
@@ -24,8 +27,9 @@ const OTHER_DIGEST = 'sha256:' + 'cd'.repeat(32);
 const SIGNED = '81a7f8e8' + '0'.repeat(56);
 const OTHER_MRENCLAVE = '571eb7c6' + '0'.repeat(56);
 const HOST = '127.0.0.1:49153';
-const INSPECT = `docker inspect ${SECURELOCK_IMAGE} --format "${REPO_DIGESTS_FORMAT}"`;
-const CAT = 'docker run --rm --entrypoint cat etny-securelock:latest /signed_mrenclave.txt';
+const SECURELOCK_IMAGE = 'localhost:5000/etny-securelock';
+// registry:2 for linux/amd64, by the digest the Python SDK runs it by.
+const REGISTRY_IMAGE = 'registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373';
 const ROOT = path.join(__dirname, '..');
 
 // A command runner answering each command with the output of the first key
@@ -54,39 +58,6 @@ test('a MRENCLAVE is the first 64-hex token of what the image printed', () => {
   assert.equal(mrenclaveIn(`Creating network\nSIGNED_MRENCLAVE=${SIGNED}`), SIGNED);
   assert.equal(mrenclaveIn("cat: can't open '/signed_mrenclave.txt': No such file or directory"), '');
   assert.equal(mrenclaveIn(''), '');
-});
-
-test('the build records the pushed digest and the signed MRENCLAVE from two docker commands', () => {
-  const { run, commands } = runner({ 'docker inspect': `${SECURELOCK_IMAGE}@${DIGEST}\n`, signed_mrenclave: `${SIGNED}\n` });
-  assert.deepEqual(pushedSecurelock(run), { digest: DIGEST, signed: SIGNED });
-  assert.deepEqual(commands, [INSPECT, CAT]);
-});
-
-test('the recorded digest is the local registry\'s among several', () => {
-  const { run } = runner({
-    'docker inspect': `registry.example/team/etny-securelock@sha256:${'ff'.repeat(32)}\n${SECURELOCK_IMAGE}@${DIGEST}\n`,
-    signed_mrenclave: SIGNED,
-  });
-  assert.equal(pushedSecurelock(run).digest, DIGEST);
-});
-
-test('a push docker records no digest of fails the build, naming what docker printed', () => {
-  const none = runner({ 'docker inspect': '', signed_mrenclave: SIGNED });
-  assert.throws(() => pushedSecurelock(none.run),
-    { message: `docker records no digest of ${SECURELOCK_IMAGE} after the push (got '').` });
-  assert.deepEqual(none.commands, [INSPECT]);
-  const other = runner({ 'docker inspect': `alpine@sha256:${'d9'.repeat(32)}\n`, signed_mrenclave: SIGNED });
-  assert.throws(() => pushedSecurelock(other.run),
-    { message: `docker records no digest of ${SECURELOCK_IMAGE} after the push (got 'alpine@sha256:${'d9'.repeat(32)}').` });
-});
-
-test('an image without a signed MRENCLAVE fails the build', () => {
-  const { run } = runner({
-    'docker inspect': `${SECURELOCK_IMAGE}@${DIGEST}\n`,
-    signed_mrenclave: "cat: can't open '/signed_mrenclave.txt': No such file or directory",
-  });
-  assert.throws(() => pushedSecurelock(run),
-    { message: "the securelock image holds no signed MRENCLAVE in /signed_mrenclave.txt (got 'cat: can't open '/signed_mrenclave.txt': No such file or directory')." });
 });
 
 test('the publish reads the build\'s record from .env', () => {
@@ -171,15 +142,17 @@ function tree(t) {
 
 // A registry whose docker client records every command, with `docker run`
 // refused with `runError` on stderr when given, and whose readiness probe
-// answers at once.
-function registry(treePath, runError) {
-  const r = new LocalRegistry('accept m3', treePath);
+// answers at once: the publish's over `treePath`, the build's where
+// `treePath` is null.
+function registry(treePath, runError, failing = {}) {
+  const r = treePath === null ? LocalRegistry.forBuild('accept m3') : new LocalRegistry('accept m3', treePath);
   const commands = [];
   r.docker = (args) => {
     commands.push(args);
-    if (args[0] === 'run' && runError) {
+    const refusal = args[0] === 'run' ? runError : failing[args[0]];
+    if (refusal) {
       const e = new Error('exit 125');
-      e.stderr = runError;
+      e.stderr = refusal;
       throw e;
     }
     return '';
@@ -188,8 +161,12 @@ function registry(treePath, runError) {
   return { r, commands };
 }
 
-test('the registry container is named after the project', () => {
+test('the registry containers are named after the project: the publish\'s ecld-registry-<project>, the build\'s ecld-build-<project>-registry', () => {
   assert.equal(new LocalRegistry('accept m3', '/tmp/x').container, 'ecld-registry-accept-m3');
+  assert.equal(LocalRegistry.forBuild('accept m3').container, 'ecld-build-accept-m3-registry');
+  assert.equal(LocalRegistry.forBuild('my/app:1').container, 'ecld-build-my-app-1-registry');
+  assert.equal(LocalRegistry.forBuild('my/app:1').tree, null);
+  assert.equal(containerName('ecld-build', 'a b/c'), 'ecld-build-a-b-c');
 });
 
 test('start serves the tree read-only on a loopback port free on the host and waits for the registry', async (t) => {
@@ -200,10 +177,36 @@ test('start serves the tree read-only on a loopback port free on the host and wa
   const run = commands[1];
   assert.deepEqual(run.slice(0, 5), ['run', '-d', '--name', 'ecld-registry-accept-m3', '-p']);
   assert.match(run[5], /^127\.0\.0\.1:\d+:5000$/);
-  assert.deepEqual(run.slice(6), ['-v', `${treePath}:/var/lib/registry:ro`, 'registry:2']);
+  assert.deepEqual(run.slice(6), ['-v', `${treePath}:/var/lib/registry:ro`, REGISTRY_IMAGE]);
   assert.equal(commands.length, 2);
   assert.equal(r.host, run[5].replace(/:5000$/, ''));
   assert.equal(r.image('etny-securelock'), `${r.host}/etny-securelock`);
+});
+
+test('the build\'s registry runs registry:2 by its digest on a loopback port with its storage a volume of its own, and its storage is copied out as the tree', async () => {
+  const { r, commands } = registry(null);
+  await r.start();
+  assert.deepEqual(commands[0], ['rm', '-f', '-v', 'ecld-build-accept-m3-registry']);
+  const run = commands[1];
+  assert.deepEqual(run.slice(0, 5), ['run', '-d', '--name', 'ecld-build-accept-m3-registry', '-p']);
+  assert.match(run[5], /^127\.0\.0\.1:\d+:5000$/);
+  assert.deepEqual(run.slice(6), [REGISTRY_IMAGE]);
+  r.saveTree('/work/demo/registry');
+  assert.deepEqual(commands[2], ['cp', 'ecld-build-accept-m3-registry:/var/lib/registry', '/work/demo/registry']);
+  commands.length = 0;
+  r.stop();
+  assert.deepEqual(commands, [
+    ['rm', '-f', '-v', 'ecld-build-accept-m3-registry'],
+    ['rmi', ...REPOSITORIES.map((repository) => `${r.host}/${repository}`)],
+  ]);
+});
+
+test('a copy of the build registry\'s storage docker refuses throws with docker\'s error output', async () => {
+  const { r } = registry(null, undefined, { cp: 'Error response from daemon: No such container: ecld-build-accept-m3-registry' });
+  await r.start();
+  assert.throws(() => r.saveTree('/work/demo/registry'), {
+    message: 'docker could not copy the registry\'s storage to /work/demo/registry: Error response from daemon: No such container: ecld-build-accept-m3-registry',
+  });
 });
 
 test('a directory that is no build tree is refused before docker runs', async (t) => {
@@ -215,7 +218,7 @@ test('a directory that is no build tree is refused before docker runs', async (t
 
 test('a run docker refuses leaves no container', async (t) => {
   const { r, commands } = registry(tree(t), 'port is already allocated');
-  await assert.rejects(() => r.start(), { message: 'docker could not start registry:2: port is already allocated' });
+  await assert.rejects(() => r.start(), { message: `docker could not start ${REGISTRY_IMAGE}: port is already allocated` });
   assert.equal(commands[1][0], 'run');
   assert.deepEqual(commands[2], ['rm', '-f', '-v', 'ecld-registry-accept-m3']);
   assert.equal(commands.length, 3);
@@ -292,14 +295,14 @@ for (const runner_ of ['nodenithy', 'pynithy']) {
     assert.match(src, /buildGateRefusal\(recordedBuild, served, process\.env\.MRENCLAVE_SECURELOCK\)/);
     assert.doesNotMatch(src, /'localhost:5000\/etny-trustedzone'/, 'the trustedzone is read from the tree, not from the machine\'s registry');
   });
-
-  test(`${runner_}/build.mjs records the pushed securelock in .env right after the push`, () => {
-    const src = fs.readFileSync(path.join(ROOT, runner_, 'build.mjs'), 'utf8');
-    const push = src.indexOf("runCommand('docker push localhost:5000/etny-securelock');");
-    const record = src.indexOf('pushed = localRegistry.pushedSecurelock((command) => shell.exec(command, { silent: true }).stdout);');
-    assert.ok(push > 0 && record > push);
-    assert.ok(src.indexOf("writeEnv('SECURELOCK_IMAGE_DIGEST', pushed.digest);") > record);
-    assert.ok(src.indexOf("writeEnv('MRENCLAVE_SECURELOCK_SIGNED', pushed.signed);") > record);
-    assert.ok(src.indexOf("process.chdir('..')", push) > record, 'recorded before the build leaves the securelock directory');
-  });
 }
+
+test('pynithy/build.mjs records the securelock it pushed to localhost:5000 in .env right after the push, read by buildDocker.js', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'pynithy', 'build.mjs'), 'utf8');
+  const push = src.indexOf("runCommand('docker push localhost:5000/etny-securelock');");
+  const record = src.indexOf("pushed = buildDocker.pushedImage(process.env.PROJECT_NAME, 'localhost:5000/etny-securelock', 'etny-securelock:latest', 'securelock');");
+  assert.ok(push > 0 && record > push);
+  assert.ok(src.indexOf("writeEnv('SECURELOCK_IMAGE_DIGEST', pushed.digest);") > record);
+  assert.ok(src.indexOf("writeEnv('MRENCLAVE_SECURELOCK_SIGNED', pushed.signed);") > record);
+  assert.ok(src.indexOf("process.chdir('..')", push) > record, 'recorded before the build leaves the securelock directory');
+});

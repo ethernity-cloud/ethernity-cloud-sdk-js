@@ -1,34 +1,40 @@
-// The registry a publish serves its own build's image tree from.
+// The registries of a build and of a publish, each a registry:2 container of
+// the project's own, published on the loopback interface at a port free
+// there.
 //
-// ecld-build pushes the securelock, the trustedzone and the LAS to the
-// localhost:5000 registry of the machine and snapshots that registry's data
-// as <project>/registry, the image tree the publish uploads and registers.
-// Every build on the machine replaces what localhost:5000 serves, so the
-// publish measures the enclave from the project's own tree instead: it runs a
-// registry:2 container of the project's own with the tree mounted read-only,
-// published on the loopback interface at a port free there, and renders the
-// local compose against that address. The shipped compose keeps
-// localhost:5000, the address the registry answers at on a node. The
-// container is removed when the publish ends, on success and on failure
-// alike. ecld-build records the securelock it pushed in .env
-// (SECURELOCK_IMAGE_DIGEST, MRENCLAVE_SECURELOCK_SIGNED), and the publish
-// refuses a tree whose securelock is another one (buildGateRefusal).
+// ecld-build of a Nodenithy project pushes the securelock, the trustedzone
+// and, on every network but an -unsafe one, the LAS into a registry of its
+// own (`ecld-build-<project>-registry`, its storage a volume of the
+// container's own) and copies that registry's storage out as
+// <project>/registry, the image tree the publish uploads and registers. The
+// publish measures the enclave from that tree: it runs a registry of its own
+// (`ecld-registry-<project>`) with the tree mounted read-only, and renders
+// the local compose against that address. The shipped compose keeps
+// localhost:5000, the address the registry answers at on a node. Each
+// container is removed, with its volume and the tags of its address, when
+// its command ends, on success and on failure alike. ecld-build records the
+// securelock it pushed in .env (SECURELOCK_IMAGE_DIGEST,
+// MRENCLAVE_SECURELOCK_SIGNED), and the publish refuses a tree whose
+// securelock is another one (buildGateRefusal).
 const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const axios = require('axios');
 const { freePort } = require('./localKubo.js');
 
-const REGISTRY_IMAGE = 'registry:2';
+// registry:2 for linux/amd64, by its digest.
+const REGISTRY_IMAGE = 'registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373';
 const READY_MS = 30000;
 // The repositories ecld-build pushes, as the tree and the composes name them.
 const REPOSITORIES = ['etny-las', 'etny-securelock', 'etny-trustedzone'];
-// The securelock and the trustedzone as a build pushes them to the machine's
-// registry.
-const SECURELOCK_IMAGE = 'localhost:5000/etny-securelock';
-const TRUSTEDZONE_IMAGE = 'localhost:5000/etny-trustedzone';
+// Where registry:2 keeps what is pushed to it.
+const STORAGE = '/var/lib/registry';
 // `docker inspect <image> --format`: one RepoDigest (`<repository>@sha256:...`) per line.
 const REPO_DIGESTS_FORMAT = '{{range .RepoDigests}}{{println .}}{{end}}';
+
+// `<prefix>-<project>`, every character of the project's name outside
+// [A-Za-z0-9_.-] written `-`.
+const containerName = (prefix, project) => `${prefix}-${String(project).replace(/[^A-Za-z0-9_.-]/g, '-')}`;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -48,33 +54,6 @@ function mrenclaveIn(text) {
     const match = String(text || '').match(/\b[a-fA-F0-9]{64}\b/);
     return match ? match[0] : '';
 }
-
-// The image `built` a build pushed as `pushed` (`localhost:5000/<repository>`),
-// for .env: the digest of the pushed manifest (docker's RepoDigest of the
-// local registry's tag) and the MRENCLAVE the image's /signed_mrenclave.txt
-// holds, the one it is signed with. `run(command)` runs a shell command and
-// returns its stdout. Throws, with the message the build prints, when either
-// cannot be read.
-function pushedImage(run, pushed, built, what) {
-    const digests = run(`docker inspect ${pushed} --format "${REPO_DIGESTS_FORMAT}"`) || '';
-    const digest = repoDigestIn(digests, pushed);
-    if (!/^sha256:[0-9a-f]{64}$/.test(digest)) {
-        throw new Error(`docker records no digest of ${pushed} after the push (got '${digests.trim()}').`);
-    }
-    const signed = run(`docker run --rm --entrypoint cat ${built} /signed_mrenclave.txt`) || '';
-    const mrenclave = mrenclaveIn(signed);
-    if (!mrenclave) {
-        throw new Error(`the ${what} image holds no signed MRENCLAVE in /signed_mrenclave.txt (got '${signed.trim()}').`);
-    }
-    return { digest, signed: mrenclave };
-}
-
-// The securelock a build pushed (pushedImage).
-const pushedSecurelock = (run) => pushedImage(run, SECURELOCK_IMAGE, 'etny-securelock:latest', 'securelock');
-
-// The trustedzone a build pulled by `reference` and pushed into its tree
-// (pushedImage).
-const pushedTrustedzone = (run, reference) => pushedImage(run, TRUSTEDZONE_IMAGE, reference, 'trustedzone');
 
 // The securelock ecld-build recorded in `env` (.env): the digest of the
 // manifest it pushed and the MRENCLAVE it signed. Throws, with the message
@@ -130,11 +109,21 @@ function buildGateRefusal(recorded, served, measured) {
 }
 
 class LocalRegistry {
-    constructor(name, tree) {
-        this.container = `ecld-registry-${String(name || 'publish').replace(/[^A-Za-z0-9_.-]/g, '-')}`;
+    // The registry of the project `name`: serving the image tree `tree`
+    // read-only, as the publish's, or, with `tree` null, taking pushes into
+    // its own volume, as the build's. `container` is its container's name,
+    // `ecld-registry-<name>` by default.
+    constructor(name, tree, container) {
+        this.container = container || containerName('ecld-registry', name || 'publish');
         this.tree = tree;
         // `127.0.0.1:<port>` once the container runs.
         this.host = null;
+    }
+
+    // The registry ecld-build pushes the project's images to:
+    // `ecld-build-<project>-registry`, its storage a volume of its own.
+    static forBuild(project) {
+        return new LocalRegistry(project, null, `${containerName('ecld-build', project || 'build')}-registry`);
     }
 
     // The docker client with `args`; its stdout, '' when `stdio` drops it.
@@ -149,19 +138,19 @@ class LocalRegistry {
         await axios.get(`http://${this.host}/v2/`, { timeout: 5000 });
     }
 
-    // Remove a container of this name a previous publish left, start one over
-    // the tree and wait until it answers. Throws when the tree is not a
-    // build's, docker cannot run the container or it does not answer in time,
-    // with the container removed.
+    // Remove a container of this name a previous run left, start one and
+    // wait until it answers. Throws when the tree is not a build's, docker
+    // cannot run the container or it does not answer in time, with the
+    // container removed.
     async start() {
-        if (!fs.existsSync(path.join(this.tree, 'docker', 'registry', 'v2'))) {
+        if (this.tree !== null && !fs.existsSync(path.join(this.tree, 'docker', 'registry', 'v2'))) {
             throw new Error(`${this.tree} holds no image tree; run ecld-build first`);
         }
         this.stop();
         const port = await freePort();
+        const volume = this.tree === null ? [] : ['-v', `${this.tree}:${STORAGE}:ro`];
         try {
-            this.docker(['run', '-d', '--name', this.container, '-p', `127.0.0.1:${port}:5000`,
-                '-v', `${this.tree}:/var/lib/registry:ro`, REGISTRY_IMAGE]);
+            this.docker(['run', '-d', '--name', this.container, '-p', `127.0.0.1:${port}:5000`, ...volume, REGISTRY_IMAGE]);
         } catch (e) {
             // A run refused a port leaves the created container behind.
             this.stop();
@@ -189,10 +178,20 @@ class LocalRegistry {
         return `${this.host}/${repository}`;
     }
 
+    // Copy the registry's storage, what was pushed to it, to `dest`, which
+    // does not exist yet. Throws where docker cannot copy it.
+    saveTree(dest) {
+        try {
+            this.docker(['cp', `${this.container}:${STORAGE}`, dest]);
+        } catch (e) {
+            throw new Error(`docker could not copy the registry's storage to ${dest}: ${String(e.stderr || e.message).trim()}`);
+        }
+    }
+
     // Remove the container with its anonymous volumes (`-v`), and the tags
-    // the publish pulled from it, which name a port no registry answers at
-    // any more. `-v` leaves the tree in place: a bind mount is not a volume
-    // docker removes.
+    // of its address, pulled from it or pushed to it, which name a port no
+    // registry answers at any more. `-v` leaves a tree in place: a bind
+    // mount is not a volume docker removes.
     stop() {
         try { this.docker(['rm', '-f', '-v', this.container], 'ignore'); } catch (e) { /* already gone */ }
         if (this.host !== null) {
@@ -202,6 +201,6 @@ class LocalRegistry {
 }
 
 module.exports = {
-    LocalRegistry, REPOSITORIES, SECURELOCK_IMAGE, TRUSTEDZONE_IMAGE, REPO_DIGESTS_FORMAT,
-    repoDigestIn, mrenclaveIn, pushedSecurelock, pushedTrustedzone, recordedSecurelockBuild, servedDigest, composeAgainst, buildGateRefusal,
+    LocalRegistry, REPOSITORIES, REPO_DIGESTS_FORMAT,
+    containerName, repoDigestIn, mrenclaveIn, recordedSecurelockBuild, servedDigest, composeAgainst, buildGateRefusal,
 };

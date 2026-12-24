@@ -5,23 +5,26 @@
  *
  * A build records in .env the network and the template it was made for and
  * the state registry it bakes (BUILD_NETWORK, BUILD_TEMPLATE,
- * BUILD_STATE_REGISTRY), and the trustedzone it bundles: the tag it was
- * pulled by (TRUSTEDZONE_IMAGE_REF), the digest of the manifest it pushed
- * into the tree (TRUSTEDZONE_IMAGE_DIGEST) and the measurement the image is
- * signed with (MRENCLAVE_TRUSTEDZONE_SIGNED). ecld-build clears the six at
- * its start, writes the trustedzone's three after its push and the first
- * three last, so a build that stopped records no target. The publish refuses
- * a build that records none, one made for another network or template than
- * the project is set to, one that bakes another state registry than the
- * row's, and a bundled trustedzone other than the one recorded or than its
- * network admits. */
+ * BUILD_STATE_REGISTRY), the trustedzone it bundles: the tag it was pulled
+ * by (TRUSTEDZONE_IMAGE_REF), the digest of the manifest it pushed into the
+ * tree (TRUSTEDZONE_IMAGE_DIGEST) and the measurement the image is signed
+ * with (MRENCLAVE_TRUSTEDZONE_SIGNED), and the digest of the LAS's manifest
+ * it pushed into the tree (LAS_IMAGE_DIGEST, empty on a twin, whose tree
+ * carries no LAS). ecld-build clears the seven at its start, writes the
+ * trustedzone's three after its push, the LAS's after its push and the
+ * first three last, so a build that stopped records no target. The publish
+ * refuses a build that records none, one made for another network or
+ * template than the project is set to, one that bakes another state
+ * registry than the row's, a bundled trustedzone other than the one
+ * recorded or than its network admits, and a LAS other than the one
+ * recorded. */
 
 const crypto = require('crypto');
 const networks = require('./networks.js');
 
 const BUILD_RECORD = Object.freeze([
   'BUILD_NETWORK', 'BUILD_TEMPLATE', 'BUILD_STATE_REGISTRY',
-  'TRUSTEDZONE_IMAGE_REF', 'TRUSTEDZONE_IMAGE_DIGEST', 'MRENCLAVE_TRUSTEDZONE_SIGNED',
+  'TRUSTEDZONE_IMAGE_REF', 'TRUSTEDZONE_IMAGE_DIGEST', 'MRENCLAVE_TRUSTEDZONE_SIGNED', 'LAS_IMAGE_DIGEST',
 ]);
 const RERUN = '       Refusing to publish; run ecld-build again.';
 // The extension an -unsafe trustedzone's self-signed certificate records its
@@ -70,6 +73,33 @@ function recordedTrustedzoneBuild(env) {
       + '       Run ecld-build, then publish again.');
   }
   return { reference: value(env, 'TRUSTEDZONE_IMAGE_REF'), digest, signed };
+}
+
+// The LAS the build recorded in `env` (LAS_IMAGE_DIGEST), '' on a twin
+// `row`, whose tree carries none. Throws, with the lines the publish prints,
+// where a build for a row that is no twin records none.
+function recordedLasBuild(env, row) {
+  const digest = value(env, 'LAS_IMAGE_DIGEST');
+  if (!digest && !row.twinOf) {
+    throw new Error('this build records no LAS_IMAGE_DIGEST.\n       Run ecld-build, then publish again.');
+  }
+  return digest;
+}
+
+// The hold of the LAS the tree serves to `recorded`, the build's record
+// (recordedLasBuild), on `row`: null on a twin, whose tree carries no LAS,
+// with nothing read; else the lines the publish prints, refusing where
+// `servedOf()`, the digest the tree's LAS was pulled by, is another.
+function lasHold(row, recorded, servedOf) {
+  if (row.twinOf) return null;
+  const served = servedOf();
+  if (served !== recorded) {
+    return {
+      refused: true,
+      lines: [`Error: the LAS served by this build's image tree has digest ${served || 'none'}, not the LAS_IMAGE_DIGEST recorded at build (${recorded}).`, RERUN],
+    };
+  }
+  return { refused: false, lines: [`\t✔  The LAS is this build's image (${served})`] };
 }
 
 // A measurement as the members compare one: trimmed, without a leading 0x,
@@ -164,6 +194,6 @@ const noKeySets = (address) => `The image registry ${address} holds no suite-2 k
   + 'an image with no key set takes no order. Nothing is registered.';
 
 module.exports = {
-  BUILD_RECORD, MEASUREMENT_EXTENSION, targetRecord, targetRefusal, recordedTrustedzoneBuild, normalised,
+  BUILD_RECORD, MEASUREMENT_EXTENSION, targetRecord, targetRefusal, recordedTrustedzoneBuild, recordedLasBuild, lasHold, normalised,
   certificateMeasurement, trustedzoneBuildRefusal, admissionRefusal, sessionInUse, noKeySets,
 };

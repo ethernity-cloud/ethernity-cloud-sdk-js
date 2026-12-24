@@ -158,15 +158,17 @@ const main = async () => {
         console.error("Error: MEMORY_TO_ALLOCATE is not set in .env; run ecld-build first.");
         process.exit(1);
     }
-    // The securelock ecld-build recorded in .env, which the image the
-    // project's tree serves is checked against below (localRegistry.js). A
-    // build by an SDK older than these records ends the publish here, before
-    // anything is started.
+    // The securelock, the trustedzone and the LAS ecld-build recorded in
+    // .env, which the images the project's tree serves are checked against
+    // below (localRegistry.js, publishChecks.js). A build that records none
+    // of one ends the publish here, before anything is started.
     let recordedBuild;
     let recordedTrustedzone;
+    let recordedLas;
     try {
         recordedBuild = recordedSecurelockBuild(process.env);
         recordedTrustedzone = publishChecks.recordedTrustedzoneBuild(process.env);
+        recordedLas = publishChecks.recordedLasBuild(process.env, row);
     } catch (e) {
         console.error(`Error: ${e.message}`);
         process.exit(1);
@@ -296,11 +298,10 @@ const main = async () => {
     };
 
     // The registry serving this build's image tree (<project>/registry), which
-    // the local compose names and the measurement and the harvest pull from:
-    // the registry every build on this machine pushes to, localhost:5000,
-    // serves whatever was built last. Removed when the publish ends, on
-    // success and on every failure path alike; registered before the start,
-    // so an exit while the registry starts removes it too.
+    // the local compose names and the measurement and the harvest pull from.
+    // Removed when the publish ends, on success and on every failure path
+    // alike; registered before the start, so an exit while the registry
+    // starts removes it too.
     const localRegistry = new LocalRegistry(process.env.PROJECT_NAME, registryPath);
     process.on('exit', () => localRegistry.stop());
     try {
@@ -584,6 +585,16 @@ const main = async () => {
         process.exit(1);
     }
     console.log(`\t✔  The bundled trustedzone is this build's and is admitted (${measuredTrustedzone})`);
+
+    // ----- The LAS is this build's -----
+    // On a row that is no twin the tree's LAS is the one ecld-build pushed;
+    // a twin's compose runs no LAS, and nothing of one is read.
+    const las = publishChecks.lasHold(row, recordedLas, () => servedDigest(localRegistry.image('etny-las'), dockerOutput));
+    if (las && las.refused) {
+        las.lines.forEach((line) => console.error(line));
+        process.exit(1);
+    }
+    if (las) las.lines.forEach((line) => console.log(line));
 
     // A registry that holds no suite-2 key sets (imageKeySet("", 2) reverts
     // or answers no data) ends the publish before the CIDs are hashed:

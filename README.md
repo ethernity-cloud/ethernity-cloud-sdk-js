@@ -167,17 +167,34 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   compatibility") and takes everything of the network from its row: the
   trustedzone it bundles, written into `.env` as `TRUSTED_ZONE_IMAGE` at
   every build, and with saved state on the row's state registry alone.
+  A Nodenithy build works with docker objects of its own and touches no
+  other container or image of the machine: it pushes the images of the
+  tree to a registry of its own, `ecld-build-<project>-registry` (registry:2
+  by its digest, on `127.0.0.1` at a port free there, its storage a volume of
+  its own), reads a file of an image in a container named
+  `ecld-build-<project>-read`, and copies the registry's storage out as
+  `registry/`. That registry, with its volume and the tags of its address,
+  and the copy of `src/serverless` in the build's context are removed when
+  the build ends, however it ends: a good end, a docker command that fails
+  (the build ends with status 1 and names the command and its exit status),
+  an interrupt, end or hang-up signal. Every docker command of the build
+  runs from an argument list, without a shell. The images it pulls are the
+  trustedzone by the row's tag and, on every network but an `-unsafe` one,
+  the SCONE 6.0.7 LAS by its digest.
   The build also records in `.env` the securelock it pushed:
   `SECURELOCK_IMAGE_DIGEST`, the digest of the pushed image manifest, and
   `MRENCLAVE_SECURELOCK_SIGNED`, the enclave measurement it was signed with;
   the trustedzone it bundled: `TRUSTEDZONE_IMAGE_REF` (the tag it was pulled
-  by), `TRUSTEDZONE_IMAGE_DIGEST` and `MRENCLAVE_TRUSTEDZONE_SIGNED`; and,
-  last, its target: `BUILD_NETWORK`, `BUILD_TEMPLATE` (the `SERVICE_TYPE`) and
-  `BUILD_STATE_REGISTRY`. `ecld-build` clears the six records of the
-  trustedzone and the target at its start, so a build that stopped records
-  no target. `ecld-publish` checks the `registry/` tree against the
-  records, and refuses a build of another network or template than the
-  project is set to.
+  by), `TRUSTEDZONE_IMAGE_DIGEST` and `MRENCLAVE_TRUSTEDZONE_SIGNED`; the LAS
+  it pushed: `LAS_IMAGE_DIGEST` (empty on an `-unsafe` network, whose tree
+  holds no LAS); and, last, its target: `BUILD_NETWORK`, `BUILD_TEMPLATE`
+  (the `SERVICE_TYPE`) and `BUILD_STATE_REGISTRY`. `ecld-build` clears the
+  seven records of the trustedzone, the LAS and the target at its start, so
+  a build that stopped records no target. `ecld-publish` checks the
+  `registry/` tree against the records, and refuses a build of another
+  network or template than the project is set to. A Pynithy build pushes
+  its images to the machine's `localhost:5000` registry and copies that
+  registry's storage out as `registry/`.
 
 - **Publish**: To publish the project, run:
   ```sh
@@ -189,13 +206,16 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   key; the fee (`DEVELOPER_FEE`, at most the registry's `maximumFee()`); the
   wallet's balance, which has to cover the publish's 4,000,000 gas at the fee
   ceiling (on the bloxberg testnet 8,000,000,000,000 wei); the name's owner;
-  the build's records (the securelock's, the trustedzone's and its target);
+  the build's records (the securelock's, the trustedzone's, the LAS's on a
+  network that is not `-unsafe`, and its target);
   whether the registry is seeding; `ECLD_EPC_MIB`; the session name; the
   bundled trustedzone (the tree serves the recorded digest, it measures what
   it is signed with and the build recorded, and its network admits that
   measurement: listed by the rules of its session, on a twin recorded by the
-  newest certificate of its name); that the session name's latest version
-  holds no other body; and that the registry holds suite-2 key sets. With
+  newest certificate of its name); the LAS, on a network that is not
+  `-unsafe` (the tree serves the recorded `LAS_IMAGE_DIGEST`); that the
+  session name's latest version holds no other body; and that the registry
+  holds suite-2 key sets. With
   saved state on and an image the registry does not hold yet, it then says
   that a new version starts with empty saved state (its enclave is a new
   identity with a state wallet of its own), reads `keyCount` of the state
@@ -274,9 +294,9 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   status 2, and an answer of no ends it with status 1.
   The publish measures the securelock out of the project's own `registry/`
   tree, served by a registry container of its own (`ecld-registry-<project>`,
-  on a loopback port chosen free) and not out of the machine's
-  `localhost:5000` registry, which holds whatever was built last on the
-  machine. It refuses to publish when the tree's securelock is not the one
+  registry:2 by its digest, on a loopback port chosen free) and not out of
+  the machine's `localhost:5000` registry, which holds whatever was pushed
+  there last. It refuses to publish when the tree's securelock is not the one
   the build recorded, and when `.env` carries no record (a build by an older
   SDK): run `ecld-build` again. The published compose keeps `localhost:5000`.
   This registry container is removed when the publish ends, however it ends;
@@ -327,7 +347,8 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   header value that API takes, when it takes one); the public API
   `ipfs.ethernity.cloud` takes no adds or pins without a writer token. With
   no API of your own the publish runs its own IPFS node in docker
-  (`ipfs/kubo`), adds the image and its compose there and peers it with the
+  (`ipfs/kubo` by its digest, or the image `ECLD_KUBO_IMAGE` names), adds the
+  image and its compose there and peers it with the
   network's bootnode, which pins every registered image. The publish
   registers the image from your wallet first (`registerImage`, with your
   node's address), has the certificate extracted (on your SGX host, or on an
@@ -773,7 +794,8 @@ runReport.js                                              ecld-run's report of a
 imageRegistry.js  registration.js  publishChecks.js       the publish's registry calls, waits and checks
 registryEpc.js  registryKeySet.js  registrySeeding.js     the image registry's EPC need, key set and seeding
 fees.js  privateKey.js  revert.js                         a send's fee, the publishing key, a revert's reason
-localKubo.js  localRegistry.js                            the publish's IPFS node and image registry
+localKubo.js  localRegistry.js                            the publish's IPFS node, the build's and the publish's registries
+buildDocker.js                                            the build's docker commands
 serverlessEnvFiles.js  payloadLint.mjs                    the build's checks of src/serverless
 cas/                                                      the CAS session, its registry and its resolver
 nodenithy/                                                the Nodenithy securelock, its build, its publish

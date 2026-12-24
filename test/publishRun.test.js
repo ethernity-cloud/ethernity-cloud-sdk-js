@@ -29,6 +29,7 @@ test.describe('a publish of the cut\'s row', { skip }, () => {
     assert.deepEqual(methods(first.chain), ['registerImage', 'register', 'setImageKeySet', 'setImageCert', 'linkImage']);
     assert.match(first.out, /reads back as written\./);
     assert.match(first.out, /passes the readers' checks/);
+    assert.ok(first.out.includes(`\t✔  The LAS is this build's image (${h.DIGESTS['etny-las']})\n`), first.out);
     const pinned = first.log.filter((l) => l.startsWith('pinned? '));
     assert.equal(pinned.length, 2);
     assert.ok(pinned.every((l) => l.endsWith(' on https://ipfs.ethernity.cloud')));
@@ -106,6 +107,10 @@ test('each test before the first send ends the publish with nothing sent', { ski
   const cases = [
     ['no target recorded', { env: h.envFile().replace('BUILD_NETWORK=Bloxberg_Testnet', 'BUILD_NETWORK=') }, /this build records no network and template it was made for/],
     ['another trustedzone measured', { scene: { ...h.scenario(KEY), measured: { 'etny-securelock': 'aa'.repeat(32), 'etny-trustedzone': 'bb'.repeat(32) } } }, /trustedzone runtime MRENCLAVE/],
+    ['a build that records no LAS', { env: h.envFile().replace(/^LAS_IMAGE_DIGEST=.*\n/m, '') },
+      /^Error: this build records no LAS_IMAGE_DIGEST\.\n {7}Run ecld-build, then publish again\.$/m],
+    ['a tree whose LAS is another image', { scene: { ...h.scenario(KEY), digests: { ...h.DIGESTS, 'etny-las': `sha256:${'44'.repeat(32)}` } } },
+      new RegExp(`^Error: the LAS served by this build's image tree has digest sha256:${'44'.repeat(32)}, not the LAS_IMAGE_DIGEST recorded at build \\(${h.DIGESTS['etny-las']}\\)\\.\\n {7}Refusing to publish; run ecld-build again\\.$`, 'm')],
     ['a session name in use', { state: (() => {
       const s = h.chainState(KEY);
       const { ethers } = require('ethers');

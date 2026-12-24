@@ -22,7 +22,7 @@ const KEY = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80'
 const ADDRESS = new ethers.Wallet(KEY).address;
 const SECURELOCK = 'aa'.repeat(32);
 const TRUSTEDZONE = 'e7539b1345b69ea4c11267da2ff9629a6c4546e4adaeba35ac044a09ddccfa46';
-const DIGESTS = { 'etny-securelock': `sha256:${'11'.repeat(32)}`, 'etny-trustedzone': `sha256:${'22'.repeat(32)}` };
+const DIGESTS = { 'etny-securelock': `sha256:${'11'.repeat(32)}`, 'etny-trustedzone': `sha256:${'22'.repeat(32)}`, 'etny-las': `sha256:${'33'.repeat(32)}` };
 const SESSION = 'demo_SECURELOCK_V3_testnet_2';
 const TZ_SESSION = 'etny-nodenithy-testnet-pox20-trustedzone-v3-0.0.0';
 const PEM = '-----BEGIN CERTIFICATE-----\nMIIBsecurelock\n-----END CERTIFICATE-----';
@@ -55,6 +55,7 @@ const envFile = (extra = '') => [
   `SECURELOCK_IMAGE_DIGEST=${DIGESTS['etny-securelock']}`, `MRENCLAVE_SECURELOCK_SIGNED=${SECURELOCK}`,
   'TRUSTEDZONE_IMAGE_REF=registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/etny-nodenithy-testnet-pox20/trustedzone:bloxberg_testnet_pox20',
   `TRUSTEDZONE_IMAGE_DIGEST=${DIGESTS['etny-trustedzone']}`, `MRENCLAVE_TRUSTEDZONE_SIGNED=${TRUSTEDZONE}`,
+  `LAS_IMAGE_DIGEST=${DIGESTS['etny-las']}`,
   'BUILD_NETWORK=Bloxberg_Testnet', 'BUILD_TEMPLATE=Nodenithy', 'BUILD_STATE_REGISTRY=',
 ].join('\n') + `\n${extra}`;
 
@@ -134,4 +135,4 @@ function publish(p, { env, state, scene, extra = {}, terminal = null }) {
   });
 }
 
-module.exports = { ROW, KEY, ADDRESS, SESSION, TZ_SESSION, PEM, TRUSTEDZONE, project, envFile, chainState, scenario, publish };
+module.exports = { ROW, KEY, ADDRESS, SESSION, TZ_SESSION, PEM, TRUSTEDZONE, DIGESTS, project, envFile, chainState, scenario, publish };

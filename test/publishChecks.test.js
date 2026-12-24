@@ -1,12 +1,12 @@
 // What a build records and the publish's tests before its first send
-// (publishChecks.js, localRegistry.js pushedTrustedzone, cas/session_registry.js
-// bodyInUse and admittedMeasurements, imageRegistry.js holdsKeySets): a
-// build's target and its trustedzone, held to the project and to what the
-// tree serves; the bundled trustedzone found among the rules of its session,
-// on a twin the one its newest certificate records; a session name whose
-// latest version holds another body; a registry without key sets; and the
-// session body a build renders, read as the members read one. The chain is
-// the stand-in (standin_chain.js).
+// (publishChecks.js, cas/session_registry.js bodyInUse and
+// admittedMeasurements, imageRegistry.js holdsKeySets): a build's target, its
+// trustedzone and its LAS, held to the project and to what the tree serves;
+// the bundled trustedzone found among the rules of its session, on a twin
+// the one its newest certificate records; a session name whose latest
+// version holds another body; a registry without key sets; and the session
+// body a build renders, read as the members read one. The chain is the
+// stand-in (standin_chain.js).
 'use strict';
 
 const test = require('node:test');
@@ -18,7 +18,6 @@ const { spawnSync } = require('node:child_process');
 const { ethers } = require('ethers');
 const checks = require('../publishChecks.js');
 const networks = require('../networks.js');
-const { pushedTrustedzone, REPO_DIGESTS_FORMAT } = require('../localRegistry.js');
 const sessionRegistry = require('../cas/session_registry.js');
 const { esrSessionEnvironment } = require('../cas/config.js');
 const { ImageRegistry } = require('../imageRegistry.js');
@@ -48,7 +47,7 @@ const project = (extra = {}) => ({
 
 test('the build records its network, its template and the state registry it bakes, and the publish takes them', () => {
   assert.deepEqual(checks.BUILD_RECORD, ['BUILD_NETWORK', 'BUILD_TEMPLATE', 'BUILD_STATE_REGISTRY',
-    'TRUSTEDZONE_IMAGE_REF', 'TRUSTEDZONE_IMAGE_DIGEST', 'MRENCLAVE_TRUSTEDZONE_SIGNED']);
+    'TRUSTEDZONE_IMAGE_REF', 'TRUSTEDZONE_IMAGE_DIGEST', 'MRENCLAVE_TRUSTEDZONE_SIGNED', 'LAS_IMAGE_DIGEST']);
   assert.deepEqual(checks.targetRecord({ row: BLOXBERG, stateRegistry: BLOXBERG.stateRegistry }, 'Nodenithy'),
     { BUILD_NETWORK: 'Bloxberg_Testnet', BUILD_TEMPLATE: 'Nodenithy', BUILD_STATE_REGISTRY: BLOXBERG.stateRegistry });
   assert.equal(checks.targetRefusal(project(), BLOXBERG), null);
@@ -77,22 +76,6 @@ test('with saved state on a build that bakes another state registry than the row
   assert.equal(checks.targetRefusal(project({ BUILD_STATE_REGISTRY: `0x${'ab'.repeat(20)}` }), BLOXBERG), null);
 });
 
-test('the build records the trustedzone it pushed into the tree: the digest of the push and the measurement it is signed with', () => {
-  const commands = [];
-  const run = (outputs) => (command) => {
-    commands.push(command);
-    const key = Object.keys(outputs).find((k) => command.includes(k));
-    return key === undefined ? '' : outputs[key];
-  };
-  assert.deepEqual(pushedTrustedzone(run({ 'docker inspect': `localhost:5000/etny-trustedzone@${DIGEST}\n`, 'docker run': `${SIGNED}\n` }), REFERENCE),
-    { digest: DIGEST, signed: SIGNED });
-  assert.deepEqual(commands, [`docker inspect localhost:5000/etny-trustedzone --format "${REPO_DIGESTS_FORMAT}"`,
-    `docker run --rm --entrypoint cat ${REFERENCE} /signed_mrenclave.txt`]);
-  assert.throws(() => pushedTrustedzone(run({ 'docker run': SIGNED }), REFERENCE), /docker records no digest of localhost:5000\/etny-trustedzone after the push/);
-  assert.throws(() => pushedTrustedzone(run({ 'docker inspect': `localhost:5000/etny-trustedzone@${DIGEST}\n`, 'docker run': 'cat: no such file' }), REFERENCE),
-    { message: 'the trustedzone image holds no signed MRENCLAVE in /signed_mrenclave.txt (got \'cat: no such file\').' });
-});
-
 test('a build without the trustedzone\'s two records ends the publish', () => {
   assert.deepEqual(checks.recordedTrustedzoneBuild({ TRUSTEDZONE_IMAGE_REF: REFERENCE, TRUSTEDZONE_IMAGE_DIGEST: DIGEST, MRENCLAVE_TRUSTEDZONE_SIGNED: SIGNED }),
     { reference: REFERENCE, digest: DIGEST, signed: SIGNED });
@@ -100,6 +83,29 @@ test('a build without the trustedzone\'s two records ends the publish', () => {
     assert.throws(() => checks.recordedTrustedzoneBuild(env),
       { message: 'this build records no TRUSTEDZONE_IMAGE_DIGEST and MRENCLAVE_TRUSTEDZONE_SIGNED.\n       Run ecld-build, then publish again.' });
   }
+});
+
+test('a build for a row that is no twin and records no LAS ends the publish; a twin\'s records none', () => {
+  assert.equal(checks.recordedLasBuild({ LAS_IMAGE_DIGEST: ` ${DIGEST} ` }, BLOXBERG), DIGEST);
+  for (const env of [{}, { LAS_IMAGE_DIGEST: '' }, { LAS_IMAGE_DIGEST: ' ' }]) {
+    assert.throws(() => checks.recordedLasBuild(env, BLOXBERG),
+      { message: 'this build records no LAS_IMAGE_DIGEST.\n       Run ecld-build, then publish again.' }, JSON.stringify(env));
+    assert.equal(checks.recordedLasBuild(env, TWIN), '');
+  }
+});
+
+test('the tree\'s LAS is held to the build\'s on a row that is no twin, and nothing of a LAS is read on a twin', () => {
+  const reads = [];
+  const served = (digest) => () => { reads.push(digest); return digest; };
+  assert.deepEqual(checks.lasHold(BLOXBERG, DIGEST, served(DIGEST)), { refused: false, lines: [`\t✔  The LAS is this build's image (${DIGEST})`] });
+  assert.deepEqual(checks.lasHold(BLOXBERG, DIGEST, served(OTHER_DIGEST)), {
+    refused: true,
+    lines: [`Error: the LAS served by this build's image tree has digest ${OTHER_DIGEST}, not the LAS_IMAGE_DIGEST recorded at build (${DIGEST}).`, RERUN],
+  });
+  assert.equal(checks.lasHold(BLOXBERG, DIGEST, served('')).lines[0],
+    `Error: the LAS served by this build's image tree has digest none, not the LAS_IMAGE_DIGEST recorded at build (${DIGEST}).`);
+  assert.deepEqual(reads, [DIGEST, OTHER_DIGEST, '']);
+  assert.equal(checks.lasHold(TWIN, '', () => { throw new Error('a twin\'s LAS is read'); }), null);
 });
 
 test('a tree whose trustedzone is another image, or measures otherwise than it is signed, ends the publish', () => {
@@ -251,7 +257,7 @@ test('the session body a build renders is one the members install, with saved st
   }
 });
 
-test('build.js clears the six records at its start, after the network check: a build that stops records no target', (t) => {
+test('build.js clears the seven records at its start, after the network check: a build that stops records no target', (t) => {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'ecld-build-records-'));
   t.after(() => fs.rmSync(work, { recursive: true, force: true }));
   const recorded = checks.BUILD_RECORD.map((k) => `${k}=old`).join('\n');
@@ -265,31 +271,23 @@ test('build.js clears the six records at its start, after the network check: a b
   assert.match(after, /^VERSION=3$/m);
 });
 
-test('nodenithy/build.mjs writes the trustedzone\'s three records after its push and the target last', () => {
-  const src = fs.readFileSync(path.join(ROOT, 'nodenithy', 'build.mjs'), 'utf8');
-  const push = src.indexOf("runCommand('docker push localhost:5000/etny-trustedzone');");
-  const read = src.indexOf('bundled = localRegistry.pushedTrustedzone(');
-  assert.ok(push > 0 && read > push);
-  for (const key of ['TRUSTEDZONE_IMAGE_REF', 'TRUSTEDZONE_IMAGE_DIGEST', 'MRENCLAVE_TRUSTEDZONE_SIGNED']) assert.ok(src.indexOf(`writeEnv('${key}'`) > read, key);
-  const target = src.indexOf("for (const [key, value] of Object.entries(targetRecord(target, 'Nodenithy'))) writeEnv(key, value);");
-  assert.ok(target > src.indexOf("runCommand('docker cp registry:/var/lib/registry registry');"));
-  assert.equal(src.slice(target).split('\n').filter((l) => l.trim() && !l.trim().startsWith('//')).length, 1, 'the target is the build\'s last write');
-});
-
-test('nodenithy/run.js makes the tests before its first send in their order: the records before anything starts, then the trustedzone, the session name and the key sets before the registration', () => {
+test('nodenithy/run.js makes the tests before its first send in their order: the records before anything starts, then the trustedzone, the LAS, the session name and the key sets before the registration', () => {
   const src = fs.readFileSync(path.join(ROOT, 'nodenithy', 'run.js'), 'utf8');
   const at = (needle, from = 0) => { const i = src.indexOf(needle, from); assert.ok(i >= 0, needle); return i; };
   const main = at('const main = async () => {');
   const records = at('recordedTrustedzone = publishChecks.recordedTrustedzoneBuild(process.env);', main);
+  const las = at('recordedLas = publishChecks.recordedLasBuild(process.env, row);', main);
   const target = at('publishChecks.targetRefusal(process.env, row)', main);
-  assert.ok(at('recordedBuild = recordedSecurelockBuild(process.env);', main) < records && records < target);
+  assert.ok(at('recordedBuild = recordedSecurelockBuild(process.env);', main) < records && records < las && las < target);
   assert.ok(target < at('"v3" "checkSeeding"`', main) && target < at('new LocalKubo(', main) && target < at('new LocalRegistry(', main));
   const securelockGate = at('buildGateRefusal(recordedBuild, served, process.env.MRENCLAVE_SECURELOCK)', main);
   const inUse = at('sessionRegistry.bodyInUse(row, ENCLAVE_NAME_SECURELOCK', main);
   const trustedzone = at('publishChecks.trustedzoneBuildRefusal(recordedTrustedzone, servedTrustedzone,', main);
   const admission = at('publishChecks.admissionRefusal({', main);
+  const lasHold = at("publishChecks.lasHold(row, recordedLas, () => servedDigest(localRegistry.image('etny-las'), dockerOutput));", main);
   const keySets = at('"v3" "checkKeySets"`', main);
   const hashed = at('hashForIpfs();\n', main);
   const registered = at('"v3" "registerImage"`', main);
-  assert.ok(securelockGate < inUse && inUse < trustedzone && trustedzone < admission && admission < keySets && keySets < hashed && hashed < registered);
+  assert.ok(securelockGate < inUse && inUse < trustedzone && trustedzone < admission && admission < lasHold && lasHold < keySets
+    && keySets < hashed && hashed < registered);
 });
