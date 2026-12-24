@@ -269,8 +269,8 @@ async function executeTask(payload, input, globals = null) {
 // persistent scope and keeps handler/state alive across streamed inputs; on
 // a start that keeps saved state the scope's one use is its handler slot
 // (runInForm). ___etny_on_input___ is PRE-SEEDED so a payload assignment to
-// that bare name lands in the scope (with-semantics) instead of leaking to
-// the global object.
+// that bare name lands in the scope (with-semantics), not on the global
+// object.
 // Build the single dApp-facing `ecld` handle: a namespaced front door over
 // the same primitives a payload used to reach by bare magic names, chosen to
 // read like a contract object to Web3 devs:
