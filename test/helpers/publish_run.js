@@ -92,8 +92,12 @@ const scenario = (publicKey, extra = {}) => ({
 });
 
 // nodenithy/run.js run once in `p` (project) with the files `files` (.env
-// text, chain state, scenario): resolves { status, out, log, chain }.
-function publish(p, { env, state, scene, extra = {} }) {
+// text, chain state, scenario): resolves { status, out, log, chain, envFile }.
+// With `terminal` ({ prompt, reply }) its standard input is taken for a
+// terminal (tty_stdin.js, preloaded into run.js alone: a child that opens
+// the same input does not end on Windows) and `reply` is typed once the
+// output ends in `prompt`.
+function publish(p, { env, state, scene, extra = {}, terminal = null }) {
   const work = path.join(p.dir, '.standins');
   fs.mkdirSync(work, { recursive: true });
   fs.writeFileSync(path.join(p.dir, '.env'), env);
@@ -102,20 +106,30 @@ function publish(p, { env, state, scene, extra = {} }) {
   fs.writeFileSync(files.scenario, JSON.stringify(scene));
   fs.writeFileSync(files.log, '');
   const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(ecld_.*|esr_.*|ipfs_.*|private_key|reward_address|node_options)$/i.test(k)));
+  const tty = terminal ? ['-r', path.join(__dirname, 'tty_stdin.js')] : [];
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [path.join(p.sdk, 'nodenithy', 'run.js')], {
+    const child = spawn(process.execPath, [...tty, path.join(p.sdk, 'nodenithy', 'run.js')], {
       cwd: p.dir,
       env: {
         ...base, PRIVATE_KEY: KEY, ECLD_STANDIN_SDK: p.sdk, ECLD_STANDIN_CHAIN: files.chain, ECLD_STANDIN_SCENARIO: files.scenario,
         ECLD_STANDIN_LOG: files.log, NODE_OPTIONS: `--require ${JSON.stringify(path.join(__dirname, 'publish_standins.js'))}`, ...extra,
       },
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: [terminal ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     });
     let out = '';
-    child.stdout.on('data', (d) => { out += d; });
+    let typed = false;
+    if (terminal) child.stdin.on('error', () => {});
+    child.stdout.on('data', (d) => {
+      out += d;
+      if (terminal && !typed && terminal.prompt.test(out)) {
+        typed = true;
+        child.stdin.write(`${terminal.reply}\n`);
+      }
+    });
     child.stderr.on('data', (d) => { out += d; });
     child.on('close', (status) => resolve({
       status, out, log: fs.readFileSync(files.log, 'utf8').split('\n').filter(Boolean), chain: JSON.parse(fs.readFileSync(files.chain, 'utf8')),
+      envFile: fs.readFileSync(path.join(p.dir, '.env'), 'utf8'),
     }));
   });
 }

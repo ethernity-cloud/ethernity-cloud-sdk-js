@@ -168,8 +168,16 @@ function pemBlock(text) {
 // outside [A-Za-z0-9_.-] written -.
 const harvestContainer = (project) => `ecld-harvest-${String(project || 'publish').replace(/[^A-Za-z0-9_.-]/g, '-')}`;
 
+// The state wallet a harvest's `output` prints, the address of its line
+// `ESR_WALLET_ADDRESS: 0x<40 hex digits>`; null where it holds none.
+function stateWalletOf(output) {
+  const match = /^ESR_WALLET_ADDRESS: (0x[0-9a-fA-F]{40})\r?$/m.exec(String(output || ''));
+  return match ? match[1] : null;
+}
+
 module.exports = {
   RETRY_POLL_MS, RETRY_WAIT_MS, RECORD_POLL_MS, RECORD_WAIT_MS, RECORD_LINE_MS, HARVEST_MS, KEY_SET_POLL_MS, KEY_SET_WAIT_MS,
   PIN_POLL_MS, PIN_WAIT_MS, TAIL_LINES,
   untilCurrent, waitForRecordOfSession, harvested, harvest, harvestFailure, tailOf, waitForKeySet, waitUntilPinned, pemBlock, harvestContainer,
+  stateWalletOf,
 };

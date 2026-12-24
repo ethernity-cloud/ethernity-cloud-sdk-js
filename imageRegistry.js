@@ -28,6 +28,9 @@ const registryKeySet = require('./registryKeySet.js');
 const { keyRefusal } = require('./privateKey.js');
 
 const REGISTRY_ABI = JSON.parse(fs.readFileSync(path.join(__dirname, 'nodenithy', 'run', 'image_registry.abi'), 'utf8'));
+// The state registry's view of the keys an enclave committed
+// (pox-smart-contract-litvm abi/EnclaveStateRegistry.json keyCount).
+const KEY_COUNT_ABI = ['function keyCount(address enclave) view returns (uint256)'];
 
 // A private key given with or without its 0x prefix, with it.
 const keyOf = (privateKey) => (privateKey.startsWith('0x') ? privateKey : `0x${privateKey}`);
@@ -105,6 +108,19 @@ class ImageRegistry {
   // and its -unsafe twin have one owner.
   async imageNameOwner(imageName) {
     return this.contract.imageNameOwner(imageName);
+  }
+
+  // Whether the registry holds the image `ipfsHash`.
+  async registered(ipfsHash) {
+    const details = await this.contract.imageDetails(ipfsHash);
+    return details.owner !== ethers.constants.AddressZero;
+  }
+
+  // The number of keys the enclave wallet `wallet` committed in the row's
+  // state registry (keyCount), a bigint.
+  async stateKeyCount(wallet) {
+    const registry = new ethers.Contract(this.row.stateRegistry, KEY_COUNT_ABI, this.provider);
+    return BigInt((await registry.keyCount(ethers.utils.getAddress(wallet))).toString());
   }
 
   // Where the image's developer fee is paid. The registry records the
@@ -196,6 +212,45 @@ class ImageRegistry {
       await new Promise((resolve) => setTimeout(resolve, 15000));
     }
   }
+}
+
+// The question of a publish whose version before saved keys.
+const EMPTY_STATE_QUESTION = '\tPublish this version with empty saved state? [y/N]: ';
+
+// Before the registration of `ipfsHash` with saved state on (`env`
+// ESR_ENABLED), says that the version starts with empty saved state: a new
+// version is a new enclave identity with a state wallet of its own. The
+// state wallet of the version before is `env`.ESR_WALLET_ADDRESS, which its
+// publish took from its harvest; the number of keys it committed in the
+// row's state registry (keyCount) is said with it. Where it committed any,
+// `ask(question)` is asked where `isTTY` holds, and an answer other than y
+// or yes ends the publish with nothing registered; without a terminal the
+// publish goes on. Nothing is said with saved state off and for an image
+// registered already. Answers null where the publish goes on, else its exit
+// status (1): a read of the count that fails ends the publish too. A read of
+// the image's record that fails throws.
+async function savedStateNotice({ registry, env, ipfsHash, isTTY, ask, log = console.log }) {
+  if (!networks.stateOn(env)) return null;
+  if (await registry.registered(ipfsHash)) return null;
+  log('\t⚠  A new version starts with empty saved state: its enclave is a new identity with a state wallet of its own.');
+  const wallet = String(env.ESR_WALLET_ADDRESS || '').trim();
+  if (!wallet) {
+    log('\t   No state wallet of a version before is recorded in .env.');
+    return null;
+  }
+  let keys;
+  try {
+    keys = await registry.stateKeyCount(wallet);
+  } catch (e) {
+    log(`\t✖  Could not read the keys the version before saved (keyCount of ${wallet}): ${e.reason || e.message}`);
+    return 1;
+  }
+  log(`\t   The version before saved ${keys} key(s) under its state wallet ${wallet}; they stay readable by that version alone.`);
+  if (keys === 0n || !isTTY) return null;
+  const answer = String(await ask(EMPTY_STATE_QUESTION)).trim().toLowerCase();
+  if (answer === 'y' || answer === 'yes') return null;
+  log('\t✖  Nothing was registered.');
+  return 1;
 }
 
 // The row the command line names: the first argument where a name is given
@@ -396,4 +451,6 @@ async function main(argv, env) {
   }
 }
 
-module.exports = { REGISTRY_ABI, ImageRegistry, keyCheck, rewardAddressFromEnv, rowOfCommand, main };
+module.exports = {
+  REGISTRY_ABI, KEY_COUNT_ABI, EMPTY_STATE_QUESTION, ImageRegistry, keyCheck, rewardAddressFromEnv, savedStateNotice, rowOfCommand, main,
+};

@@ -13,6 +13,7 @@ const { LocalKubo, ownEndpoint, exitOnInterrupt, PUBLIC_IPFS_HOST } = require('.
 const { LocalRegistry, recordedSecurelockBuild, servedDigest, composeAgainst, buildGateRefusal } = require('../localRegistry.js');
 const { EPC_SETTING, epcUnitsOfSetting } = require('../registryEpc.js');
 const registryKeySet = require('../registryKeySet.js');
+const { ImageRegistry, savedStateNotice } = require('../imageRegistry.js');
 const key_set = require('./build/securelock/src/key_set.js');
 
 if (!fs.existsSync('.env')) {
@@ -609,6 +610,21 @@ const main = async () => {
     }
     let ipfsPeer = '';
     hashForIpfs();
+    // With saved state on, a version the registry does not hold yet is told
+    // that it starts with empty saved state, with the keys the state wallet
+    // of the version before committed, and asked at a terminal where it
+    // committed any (imageRegistry.js savedStateNotice).
+    let stateStatus;
+    try {
+        stateStatus = await savedStateNotice({
+            registry: new ImageRegistry(row, process.env.PRIVATE_KEY), env: process.env, ipfsHash: process.env.IPFS_HASH,
+            isTTY: Boolean(process.stdin.isTTY), ask: (question) => promptOptions(question, ['y', 'n', 'yes', 'no'], 'n'),
+        });
+    } catch (e) {
+        console.error(`Error: could not read whether ${process.env.IPFS_HASH} is registered: ${e.reason || e.message}`);
+        process.exit(1);
+    }
+    if (stateStatus !== null) process.exit(stateStatus);
     if (localKubo) ipfsPeer = await localKubo.peerMultiaddr();
     // The registration, then the reward address REWARD_ADDRESS names, set
     // where it differs (image_registry.js registerImage).
@@ -712,19 +728,6 @@ const main = async () => {
         }
         const certificate = registration.pemBlock(fs.existsSync('PUBLIC_KEY.txt') ? fs.readFileSync('PUBLIC_KEY.txt', 'utf8') : '');
         const keyText = fs.existsSync('SUITE2_KEY.txt') ? fs.readFileSync('SUITE2_KEY.txt', 'utf8') : '';
-        // The enclave's ESR wallet the service relays (ESR_WALLET_ADDRESS.txt),
-        // persisted to .env so a dApp can read and fund it.
-        if (fs.existsSync('ESR_WALLET_ADDRESS.txt')) {
-            const esrAddr = fs.readFileSync('ESR_WALLET_ADDRESS.txt', 'utf8').trim();
-            if (/^0x[0-9a-fA-F]{40}$/.test(esrAddr)) {
-                writeEnv('ESR_WALLET_ADDRESS', esrAddr);
-                console.log(`ESR_WALLET_ADDRESS: ${esrAddr}`);
-                // Manual funding by the data owner is the default path;
-                // publishing never transfers value on its own.
-                console.log('   This wallet starts EMPTY. Fund it from your own wallet with');
-                console.log('   whatever your payload needs; publishing never transfers value.');
-            }
-        }
         return { certificate, keyText };
     };
 
@@ -744,6 +747,16 @@ const main = async () => {
             process.exit(1);
         }
         console.log("FOUND PUBLIC_KEY_SECURELOCK");
+        // With saved state on, the state wallet the harvest printed is this
+        // version's: recorded in .env as ESR_WALLET_ADDRESS, the wallet whose
+        // keys the next version's publish reads (savedStateNotice).
+        if (networks.stateOn(process.env)) {
+            const stateWallet = registration.stateWalletOf(harvestOutput);
+            if (stateWallet) {
+                writeEnv('ESR_WALLET_ADDRESS', stateWallet);
+                console.log(`\t✔  ESR identity address: ${stateWallet}`);
+            }
+        }
         // The suite-2 key of the harvest (registryKeySet.harvestedKey): an
         // output without its line, a line outside its form, two lines of
         // different keys or a key that fails K3 or K4 ends the publish here,

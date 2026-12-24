@@ -183,7 +183,17 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   it is signed with and the build recorded, and its network admits that
   measurement: listed by the rules of its session, on a twin recorded by the
   newest certificate of its name); that the session name's latest version
-  holds no other body; and that the registry holds suite-2 key sets. Then,
+  holds no other body; and that the registry holds suite-2 key sets. With
+  saved state on and an image the registry does not hold yet, it then says
+  that a new version starts with empty saved state (its enclave is a new
+  identity with a state wallet of its own), reads `keyCount` of the state
+  wallet of the version before (`ESR_WALLET_ADDRESS` in `.env`, which each
+  publish records from the `ESR_WALLET_ADDRESS:` line its harvest prints)
+  in the row's state registry, and says the count: those keys stay readable
+  by that version alone. Where it is above 0 it asks on a terminal whether
+  to publish with empty saved state, and an answer other than `y` or `yes`
+  ends the publish with nothing registered (status 1); without a terminal it
+  goes on, and a read that fails ends it. Then,
   in this order: `registerImage` with the reward address `REWARD_ADDRESS`
   names (set where it differs); the EPC need; the upload; the session's
   registration; the members' record of the session's key set, awaited up to

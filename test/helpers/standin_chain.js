@@ -2,7 +2,8 @@
 
 /* A chain for the suite: the JSON-RPC answers of the contracts a build and a
  * publish read and write (the PoX's three views, ECImageRegistryV4, the
- * SessionRegistry, the ValidatorRegistry and its key store), kept in a state
+ * SessionRegistry, the ValidatorRegistry and its key store, the state
+ * registry's keyCount), kept in a state
  * object, with no EVM. `install(ethers, file)` makes every JsonRpcProvider
  * of `ethers` answer from it, the state read from and written back to `file`
  * at each request, so that the processes of one run share it. A transaction
@@ -45,6 +46,7 @@ const KEY_STORE_ABI = [
   'function multiaddrsOf(address) view returns (string[])',
   'function identityKey(string name) view returns (uint32 version, bytes publicKey, uint64 recordedAt)',
 ];
+const STATE_REGISTRY_ABI = ['function keyCount(address enclave) view returns (uint256)'];
 const ZERO = '0x0000000000000000000000000000000000000000';
 
 class Revert extends Error {
@@ -68,7 +70,7 @@ function nameKey(name) {
 function emptyState(chainId) {
   return {
     chainId, block: 100, gasPrice: '1000000', baseFee: null, balances: {}, nonces: {},
-    pox: {}, registries: {}, sessions: {}, validators: {}, keyStores: {},
+    pox: {}, registries: {}, sessions: {}, validators: {}, keyStores: {}, stateRegistries: {},
     receipts: {}, sent: [], reads: [], stale: {}, before: null,
   };
 }
@@ -76,8 +78,10 @@ function emptyState(chainId) {
 // The bloxberg testnet's row of networks.js on a state of the chain: its
 // PoX 2.0 answering its registries, an empty V4 that takes registrations
 // (fee at most 15), its SessionRegistry of form 2 bound to it, its
-// ValidatorRegistry with no member and its key store. `balances` maps an
-// address to its balance in wei.
+// ValidatorRegistry with no member and its key store, and its state
+// registry, whose keyCount answers the count `keyCounts` holds for a wallet
+// (lower-cased), 0 for any other, and reverts while `fails` is set.
+// `balances` maps an address to its balance in wei.
 function cutState(balances = {}) {
   const row = require('../../networks.js').rowOf('Bloxberg_Testnet');
   const state = emptyState(row.chainId);
@@ -90,6 +94,7 @@ function cutState(balances = {}) {
   state.sessions[lower(row.sessionRegistry)] = { form: 2, imageRegistry: row.imageRegistry, names: {} };
   state.validators[lower(row.validatorRegistry)] = { validators: [], keyStore };
   state.keyStores[keyStore] = { multiaddrs: {}, identityKeys: {} };
+  state.stateRegistries[lower(row.stateRegistry)] = { keyCounts: {}, fails: false };
   for (const [address, wei] of Object.entries(balances)) state.balances[lower(address)] = String(wei);
   return state;
 }
@@ -105,13 +110,14 @@ class Chain {
       sessions: new Interface(SESSION_ABI),
       validators: new Interface(VALIDATOR_ABI),
       keyStores: new Interface(KEY_STORE_ABI),
+      stateRegistries: new Interface(STATE_REGISTRY_ABI),
     };
   }
 
   // The kind of contract at `to` and its state, or null.
   contractAt(state, to) {
     for (const kind of Object.keys(this.ifaces)) {
-      if (state[kind][lower(to)]) return { kind, contract: state[kind][lower(to)] };
+      if (state[kind] && state[kind][lower(to)]) return { kind, contract: state[kind][lower(to)] };
     }
     return null;
   }
@@ -135,6 +141,10 @@ class Chain {
       if (method === 'validatorSet') return contract.validators[Number(args[0])];
       if (method === 'isValidator') return contract.validators.map(lower).includes(lower(args[0]));
       if (method === 'keyStore') return contract.keyStore;
+    }
+    if (kind === 'stateRegistries' && method === 'keyCount') {
+      if (contract.fails) fail('the state registry does not answer');
+      return contract.keyCounts[lower(args[0])] || 0;
     }
     if (kind === 'keyStores') {
       if (method === 'multiaddrsOf') return contract.multiaddrs[lower(args[0])] || [];
