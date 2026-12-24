@@ -24,7 +24,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const Module = require('module');
-const { SRC, cryptoStub, freshModules } = require('./helpers/securelock_app');
+const { SRC, freshModules } = require('./helpers/securelock_app');
 
 const ROOT = path.join(__dirname, '..');
 const NODENITHY_SECURELOCK = path.join(ROOT, 'nodenithy', 'build', 'securelock');
@@ -161,7 +161,6 @@ function loadTemplate(store) {
   source = `${source.slice(0, start)}\nmodule.exports = { EtnySecureLock };\n`;
   const standIns = {
     dotenv: Object.freeze({}),
-    './etny_crypto': cryptoStub,
     './swift_stream_service': class SwiftStreamService {
       constructor() { return store; }
     },

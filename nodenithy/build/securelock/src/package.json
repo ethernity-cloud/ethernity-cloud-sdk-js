@@ -6,10 +6,6 @@
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1"
   },
-  "repository": {
-    "type": "git",
-    "url": "https://gitlab.ethernity.cloud/etny-node/etny-nodenithy.git"
-  },
   "keywords": [
     "Ethernity",
     "Cloud",
@@ -17,23 +13,11 @@
     "js",
     "template"
   ],
-  "author": "ciprian@ethernity.cloud",
   "license": "ISC",
   "dependencies": {
-    "@metamask/eth-sig-util": "^5.1.0",
-    "ascii85": "^1.0.2",
-    "ec-key": "^0.0.4",
-    "elliptic": "^6.5.4",
+    "acorn": "8.19.2",
     "ethers": "5.8.0",
     "jsrsasign": "^10.6.1",
     "minio": "7.1.3"
-  },
-  "overrides": {
-    "@metamask/eth-sig-util": {
-      "ethereum-cryptography": "2.0.0"
-    }
-  },
-  "resolutions": {
-    "ethereum-cryptography": "2.0.0"
   }
 }

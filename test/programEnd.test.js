@@ -18,7 +18,7 @@ const fs = require('fs');
 const path = require('path');
 const Module = require('module');
 const { notHeld, specJson } = require('./helpers/litvmCheckout');
-const { SRC, FIXED_START_EXEC_PATH, FIXED_START_MODULE, cryptoStub, freshModules, p384KeyPair, StubApp } = require('./helpers/securelock_app');
+const { SRC, FIXED_START_EXEC_PATH, FIXED_START_MODULE, freshModules, p384KeyPair, StubApp } = require('./helpers/securelock_app');
 const s2 = require(path.join(SRC, 'suite2_handover.js'));
 const { resultBytes } = require(path.join(SRC, 'result_format.js'));
 
@@ -202,7 +202,6 @@ function templateRun(executeTask, env = {}) {
   source = `${source.slice(0, source.lastIndexOf('\n(async () => {\n    let failed = false;'))}\nmodule.exports = { EtnySecureLock };\n`;
   const real = require(path.join(SRC, 'etny_exec.js'));
   const standIns = {
-    './etny_crypto': cryptoStub,
     './etny_exec': { ...real, executeTask },
     './swift_stream_service': class SwiftStreamService {},
     './self_sign': { generateCertFromMrEnclave() { throw new Error('no SGX report off the enclave'); } },

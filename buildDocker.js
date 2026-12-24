@@ -17,6 +17,10 @@ const LAS_IMAGE = `${SDK_REGISTRY}/sconecuratedimages/las:scone6.0.7`
 // The file of a securelock's and a trustedzone's image that holds the
 // measurement it is signed with.
 const SIGNED_MRENCLAVE_FILE = '/signed_mrenclave.txt';
+// The file of a Nodenithy securelock's image that lists the packages its
+// enclave's root holds, one a line: the package's path in the enclave and
+// its version (nodenithy/build/securelock/scripts/packages.js).
+const PACKAGES_FILE = '/securelock_packages.txt';
 
 // A docker command of the build that failed; its message names the command
 // and its reason.
@@ -93,6 +97,14 @@ function signedMrenclave(project, image, what) {
   return mrenclave;
 }
 
+// The lines that print the packages the enclave's root of the securelock
+// image `image` holds, as its PACKAGES_FILE lists them, read in the read
+// container of `project`'s build. Throws BuildError where the read fails.
+function packagesNotice(project, image) {
+  const listed = imageFile(project, image, PACKAGES_FILE).split('\n').map((line) => line.trim()).filter(Boolean);
+  return ['\u276f\u276f The packages the securelock\'s enclave holds, as npm ci installed them:', ...listed.map((line) => `\t   ${line}`)];
+}
+
 // The image `built` a build of `project` pushed as `pushed`, as .env
 // records it: the digest of the pushed manifest and the measurement it is
 // signed with.
@@ -112,6 +124,6 @@ function pushLas(row, registry) {
 }
 
 module.exports = {
-  LAS_IMAGE, SIGNED_MRENCLAVE_FILE, BuildError, docker, push, pushedDigest, readContainer, imageFile, signedMrenclave, pushedImage,
-  pushLas,
+  LAS_IMAGE, SIGNED_MRENCLAVE_FILE, PACKAGES_FILE, BuildError, docker, push, pushedDigest, readContainer, imageFile, signedMrenclave,
+  packagesNotice, pushedImage, pushLas,
 };

@@ -21,8 +21,7 @@
 // ValidatorRegistry), the statement that starts the run is exported as
 // main(), and the rest is compiled with a require that resolves from the
 // securelock's src/ and a process of the test's own (its environment, the
-// handlers the template registers, its exit code). etny_crypto is stood in
-// for by helpers/securelock_app.js's cryptoStub, the hand-over's objects
+// handlers the template registers, its exit code). The hand-over's objects
 // are the securelock's ECH2 objects under keys of the test's own, the object
 // store is esr_local's MemSwift, SwiftStreamService a class that answers the
 // test's store, and dotenv by an object without a function (the template
@@ -37,7 +36,7 @@ const path = require('path');
 const util = require('util');
 const crypto = require('crypto');
 const Module = require('module');
-const { SRC, CLOCK_BLOCK, CLOCK_HASH, clockText, cryptoStub, freshModules, p384KeyPair, settle } = require('./helpers/securelock_app');
+const { SRC, CLOCK_BLOCK, CLOCK_HASH, clockText, freshModules, p384KeyPair, settle } = require('./helpers/securelock_app');
 
 const TEMPLATE = path.join(SRC, 'securelock.js.tmpl');
 const BUCKET = 'etny-suite-v3';
@@ -87,7 +86,6 @@ function loadTemplate({ store = null } = {}) {
   const storeOf = store || (() => new mods.esrLocal.MemSwift());
   const standIns = {
     dotenv: Object.freeze({}),
-    './etny_crypto': cryptoStub,
     './swift_stream_service': class SwiftStreamService {
       constructor() { return storeOf(); }
     },
@@ -210,28 +208,11 @@ test('the template and its modules write to stdout and stderr only through conso
   }
 });
 
-// The commented-out console calls the template's modules hold, by file:
-// public keys and certificates, fixed texts, a file error, a store answer,
-// and the fixed message of a commented-out encryption example. None prints
-// the environment, a private key, the challenge, a stored object, the
-// payload, the input or the result. The template holds none.
-const COMMENTED_CONSOLE = {
-  'etny_crypto.js': [
-    '//console.log(certificate)',
-    '//console.log(key);',
-    "//         console.log('initial message:', message);",
-    '//         console.log(encrypted_message);',
-    '//         console.log(encryptedDataToBase64Json(encrypted_message));',
-    "//         // console.log('decrypted message:', messageDecrypted);",
-    '//         console.log(e);',
-  ],
-};
-
-test('the commented-out console calls of the template and its modules are the ones COMMENTED_CONSOLE names', () => {
+test('the template and its modules hold no commented-out console call', () => {
   for (const name of sourceNames()) {
     const commented = sourceLines(name).map((line) => line.trim())
       .filter((line) => /^(\/\/|\*|\/\*).*\bconsole\.(log|info|debug|error|warn|trace|dir)\s*\(/.test(line));
-    assert.deepEqual(commented, COMMENTED_CONSOLE[name] || [], name);
+    assert.deepEqual(commented, [], name);
   }
 });
 

@@ -61,6 +61,28 @@ test('a build runs its commands on its own registry, records the seven records a
   assert.equal(fs.readFileSync(path.join(repositories, 'etny-las', '_manifests', 'tags', 'latest', 'current', 'link'), 'utf8'),
     h.envValue(r.envFile, 'LAS_IMAGE_DIGEST'));
   assert.deepEqual(r.state.contexts, [['backend.js']], 'the build\'s context held src/serverless as it is');
+  // The packages the securelock image lists, printed after its build.
+  const notice = r.out.split('\n');
+  const head = notice.indexOf('\u276f\u276f The packages the securelock\'s enclave holds, as npm ci installed them:');
+  assert.ok(head >= 0, r.out);
+  assert.deepEqual(notice.slice(head + 1, head + 3), h.PACKAGES.trim().split('\n').map((line) => `\t   ${line}`));
+  assert.ok(head < notice.findIndex((line) => line.startsWith('\t\u2714  Securelock image ')));
+});
+
+test('a src/serverless that holds a package.json and no package-lock.json ends the build before any docker command; with both, the build\'s context holds the two', (t) => {
+  const p = h.project(t);
+  if (!p) return;
+  fs.writeFileSync(path.join(p.serverless, 'package.json'), '{"name":"backend","version":"1.0.0","dependencies":{"left-pad":"1.3.0"}}\n');
+  const refused = h.build(p, h.machine());
+  assert.equal(refused.status, 1, refused.out + refused.err);
+  assert.equal(refused.err.trim(), 'ERROR: src/serverless holds a package.json and no package-lock.json beside it, and the image installs '
+    + 'the dApp\'s packages with npm ci from that lock file alone: run npm install in src/serverless, then build again.');
+  assert.deepEqual(refused.log, []);
+  fs.writeFileSync(path.join(p.serverless, 'package-lock.json'), '{"lockfileVersion":3,"requires":true,"packages":{}}\n');
+  fs.writeFileSync(path.join(p.dir, '.env'), h.ENV_FILE);
+  const built = h.build(p, h.machine());
+  assert.equal(built.status, 0, built.out + built.err);
+  assert.deepEqual(built.state.contexts, [['backend.js', 'package-lock.json', 'package.json']]);
 });
 
 test('every port a build publishes is on 127.0.0.1, and none is 5000 of every interface', (t) => {
@@ -80,6 +102,8 @@ const STEPS = [
   ['the registry\'s start', '^run -d ', `ERROR: docker could not start ${h.REGISTRY_IMAGE}: the stand-in fails it`],
   ['the trustedzone\'s pull', `^pull ${h.TRUSTEDZONE}$`, `ERROR: docker pull ${h.TRUSTEDZONE} exited with 1`],
   ['the securelock\'s build', '^build ', 'ERROR: docker build --build-arg'],
+  ['the read of the securelock\'s packages', ' etny-securelock:latest /securelock_packages.txt$',
+    'ERROR: docker run --rm --name ecld-build-demo-read --entrypoint cat etny-securelock:latest /securelock_packages.txt exited with 1: the stand-in fails it'],
   ['the securelock\'s tag', '^tag etny-securelock:latest ', 'ERROR: docker tag etny-securelock:latest 127.0.0.1:'],
   ['the securelock\'s push', '^push \\S+/etny-securelock:latest$', '/etny-securelock:latest exited with 1'],
   ['the securelock\'s digest', '^inspect \\S+/etny-securelock ', '/etny-securelock --format {{range .RepoDigests}}{{println .}}{{end}} exited with 1: the stand-in fails it'],
@@ -99,9 +123,9 @@ const STEPS = [
 // it: the securelock's after its measurement, the trustedzone's after
 // theirs, the LAS's after its digest.
 const WRITTEN_AFTER = {
-  SECURELOCK_IMAGE_DIGEST: 6, MRENCLAVE_SECURELOCK_SIGNED: 6,
-  TRUSTEDZONE_IMAGE_REF: 10, TRUSTEDZONE_IMAGE_DIGEST: 10, MRENCLAVE_TRUSTEDZONE_SIGNED: 10,
-  LAS_IMAGE_DIGEST: 14,
+  SECURELOCK_IMAGE_DIGEST: 7, MRENCLAVE_SECURELOCK_SIGNED: 7,
+  TRUSTEDZONE_IMAGE_REF: 11, TRUSTEDZONE_IMAGE_DIGEST: 11, MRENCLAVE_TRUSTEDZONE_SIGNED: 11,
+  LAS_IMAGE_DIGEST: 15,
 };
 
 test('a step that fails ends the build with status 1 and its reason, runs nothing after it but the removal of the build\'s objects, and records no target', (t) => {

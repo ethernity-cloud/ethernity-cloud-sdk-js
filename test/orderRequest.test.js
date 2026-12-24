@@ -22,7 +22,7 @@ const path = require('path');
 const Module = require('module');
 const { ethers } = require('ethers');
 const { litvmCheckout, notHeld, shownAt, specJson } = require('./helpers/litvmCheckout');
-const { SRC, FIXED_START_EXEC_PATH, FIXED_START_MODULE, cryptoStub, freshModules } = require('./helpers/securelock_app');
+const { SRC, FIXED_START_EXEC_PATH, FIXED_START_MODULE, freshModules } = require('./helpers/securelock_app');
 
 const RELEASE_ABI = 'abi/EthernityImplementationV2_2_0.json';
 const checkout = litvmCheckout();
@@ -154,7 +154,6 @@ function securelockOn(url) {
   for (const [token, value] of Object.entries(rendered)) source = source.split(token).join(value);
   source = `${source.slice(0, source.lastIndexOf('\n(async () => {\n    let failed = false;'))}\nmodule.exports = { EtnySecureLock };\n`;
   const standIns = {
-    './etny_crypto': cryptoStub,
     './swift_stream_service': class SwiftStreamService {},
     './self_sign': { generateCertFromMrEnclave() { throw new Error('no SGX report off the enclave'); } },
     module: FIXED_START_MODULE,

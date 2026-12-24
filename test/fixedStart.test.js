@@ -34,6 +34,7 @@ const require = createRequire(import.meta.url);
 const { renderSecurelockDockerfile } = require('../nodenithy/securelockDockerfile.js');
 const { securelockNodeFlags, FIXED_NODE_FLAGS, OPENSSL_CONFIG } = require('../nodenithy/nodeFlags.js');
 const { shownAt } = require('./helpers/litvmCheckout.js');
+const { rowOf } = require('../networks.js');
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SECURELOCK = path.join(ROOT, 'nodenithy', 'build', 'securelock');
@@ -130,14 +131,17 @@ function exceptRecords(text, session) {
 // The lines of a shell script that are not comments, trimmed.
 const commands = (script) => script.split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== '' && !l.startsWith('#'));
 
+// The bucket, the PoX, the image registry and the state registry of the
+// table's row of Bloxberg_Testnet (networks.js).
+const BLOXBERG_TESTNET = rowOf('Bloxberg_Testnet');
 const VALUES = {
   enclaveName: 'PROJECT_SECURELOCK_V3_TESTNET_UNSAFE_0_0_1',
   networkType: 'testnet',
-  bucket: 'etny-nodenithy-testnet-unsafe-v3',
-  smartContractAddress: '0x830c781F0352050343211B6BFA83600B3e77647C',
-  imageRegistryAddress: '0xa372a6e1Eb7Fcf343AF6b91E809b900C55001CD1',
-  rpcUrl: 'https://bloxberg.ethernity.cloud',
-  chainId: 8995,
+  bucket: `${BLOXBERG_TESTNET.trustedzones.Nodenithy}-v3`,
+  smartContractAddress: BLOXBERG_TESTNET.pox,
+  imageRegistryAddress: BLOXBERG_TESTNET.imageRegistry,
+  rpcUrl: BLOXBERG_TESTNET.rpcUrl,
+  chainId: BLOXBERG_TESTNET.chainId,
   validatorRegistryAddress: '',
   esrEnvBlock: '',
 };
@@ -148,7 +152,7 @@ const linkLine = (session, jitless) => `RUN scone gcc ./binary_fs_blob.s -O2 -fP
   + '-include /fixed-start/securelock.h '
   + `-include /fixed_start_tree.h -DFIXED_START_JITLESS=${jitless} /fixed-start/fixed_start.c ./libbinary_fs_template.a `
   + '-shared -o /libbinary-fs.so';
-const ELF_RUN = `RUN bash /fixed-start/elf_needed.sh ${ENCLAVE_ROOT} /binary-fs-dir/fixed_start_elf.txt`;
+const MAKE_RUN = 'RUN /etny-securelock-build/binary-fs-build.sh';
 const TREE_RUN = `RUN bash /fixed-start/tree_digest.sh ${ENCLAVE_ROOT} `
   + '/binary-fs-dir/fixed_start_tree.h /binary-fs-dir/fixed_start_tree.txt';
 const stages = (dockerfile) => dockerfile.split(/^(?=FROM )/m).filter((s) => s.startsWith('FROM '));
@@ -297,25 +301,33 @@ test('Dockerfile.tmpl links the launcher into /libbinary-fs.so once, in the cros
   const writers = dockerfile.split('\n').filter((l) => /-o \/libbinary-fs\.so\b/.test(l));
   assert.deepEqual(writers, [linkLine('__ENCLAVE_NAME_SECURELOCK__', '__FIXED_START_JITLESS__')]);
   const [build] = stages(dockerfile).filter((s) => s.includes(writers[0]));
-  assert.match(build, /^FROM \S*sconecuratedimages\/crosscompilers:\S+ as build$/m);
+  assert.match(build, /^FROM \S*sconecuratedimages\/crosscompilers:\S+@sha256:[0-9a-f]{64} as build$/m);
   const copy = build.indexOf('COPY fixed-start/ /fixed-start/\n');
   assert.ok(copy >= 0 && copy < build.indexOf(writers[0]));
+  // The signer runs with the extension the build stage linked, and the image
+  // takes that extension from the signing stage.
+  const [signing] = stages(dockerfile).filter((s) => /^FROM \$\{SCONE_NODE\} AS signing$/m.test(s));
+  assert.match(signing, /^COPY --from=build \/libbinary-fs\.so \/lib\/libbinary-fs\.so$/m);
   const signed = stages(dockerfile).at(-1);
-  assert.match(signed, /^COPY --from=build \/libbinary-fs\.so \/lib\/libbinary-fs\.so$/m);
-  assert.match(signed, /^ENV SCONE_EXTENSIONS_PATH=\/lib\/libbinary-fs\.so$/m);
+  assert.match(signed, /^COPY --from=signing \/lib\/libbinary-fs\.so \/lib\/libbinary-fs\.so$/m);
+  for (const stage of [signing, signed]) assert.match(stage, /^ENV SCONE_EXTENSIONS_PATH=\/lib\/libbinary-fs\.so$/m);
   assert.ok(build.indexOf('COPY --from=release /binary-fs-dir /.\n') >= 0);
   assert.ok(build.indexOf('COPY --from=release /binary-fs-dir /.\n') < build.indexOf(writers[0]));
 });
 
-test('the release stage lists the root\'s ELF files and writes the root\'s digest after it makes the binary-fs, the digest last', () => {
-  const [release, ...others] = stages(read(path.join(SECURELOCK, 'Dockerfile.tmpl'))).filter((s) => s.includes(TREE_RUN));
+test('the release stage copies fixed-start/ before it makes the binary-fs and writes the root\'s digest after it, the digest last', () => {
+  const dockerfile = read(path.join(SECURELOCK, 'Dockerfile.tmpl'));
+  const [release, ...others] = stages(dockerfile).filter((s) => s.includes(TREE_RUN));
   assert.deepEqual(others, []);
   assert.match(release, /^FROM \$\{SCONE_NODE\} AS release$/m);
-  const make = release.indexOf('RUN etny-securelock/binary-fs-build.sh\n');
+  const steps = release.split('\n').filter((l) => /^(RUN|COPY|ADD) /.test(l));
+  const make = steps.indexOf(MAKE_RUN);
   assert.ok(make >= 0);
-  // After the binary-fs is made, the stage copies fixed-start/ and reads the root, nothing else.
-  assert.deepEqual(release.slice(make).split('\n').filter((l) => /^(RUN|COPY|ADD) /.test(l)),
-    ['RUN etny-securelock/binary-fs-build.sh', 'COPY fixed-start/ /fixed-start/', ELF_RUN, TREE_RUN]);
+  assert.ok(steps.indexOf('COPY fixed-start/ /fixed-start/') >= 0 && steps.indexOf('COPY fixed-start/ /fixed-start/') < make);
+  // After the binary-fs is made, the stage reads the root once more, for its digest, and nothing else.
+  assert.deepEqual(steps.slice(make), [MAKE_RUN, TREE_RUN]);
+  // The listing of the root's ELF files is binary-fs-build.sh's: no line of the Dockerfile runs elf_needed.sh.
+  assert.deepEqual(dockerfile.split('\n').filter((l) => l.includes('elf_needed.sh') && !l.startsWith('#')), []);
 });
 
 test('binary-fs-build.sh assembles the enclave\'s files in a new root and makes the binary-fs of that root whole', () => {
@@ -332,15 +344,21 @@ test('binary-fs-build.sh assembles the enclave\'s files in a new root and makes 
   // The root is made after securelock.js is rendered; the first command on it fails when it exists.
   assert.ok(root > at('mv securelock.js.tmp securelock.js') && scone > empty);
   assert.equal(lines.at(-1), 'exec "${EXEC[@]}"');
-  // Every command that writes below the root, in order.
+  // Every command that writes below the root, in order: the entry's
+  // directory less the template and the lock file, then the libraries its
+  // ELF files need, copied from the stage's own file system.
   assert.deepEqual(lines.slice(root + 1, empty).filter((l) => l.includes('${ROOT}')), [
     'mkdir "${ROOT}"',
     'mkdir -p "${ROOT}/usr/local/bin"',
     'cp /usr/local/bin/node "${ROOT}/usr/local/bin/node"',
     `cp -a ${ENTRY_DIR} "\${ROOT}${ENTRY_DIR}"`,
+    `rm "\${ROOT}${ENTRY_DIR}/securelock.js.tmpl"`,
+    `rm "\${ROOT}${ENTRY_DIR}/package-lock.json"`,
     `mkdir "\${ROOT}${path.posix.dirname(OPENSSL_CONFIG)}"`,
     `: > "\${ROOT}${OPENSSL_CONFIG}"`,
   ]);
+  assert.deepEqual(lines.slice(empty + 1, scone).filter((l) => l.includes('${ROOT}')),
+    ['bash /fixed-start/elf_needed.sh "${ROOT}" /binary-fs-dir/fixed_start_elf.txt /']);
   // The binary-fs holds the root whole: no pattern selects a part of it, and its links are kept as they are.
   assert.ok(!/--include|--exclude/.test(lines.join('\n')));
   assert.deepEqual(lines.slice(scone + 1, scone + 4),
@@ -373,14 +391,14 @@ test('a session name that is not letters, digits, dots, dashes and underscores i
 
 test('the rendered Dockerfile takes the build\'s network values and its ESR line', () => {
   const dockerfile = renderSecurelockDockerfile(read(path.join(SECURELOCK, 'Dockerfile.tmpl')), {
-    ...VALUES, esrEnvBlock: 'ENV ESR_CONTRACT_ADDRESS=0x0Ea1728EAE108FD3B9340ae91451348E2Cc6b4E4',
+    ...VALUES, esrEnvBlock: `ENV ESR_CONTRACT_ADDRESS=${BLOXBERG_TESTNET.stateRegistry}`,
     validatorRegistryAddress: '0x0000000000000000000000000000000000000001', memory: '256M', nodeFlags: securelockNodeFlags('256M', ''), production: true,
   });
   for (const line of ['ENV ENCLAVE_NAME_SECURELOCK=PROJECT_SECURELOCK_V3_TESTNET_UNSAFE_0_0_1', 'ENV NETWORK_TYPE=testnet',
-    'ENV BUCKET_NAME=etny-nodenithy-testnet-unsafe-v3', 'ENV SMART_CONTRACT_ADDRESS=0x830c781F0352050343211B6BFA83600B3e77647C',
-    'ENV IMAGE_REGISTRY_ADDRESS=0xa372a6e1Eb7Fcf343AF6b91E809b900C55001CD1', 'ENV RPC_URL=https://bloxberg.ethernity.cloud',
+    'ENV BUCKET_NAME=etny-nodenithy-testnet-pox20-v3', 'ENV SMART_CONTRACT_ADDRESS=0x692De5b4AB4f782a97CCBf795903824710D4DB71',
+    'ENV IMAGE_REGISTRY_ADDRESS=0xB7542D799ACcC15b9d30254213C5FCB785402EBD', 'ENV RPC_URL=https://bloxberg.ethernity.cloud',
     'ENV CHAIN_ID=8995', 'ENV VALIDATOR_REGISTRY_ADDRESS=0x0000000000000000000000000000000000000001',
-    'ENV ESR_CONTRACT_ADDRESS=0x0Ea1728EAE108FD3B9340ae91451348E2Cc6b4E4']) {
+    'ENV ESR_CONTRACT_ADDRESS=0x375C4812Da3E13eE62F09bf3B12AB6067DbD238e']) {
     assert.ok(dockerfile.split('\n').includes(line), line);
   }
   assert.doesNotMatch(render('1024M', false), /^ENV ESR_CONTRACT_ADDRESS=/m);
@@ -661,7 +679,7 @@ test('the launcher, compiled with the securelock\'s header (musl, gcc, chroot)',
       ETNY_MODE: 'PUBLIC_KEY',
       ETNY_ORDER: '7',
       etny_mode: '1',
-      ESR_CONTRACT_ADDRESS: '0x0Ea1728EAE108FD3B9340ae91451348E2Cc6b4E4',
+      ESR_CONTRACT_ADDRESS: BLOXBERG_TESTNET.stateRegistry,
       ESR_IDENTITY_SECRET: 'secret',
       ECAS_CAS_QUOTE: 'NODE_OPTIONS=--require /etc/hosts',
       OPENSSL_CONF: '/etc/hosts',
@@ -675,7 +693,7 @@ test('the launcher, compiled with the securelock\'s header (musl, gcc, chroot)',
       assert.deepEqual(lines(r.stdout, 'env'), [
         'ETNY_MODE=PUBLIC_KEY',
         'ECAS_CAS_QUOTE=NODE_OPTIONS=--require /etc/hosts',
-        'ESR_CONTRACT_ADDRESS=0x0Ea1728EAE108FD3B9340ae91451348E2Cc6b4E4',
+        `ESR_CONTRACT_ADDRESS=${BLOXBERG_TESTNET.stateRegistry}`,
       ]);
       assert.deepEqual(lines(r.stdout, 'envp'), ['environ']);
       assert.deepEqual(lines(r.stdout, 'contiguous'), ['1']);

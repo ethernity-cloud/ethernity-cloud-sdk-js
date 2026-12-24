@@ -7,7 +7,9 @@
 //                             {reference: id}, pushed: {"<host>/<repository>":
 //                             digest}, contexts: [[path]], fails: a pattern
 //                             or null, interrupt: {at: a pattern, signal} or
-//                             null, signed: 64 hex digits }
+//                             null, signed: 64 hex digits, packages: the
+//                             text of a securelock image's
+//                             /securelock_packages.txt }
 //   ECLD_BUILD_STANDIN_LOG    one docker argument list a line, as JSON
 //
 // A command whose argument list, joined with spaces, matches `fails` exits 1
@@ -89,6 +91,7 @@ const commands = {
     const [image, file] = args.slice(-2);
     if (!(full(image) in state.images)) return failed(`Unable to find image '${image}' locally`);
     if (file === '/signed_mrenclave.txt') return ok(`${state.signed}\n`);
+    if (file === '/securelock_packages.txt' && full(image) === 'etny-securelock:latest') return ok(state.packages);
     return failed(`cat: can't open '${file}': No such file or directory`);
   },
   build(state, args) {

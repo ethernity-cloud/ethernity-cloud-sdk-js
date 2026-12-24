@@ -7,9 +7,9 @@
 // Cert-compatibility note: nodenithy's trustedzone fetches the securelock public
 // key from the on-chain image registry (getImageCertPublicKey) and does NOT
 // re-derive it from MR_ENCLAVE. Both enclaves are Node. So this cert only needs
-// to be a valid P-384 X509 that is STABLE per MR_ENCLAVE and readable by
-// etny_crypto (jsrsasign KEYUTIL for the key, crypto.createPublicKey/ec-key for
-// the cert). It does NOT need to be byte-identical to pynithy's Python DER.
+// to be a valid P-384 X509 that is STABLE per MR_ENCLAVE, whose public key the
+// trustedzone reads from the registered certificate. It does NOT need to be
+// byte-identical to pynithy's Python DER.
 const rs = require('jsrsasign');
 const sgx = require('./sgx_report');
 
@@ -69,7 +69,8 @@ function generateCertFromMrEnclave(subjectCN) {
 
   const certPem = cert.getPEM();
 
-  // Private key as PKCS8 PEM (etny_crypto reads it via rs.KEYUTIL.getKey().prvKeyHex).
+  // Private key as PKCS8 PEM: the identity key the securelock holds, whose
+  // bytes esr_wallet.js derives the ESR wallet from.
   const privateKeyPem = rs.KEYUTIL.getPEM(prvKey, 'PKCS8PRV');
 
   return { privateKeyPem, certPem, mrEnclaveHex };

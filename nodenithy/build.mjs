@@ -93,10 +93,10 @@ const buildDir = path.join(currentDir, 'node_modules/@ethernity-cloud/sdk-js/nod
 const srcDir = './src/serverless';
 const destDir = path.join(buildDir, 'securelock/src/serverless');
 
-// Fail the build NOW if the backend is missing or unloadable. An enclave
-// built without a valid backend runs every task into "X is not defined" /
-// IMPORT_ERROR on-chain — expensive to discover after building, publishing
-// and paying for a task.
+// Fail the build NOW if the backend is missing. The image's build loads it
+// with the packages the image holds (Dockerfile.tmpl, the stage backend),
+// and a module it requires that the image does not hold ends the build
+// there.
 const backendFile = path.join(srcDir, 'backend.js');
 if (!fs.existsSync(backendFile)) {
   console.error(`ERROR: ${backendFile} not found.`);
@@ -105,13 +105,10 @@ if (!fs.existsSync(backendFile)) {
   console.error('       Run ecld-init to scaffold it, or create the file before building.');
   process.exit(1);
 }
-try {
-  const { createRequire } = await import('module');
-  createRequire(import.meta.url)(path.resolve(backendFile));
-} catch (e) {
-  console.error('ERROR: src/serverless/backend.js failed to load and would fail inside the enclave:');
-  console.error(`       ${e.name || 'Error'}: ${e.message}`);
-  console.error('       Fix the module (missing dependency? bad require?) before building.');
+// The dApp's packages are installed in the image with npm ci, which installs
+// the tree of a package-lock.json alone.
+if (fs.existsSync(path.join(srcDir, 'package.json')) && !fs.existsSync(path.join(srcDir, 'package-lock.json'))) {
+  console.error('ERROR: src/serverless holds a package.json and no package-lock.json beside it, and the image installs the dApp\'s packages with npm ci from that lock file alone: run npm install in src/serverless, then build again.');
   process.exit(1);
 }
 
@@ -222,7 +219,7 @@ async function buildImages() {
     console.error('ERROR: securelock/src/sgx_report.node not found.');
     console.error('       The SDK ships the SGX key-gen module as a prebuilt .node, not source.');
     console.error('       It is a build artifact of the etny-nodenithy pipeline; copy it into');
-    console.error('       securelock/src/ (see src/README-keygen.md) before building.');
+    console.error('       securelock/src/ (see scripts/README-keygen.md) before building.');
     process.exit(1);
   }
   // The ML-KEM addon of suite 2 ships prebuilt the same way: mlkem.node, the
@@ -233,7 +230,7 @@ async function buildImages() {
     console.error('ERROR: securelock/src/mlkem.node not found.');
     console.error('       The SDK ships the ML-KEM addon of suite 2 as a prebuilt .node.');
     console.error('       It is a build artifact of the etny-nodenithy pipeline; copy it into');
-    console.error('       securelock/src/ (see src/README-keygen.md) before building.');
+    console.error('       securelock/src/ (see scripts/README-keygen.md) before building.');
     process.exit(1);
   }
 
@@ -260,6 +257,7 @@ async function buildImages() {
   // SCONE_NODE).
   buildDocker.docker(['build', '--build-arg', `SCONE_NODE=${trustedZoneImage}`,
     '--build-arg', `ENCLAVE_NAME_SECURELOCK=${ENCLAVE_NAME_SECURELOCK}`, '-t', SECURELOCK_BUILT, '.']);
+  buildDocker.packagesNotice(project, SECURELOCK_BUILT).forEach((line) => console.log(line));
   buildDocker.push(SECURELOCK_BUILT, registry, 'etny-securelock');
 
   // The securelock this build pushed, recorded for ecld-publish to check the

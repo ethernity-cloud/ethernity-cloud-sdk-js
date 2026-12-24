@@ -176,6 +176,19 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   each empty directory, which the image does not hold, prints every file and
   link it bakes, and copies `src/serverless` into its context with each link
   kept as a link.
+  The securelock's image installs the securelock's packages with `npm ci`
+  from the lock file the SDK ships
+  (`nodenithy/build/securelock/src/package-lock.json`), on `node:22-alpine`
+  named by its digest. Where `src/serverless` holds a `package.json` it
+  installs the dApp's packages there the same way, from the
+  `package-lock.json` beside it, its `devDependencies` left out; a
+  `package.json` with no `package-lock.json` beside it stops the build before
+  docker runs. The image's build then loads `src/serverless/backend.js` with
+  those packages, as the securelock loads it, so a module the backend
+  requires that the image does not hold stops the build there, and the build
+  prints the packages the enclave's root holds, each with its version. The
+  enclave's signing key is made in a stage of the image's build of its own,
+  and no layer of the published image holds it.
   The build first checks the network against its PoX (see "Blockchain
   compatibility") and takes everything of the network from its row: the
   trustedzone it bundles, written into `.env` as `TRUSTED_ZONE_IMAGE` at
@@ -751,12 +764,15 @@ securelock writes carries the `.securelock` suffix).
   directory. The file tree check covers the whole file system the enclave
   sees. `scripts/binary-fs-build.sh` assembles the enclave's files in a new
   directory, `/enclave-root` (the node of the stage, `/etny-securelock` with
-  the dApp's backend and the node_modules, and the empty OpenSSL
-  configuration), and makes the binary-fs of that directory whole;
-  `fixed-start/tree_digest.sh` writes its digest, which the link line
-  compiles into the measured extension with the session's name, and
-  `fixed-start/elf_needed.sh` lists the root's ELF files with the libraries
-  they need in the build's log. Before it calls node's main the launcher
+  the dApp's backend and the node_modules, less the template `securelock.js`
+  is rendered from and the lock file, and the empty OpenSSL configuration);
+  `fixed-start/elf_needed.sh` copies into it, from the stage's `/lib`,
+  `/usr/local/lib` and `/usr/lib`, the libraries the root's ELF files need
+  (node's `libstdc++.so.6` and `libgcc_s.so.1`) and lists them, and a needed
+  library none of those holds ends the build; the script then makes the
+  binary-fs of that directory whole, and `fixed-start/tree_digest.sh` writes
+  its digest, which the link line compiles into the measured extension with
+  the session's name. Before it calls node's main the launcher
   reads the file system from `/` down and ends with status 78 (`the file tree
   is not the image's at <path>`) unless every entry is one the digest covers
   (a record per directory, per regular file with its size and SHA-256 and

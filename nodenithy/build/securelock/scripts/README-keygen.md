@@ -39,7 +39,8 @@ into the addon.
 
 The securelock Dockerfile bakes `src/` into binary-fs but does **not** compile
 the addon, so the SDK must carry the prebuilt `.node`. `build.mjs` fails fast if
-`src/sgx_report.node` is missing.
+`src/sgx_report.node` is missing. This file stands in `scripts/`, which the
+enclave's root does not hold.
 
 ## The ML-KEM addon of suite 2 (`mlkem.node`)
 

@@ -2,6 +2,9 @@
 __pycache__
 node_modules/
 package-lock.json
+# The securelock's packages, each by its version and integrity hash: the
+# image installs them with npm ci.
+!nodenithy/build/securelock/src/package-lock.json
 
 # key-gen C source must never ship in the SDK (built by nodenithy CI)
 get_sgx_report.c

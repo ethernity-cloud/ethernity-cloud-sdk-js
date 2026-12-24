@@ -1,8 +1,5 @@
-// Test doubles for the nodenithy securelock's session executor: a stand-in
-// for etny_crypto (its signData / verifySignature, ECDSA P-384 over SHA-256
-// with the DER signature in hex, and sha256, on node's own crypto: the
-// securelock's jsrsasign, ec-key and ascii85 are dependencies of the enclave
-// image, not of this package), P-384 key pairs, and a StubApp that holds the
+// Test doubles for the nodenithy securelock's session executor: P-384 key
+// pairs, and a StubApp that holds the
 // securelock's state the executor reads (bucket, order, binding, caller,
 // probe) and the hand-over's two directions' keys: the executor's objects
 // travel as the securelock's ECH2 objects (suite2_handover.js
@@ -19,7 +16,6 @@ const path = require('path');
 const Module = require('module');
 
 const SRC = path.join(__dirname, '..', '..', 'nodenithy', 'build', 'securelock', 'src');
-const CRYPTO_MODULE = path.join(SRC, 'etny_crypto.js');
 const s2 = require(path.join(SRC, 'suite2_handover.js'));
 
 // The clock's block of the stand-in trustedzone, and its hash: keccak256 of
@@ -41,17 +37,16 @@ let templateClass = null;
 
 // The EtnySecureLock class of securelock.js.tmpl compiled off SGX: its
 // tokens rendered (chain 31337, the others empty), the statement that starts
-// its run left out, its modules required from src/ with cryptoStub in
-// etny_crypto's place and stand-ins of the store client, the self-signing
-// and require('module'), under a process object of its own whose node is
-// the fixed start's. StubApp takes its markStart.
+// its run left out, its modules required from src/ with stand-ins of the
+// store client, the self-signing and require('module'), under a process
+// object of its own whose node is the fixed start's. StubApp takes its
+// markStart.
 function securelockTemplate() {
   if (templateClass !== null) return templateClass;
   let source = fs.readFileSync(path.join(SRC, 'securelock.js.tmpl'), 'utf8').replace(/\r\n/g, '\n');
   source = source.split('__ETNY_CHAIN_ID__').join('31337').replace(/__[A-Z][A-Z0-9_]*__/g, '');
   source = `${source.slice(0, source.lastIndexOf('\n(async () => {\n    let failed = false;'))}\nmodule.exports = { EtnySecureLock };\n`;
   const standIns = {
-    './etny_crypto': cryptoStub,
     './swift_stream_service': class SwiftStreamService {},
     './self_sign': { generateCertFromMrEnclave() { throw new Error('no SGX report off the enclave'); } },
     module: FIXED_START_MODULE,
@@ -66,39 +61,12 @@ function securelockTemplate() {
   return templateClass;
 }
 
-function pem(value) {
-  const v = String(value || '');
-  return v.includes('-----BEGIN') ? v : require('fs').readFileSync(v, 'utf8');
-}
-
-const cryptoStub = {
-  signData(privateKeyOrFile, data) {
-    return crypto.sign('sha256', Buffer.from(String(data), 'utf8'), pem(privateKeyOrFile)).toString('hex');
-  },
-  verifySignature(certOrPublicKeyPem, data, sigHex) {
-    try {
-      return crypto.verify('sha256', Buffer.from(String(data), 'utf8'), pem(certOrPublicKeyPem), Buffer.from(String(sigHex), 'hex'));
-    } catch (e) {
-      return false;
-    }
-  },
-  sha256(content) {
-    return crypto.createHash('sha256').update(content).digest('hex');
-  },
-};
-
-// Puts the stub in the require cache under etny_crypto's path and drops the
-// cached securelock modules, so the next require of any of them loads fresh
-// against the stub.
+// Drops the cached securelock modules, so the next require of any of them
+// loads fresh.
 function freshModules() {
   for (const name of ['ecld_state.js', 'esr_local.js', 'etny_exec.js', 'etny_session_exec.js', 'securelock_probe.js', 'task_status.js']) {
     delete require.cache[path.join(SRC, name)];
   }
-  const m = new (require('module').Module)(CRYPTO_MODULE, null);
-  m.filename = CRYPTO_MODULE;
-  m.loaded = true;
-  m.exports = cryptoStub;
-  require.cache[CRYPTO_MODULE] = m;
   return {
     ecldState: require(path.join(SRC, 'ecld_state.js')),
     esrLocal: require(path.join(SRC, 'esr_local.js')),
@@ -307,6 +275,6 @@ function srcModules() {
 }
 
 module.exports = {
-  SRC, CLOCK_BLOCK, CLOCK_HASH, FIXED_START_EXEC_PATH, FIXED_START_MODULE, clockText, cryptoStub, freshModules, p384KeyPair, StubApp,
+  SRC, CLOCK_BLOCK, CLOCK_HASH, FIXED_START_EXEC_PATH, FIXED_START_MODULE, clockText, freshModules, p384KeyPair, StubApp,
   objectNames, settle, seedSecrets, secretsHeld, srcModules,
 };

@@ -12,7 +12,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const Module = require('module');
-const { SRC, cryptoStub, freshModules } = require('./helpers/securelock_app');
+const { SRC, freshModules } = require('./helpers/securelock_app');
 const { securelockNodeFlags } = require('../nodenithy/nodeFlags.js');
 
 const TEMPLATE = path.join(SRC, 'securelock.js.tmpl');
@@ -59,7 +59,6 @@ function loadTemplate(fixedStart, { rendered = RENDERED, more = {} } = {}) {
   const stderr = [];
   const standIns = {
     dotenv: Object.freeze({}),
-    './etny_crypto': cryptoStub,
     './swift_stream_service': class SwiftStreamService {},
     './self_sign': { generateCertFromMrEnclave() { throw new Error('no SGX report off the enclave'); } },
     module: Object.freeze({ globalPaths: fixedStart.globalPaths }),

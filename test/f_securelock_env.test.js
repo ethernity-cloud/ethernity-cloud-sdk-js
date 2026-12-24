@@ -25,8 +25,7 @@
 // other, as swift_stream_service.js does; ethers is a stand-in whose
 // contracts record every call made of them and answer none, so an order
 // that starts reads the chain with the order id it holds and ends without
-// its metadata. etny_crypto is helpers/securelock_app.js's cryptoStub and
-// self_sign a stand-in that answers nothing.
+// its metadata. self_sign is a stand-in that answers nothing.
 'use strict';
 
 const test = require('node:test');
@@ -37,7 +36,7 @@ const util = require('util');
 const Module = require('module');
 const { Readable } = require('stream');
 const realEthers = require('ethers');
-const { SRC, FIXED_START_EXEC_PATH, FIXED_START_MODULE, cryptoStub, freshModules } = require('./helpers/securelock_app');
+const { SRC, FIXED_START_EXEC_PATH, FIXED_START_MODULE, freshModules } = require('./helpers/securelock_app');
 
 const TEMPLATE = path.join(SRC, 'securelock.js.tmpl');
 const BUCKET = 'etny-suite-v3';
@@ -219,7 +218,6 @@ function loadTemplate({ store = new Store(), env = {} } = {}) {
   const standIns = {
     ethers: ethersStandIn(chain),
     './chain_rpc': chainRpcStandIn,
-    './etny_crypto': cryptoStub,
     './swift_stream_service': class SwiftStreamService {
       constructor() { return store; }
     },

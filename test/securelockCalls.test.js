@@ -35,7 +35,7 @@ const util = require('util');
 const Module = require('module');
 const realEthers = require('ethers');
 const { notHeld, specJson } = require('./helpers/litvmCheckout');
-const { SRC, FIXED_START_EXEC_PATH, FIXED_START_MODULE, clockText, cryptoStub, freshModules, p384KeyPair, seedSecrets, secretsHeld, srcModules } = require('./helpers/securelock_app');
+const { SRC, FIXED_START_EXEC_PATH, FIXED_START_MODULE, clockText, freshModules, p384KeyPair, seedSecrets, secretsHeld, srcModules } = require('./helpers/securelock_app');
 const standin = require('./helpers/mlkem_standin');
 
 const answered = require(path.join(SRC, 'answered.js'));
@@ -475,7 +475,6 @@ function template({ store, chain = { calls: [] }, env = {}, rendered = RENDERED,
   const standIns = {
     ethers: ethersStandIn(chain),
     './chain_rpc': { provider: () => ({ getBlockNumber: async () => 100 }) },
-    './etny_crypto': cryptoStub,
     './mlkem': standin,
     './swift_stream_service': class SwiftStreamService { constructor() { return store; } },
     './self_sign': { generateCertFromMrEnclave() { throw new Error('no SGX report off the enclave'); } },

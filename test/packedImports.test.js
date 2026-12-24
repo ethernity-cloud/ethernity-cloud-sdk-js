@@ -138,6 +138,19 @@ test('every bin of package.json is a command of the package, a packed file that 
   assert.ok(!files.has('postinstall.js'));
 });
 
+test('the securelock\'s lock file, its build\'s scripts and the README of its key-gen module are packed files', { skip }, () => {
+  const files = new Set(packedFiles());
+  for (const file of [
+    'nodenithy/build/securelock/src/package-lock.json',
+    'nodenithy/build/securelock/src/package.json',
+    'nodenithy/build/securelock/scripts/binary-fs-build.sh',
+    'nodenithy/build/securelock/scripts/packages.js',
+    'nodenithy/build/securelock/scripts/README-keygen.md',
+  ]) {
+    assert.ok(files.has(file), `${file} is not packed`);
+  }
+});
+
 test('every relative import of a packed JavaScript file names a file of the package', { skip }, () => {
   const files = new Set(packedFiles());
   const imports = [];

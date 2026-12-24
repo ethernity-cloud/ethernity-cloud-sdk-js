@@ -28,7 +28,7 @@ const path = require('path');
 const vm = require('vm');
 const Module = require('module');
 const { notHeld, specJson } = require('./helpers/litvmCheckout');
-const { FIXED_START_EXEC_PATH, FIXED_START_MODULE, cryptoStub, freshModules, settle, seedSecrets, secretsHeld, srcModules } = require('./helpers/securelock_app');
+const { FIXED_START_EXEC_PATH, FIXED_START_MODULE, freshModules, settle, seedSecrets, secretsHeld, srcModules } = require('./helpers/securelock_app');
 const standin = require('./helpers/mlkem_standin');
 const { REGISTRY, VALIDATOR_REGISTRY, startKeySetChain } = require('./helpers/keySetChain');
 
@@ -38,6 +38,9 @@ const hybrid_kem = require(path.join(SRC, 'hybrid_kem.js'));
 const key_set = require(path.join(SRC, 'key_set.js'));
 const { trustedzoneKeySet } = require(path.join(SRC, 'trustedzone_key_set.js'));
 const answered = require(path.join(SRC, 'answered.js'));
+
+// The SHA-256 of a text, in hex: a checksum of a request's string.
+const sha256 = (text) => crypto.createHash('sha256').update(text).digest('hex');
 const call_revert = require(path.join(SRC, 'call_revert.js'));
 
 const handover = specJson('handover.json');
@@ -157,7 +160,6 @@ function loadTemplate({ keySetAnswer, validatorRegistry = '', sgxReport = null, 
   source = `${source.slice(0, start)}\nmodule.exports = { EtnySecureLock, reportFailure };\n`;
   const keySetCalls = [];
   const standIns = {
-    './etny_crypto': cryptoStub,
     './mlkem': mlkem,
     './swift_stream_service': class SwiftStreamService {},
     './self_sign': { generateCertFromMrEnclave() { throw new Error('no SGX report off the enclave'); } },
@@ -194,8 +196,8 @@ test.describe('the securelock\'s hand-over', { skip }, () => {
     app.loadOrderMetadata = async () => {
       app._metadata = {
         image_metadata: `v3:QmSecurelock:${TZ_NAME}`,
-        payload_metadata_obj: { has_checksum: true, checksum: cryptoStub.sha256('ecld.result("ran " + ecld.input)') },
-        input_metadata_obj: { has_checksum: true, checksum: cryptoStub.sha256('the input'), ipfs_hash: 'QmInput' },
+        payload_metadata_obj: { has_checksum: true, checksum: sha256('ecld.result("ran " + ecld.input)') },
+        input_metadata_obj: { has_checksum: true, checksum: sha256('the input'), ipfs_hash: 'QmInput' },
       };
       return true;
     };
@@ -437,7 +439,7 @@ test.describe('the securelock\'s hand-over', { skip }, () => {
     const { app, swift } = securelock({ seed });
     assert.equal(await app.answerHandover(), true);
     const payload = 'ecldTestSeek(); ecld.result("ran")';
-    app._metadata.payload_metadata_obj = { has_checksum: true, checksum: cryptoStub.sha256(payload) };
+    app._metadata.payload_metadata_obj = { has_checksum: true, checksum: sha256(payload) };
     const found = [];
     globalThis.ecldTestSeek = () => { found.push('asked', ...secretsHeld({ app, modules: srcModules() }, secrets)); };
     try {
@@ -550,8 +552,8 @@ test.describe('the mark of the program\'s start', { skip }, () => {
     app.wait = async (ms) => { clock.seconds += ms / 1000; };
     app._metadata = {
       image_metadata: `v3:QmSecurelock:${TZ_NAME}`,
-      payload_metadata_obj: { has_checksum: true, checksum: cryptoStub.sha256(payload) },
-      input_metadata_obj: { has_checksum: true, checksum: cryptoStub.sha256(input), ipfs_hash: 'QmInput' },
+      payload_metadata_obj: { has_checksum: true, checksum: sha256(payload) },
+      input_metadata_obj: { has_checksum: true, checksum: sha256(input), ipfs_hash: 'QmInput' },
       session,
     };
     let next = 0;

@@ -19,6 +19,8 @@ const LAS = 'registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-r
   + '@sha256:ef62f107aa9b8c72444b334e5f654b5c6728aa76f5a48bb2da63aa90d99f10c8';
 const REGISTRY_IMAGE = 'registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373';
 const SIGNED = '81a7f8e8' + '0'.repeat(56);
+// The securelock image's list of the packages its enclave's root holds.
+const PACKAGES = '/etny-securelock/node_modules/acorn 8.19.2\n/etny-securelock/node_modules/ethers 5.8.0\n';
 const REGISTRY = 'ecld-build-demo-registry';
 const READ = 'ecld-build-demo-read';
 const FORMAT = '{{range .RepoDigests}}{{println .}}{{end}}';
@@ -66,6 +68,7 @@ const machine = (extra = {}) => ({
   fails: null,
   interrupt: null,
   signed: SIGNED,
+  packages: PACKAGES,
   ...extra,
 });
 
@@ -113,6 +116,8 @@ const expected = (host, tree) => [
   ['run', '-d', '--name', REGISTRY, '-p', `${host}:5000`, REGISTRY_IMAGE],
   ['pull', TRUSTEDZONE],
   ['build', '--build-arg', `SCONE_NODE=${TRUSTEDZONE}`, '--build-arg', 'ENCLAVE_NAME_SECURELOCK=demo_SECURELOCK_V3_testnet_1', '-t', 'etny-securelock:latest', '.'],
+  ['rm', '-f', READ],
+  ['run', '--rm', '--name', READ, '--entrypoint', 'cat', 'etny-securelock:latest', '/securelock_packages.txt'],
   ['tag', 'etny-securelock:latest', `${host}/etny-securelock:latest`],
   ['push', `${host}/etny-securelock:latest`],
   ['inspect', `${host}/etny-securelock`, '--format', FORMAT],
@@ -132,4 +137,4 @@ const expected = (host, tree) => [
   ['rmi', `${host}/etny-las`, `${host}/etny-securelock`, `${host}/etny-trustedzone`],
 ];
 
-module.exports = { TRUSTEDZONE, LAS, REGISTRY_IMAGE, SIGNED, REGISTRY, READ, ENV_FILE, project, machine, build, envValue, portOf, expected };
+module.exports = { TRUSTEDZONE, LAS, REGISTRY_IMAGE, SIGNED, PACKAGES, REGISTRY, READ, ENV_FILE, project, machine, build, envValue, portOf, expected };

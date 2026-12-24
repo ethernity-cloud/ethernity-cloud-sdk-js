@@ -3,16 +3,34 @@
 # CLI (sconecuratedimages/node:node-22-alpine, the base the etny-nodenithy CI
 # builds the trustedzones on), the release the trustedzones, the LAS and the
 # CAS run. Its own enclave is replaced below: /lib/libbinary-fs.so is
-# overwritten and /usr/local/bin/node re-signed.
+# overwritten and /usr/local/bin/node re-signed. The stock node and the SCONE
+# cross compiler are named by their digests.
 ARG SCONE_NODE
 
-# The dependencies are plain JavaScript, installed with a stock node of the
-# same major version; no SCONE binary runs at build time.
-FROM node:22-alpine AS deps
+# The packages, plain JavaScript, installed with a stock node of the same
+# major version; no SCONE binary runs at build time. The securelock's are
+# the dependency tree of src/package-lock.json, each package by its version
+# and integrity hash. Where src/serverless holds a package.json (build.mjs
+# ends the build before docker runs where it holds no package-lock.json
+# beside it), the dApp's are the tree of its package-lock.json, its
+# devDependencies left out, installed after the securelock's.
+FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS deps
 
 COPY ./src /etny-securelock/
 WORKDIR /etny-securelock
-RUN npm install
+RUN npm ci
+RUN if [ -f serverless/package.json ]; then cd serverless && npm ci --omit=dev; fi
+
+# The dApp's backend loaded with the packages above, as the securelock loads
+# it (etny_exec.js): a module it requires that the image does not hold ends
+# the build here. No other stage takes a file of this one but the list of
+# the packages the enclave's root holds (scripts/packages.js), which the
+# image keeps as /securelock_packages.txt for ecld-build to print.
+FROM deps AS backend
+
+COPY scripts/packages.js /etny-securelock-build/packages.js
+RUN node -e "require('/etny-securelock/serverless/backend'); process.exit(0)"
+RUN node /etny-securelock-build/packages.js /etny-securelock /etny-securelock/serverless > /securelock_packages.txt
 
 FROM ${SCONE_NODE} AS release
 
@@ -21,9 +39,9 @@ FROM ${SCONE_NODE} AS release
 ENV SCONE_MODE=SIM
 ENV SCONE_LOG=DEBUG
 ENV ENCLAVE_NAME_SECURELOCK=__ENCLAVE_NAME_SECURELOCK__
-# "testnet_cas" or "testnet": the securelock self-signs from MR_ENCLAVE on a
-# testnet without a ValidatorRegistry, and takes its certificate from the CAS
-# otherwise.
+# "testnet_cas" or "testnet": the securelock takes its certificate from the
+# CAS where the build bakes a ValidatorRegistry, and self-signs from
+# MR_ENCLAVE on a testnet without one.
 ENV NETWORK_TYPE=__NETWORK_TYPE__
 ENV BUCKET_NAME=__BUCKET_NAME__
 ENV SMART_CONTRACT_ADDRESS=__SMART_CONTRACT_ADDRESS__
@@ -31,33 +49,36 @@ ENV IMAGE_REGISTRY_ADDRESS=__IMAGE_REGISTRY_ADDRESS__
 ENV RPC_URL=__RPC_URL__
 ENV CHAIN_ID=__CHAIN_ID__
 ENV VALIDATOR_REGISTRY_ADDRESS=__ETNY_VALIDATOR_REGISTRY_ADDRESS__
-# ESR (RFC §5.4): rendered by build.mjs to `ENV ESR_CONTRACT_ADDRESS=0x...` only
-# when ESR is enabled, and to nothing otherwise -- so non-ESR images keep exactly
-# the layer content (and MRENCLAVE) they had before ESR existed. The securelock
-# gates all ESR behaviour on this variable being non-empty.
+# build.mjs renders this line to `ENV ESR_CONTRACT_ADDRESS=0x...` where saved
+# state is on and to nothing otherwise. This stage is no part of the image:
+# the image's environment names no ESR_CONTRACT_ADDRESS.
 __ESR_ENV__
 
 RUN mkdir /binary-fs-dir
 
 COPY --from=deps /etny-securelock /etny-securelock/
-COPY scripts/* /etny-securelock/
+# The build's scripts, outside /etny-securelock, which the enclave's root
+# takes whole.
+COPY scripts/ /etny-securelock-build/
+# fixed-start/elf_needed.sh, which binary-fs-build.sh runs on the enclave's
+# root with this stage's file system, the bundled trustedzone's image as it
+# is, as the one it copies the libraries the root's ELF files need from.
+COPY fixed-start/ /fixed-start/
 
 WORKDIR /
 
-RUN ["chmod", "+x", "etny-securelock/binary-fs-build.sh"]
-RUN etny-securelock/binary-fs-build.sh
+RUN ["chmod", "+x", "/etny-securelock-build/binary-fs-build.sh"]
+RUN /etny-securelock-build/binary-fs-build.sh
 
 # binary-fs-build.sh made the binary-fs of /enclave-root, the enclave's files
-# and nothing else. The ELF files of that root with the libraries they need
-# (fixed-start/elf_needed.sh) and the digest of the root for the fixed
-# start's file tree check (fixed-start/tree_digest.sh, the last step that
-# reads the root) are written beside the binary-fs: the header goes to the
-# cross compiler stage with /binary-fs-dir, the two listings with it.
-COPY fixed-start/ /fixed-start/
-RUN bash /fixed-start/elf_needed.sh /enclave-root /binary-fs-dir/fixed_start_elf.txt
+# and nothing else, and wrote the listing of its ELF files beside it. The
+# digest of the root for the fixed start's file tree check
+# (fixed-start/tree_digest.sh, the last step that reads the root) is written
+# beside the binary-fs too: the header goes to the cross compiler stage with
+# /binary-fs-dir, the two listings with it.
 RUN bash /fixed-start/tree_digest.sh /enclave-root /binary-fs-dir/fixed_start_tree.h /binary-fs-dir/fixed_start_tree.txt
 
-FROM registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/sconecuratedimages/crosscompilers:alpine-scone6.0.7 as build
+FROM registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/sconecuratedimages/crosscompilers:alpine-scone6.0.7@sha256:49e8663ce951fe76e4b3d5e1264fd15a85bc80c23e3a9624b03a1525c0ac06b0 as build
 
 COPY --from=release /binary-fs-dir /.
 # The fixed start (fixed-start/fixed_start.c, with the securelock's argument
@@ -74,18 +95,28 @@ COPY fixed-start/ /fixed-start/
 
 RUN scone gcc ./binary_fs_blob.s -O2 -fPIC -DFIXED_START_SESSION='"__ENCLAVE_NAME_SECURELOCK__"' -include /fixed-start/securelock.h -include /fixed_start_tree.h -DFIXED_START_JITLESS=__FIXED_START_JITLESS__ /fixed-start/fixed_start.c ./libbinary_fs_template.a -shared -o /libbinary-fs.so
 
-FROM ${SCONE_NODE}
-
-COPY --from=build /libbinary-fs.so /lib/libbinary-fs.so
+# The enclave's signing key, made in a stage of its own.
+FROM ${SCONE_NODE} AS signing-key
 
 RUN openssl genrsa -3 -out /enclave-key.pem 3072
 
-# SCONE runtime env. These MUST match the enclave-creation params passed to
-# scone-signer below (SCONE embeds defaults for anything not signed explicitly;
-# any drift makes SCONE recompute + debug re-sign the enclave at load, which CAS
-# rejects on mainnet). Values mirror the publish/run docker-compose securelock
-# service (SCONE_HEAP as build.mjs's MEMORY_TO_ALLOCATE, SCONE_STACK=4M,
-# dlopen=1, extensions=libbinary-fs).
+# The signing stage: the bundled trustedzone's image, the extension and the
+# key, with the runtime's environment, and the signer. The image holds no
+# layer of this stage: the final stage below takes from it the extension the
+# signer ran with and the node it signed, never the key.
+FROM ${SCONE_NODE} AS signing
+
+COPY --from=build /libbinary-fs.so /lib/libbinary-fs.so
+COPY --from=signing-key /enclave-key.pem /enclave-key.pem
+
+# The SCONE runtime's environment, the same in this stage and in the image.
+# The signer runs with --env and its enclave-creation parameters equal to
+# these values: scone-signer embeds SCONE's defaults for anything not signed
+# explicitly, and a drift makes SCONE recompute the measurement and re-sign
+# the enclave as debug at its load, which the CAS refuses. They are the
+# publish's and the run's docker-compose securelock service's (SCONE_HEAP as
+# build.mjs's MEMORY_TO_ALLOCATE, SCONE_STACK=4M, dlopen=1,
+# extensions=libbinary-fs).
 ENV SCONE_HEAP=__MEMORY_TO_ALLOCATE__
 ENV SCONE_STACK=4M
 ENV SCONE_ALLOW_DLOPEN=1
@@ -94,9 +125,24 @@ ENV SCONE_LOG=DEBUG
 
 # Rendered by build.mjs. Signs the EXECUTED binary (/usr/local/bin/node -- the
 # ENTRYPOINT and the run/publish compose command both run /usr/local/bin/node).
-# A CAS-provisioned securelock (mainnet, or a testnet with a SessionRegistry) is
-# signed --production; a self-signing testnet one is signed debug.
+# A securelock whose CAS provisions it (a network with a SessionRegistry) is
+# signed --production; a self-signing one is signed debug.
 __SCONE_SIGN__
+
+# The image: the bundled trustedzone's image, the extension and the signed
+# node from the signing stage, the list of the packages the enclave's root
+# holds, and the runtime's environment.
+FROM ${SCONE_NODE}
+
+COPY --from=signing /lib/libbinary-fs.so /lib/libbinary-fs.so
+COPY --from=signing /usr/local/bin/node /usr/local/bin/node
+COPY --from=backend /securelock_packages.txt /securelock_packages.txt
+
+ENV SCONE_HEAP=__MEMORY_TO_ALLOCATE__
+ENV SCONE_STACK=4M
+ENV SCONE_ALLOW_DLOPEN=1
+ENV SCONE_EXTENSIONS_PATH=/lib/libbinary-fs.so
+ENV SCONE_LOG=DEBUG
 
 # Record the SIGNED MRENCLAVE so publish (run.js) can assert, for a
 # CAS-provisioned securelock, that the runtime enclave measurement matches what
@@ -105,8 +151,6 @@ __SCONE_SIGN__
 # rejects it. Capture to a file first: piping scone-signer into `head` kills it
 # with SIGPIPE (exit 141) under buildkit's pipefail shell.
 __SIGNED_MRENCLAVE__
-
-RUN rm -rf /enclave-key.pem
 
 # The node flags (build.mjs NODE_FLAGS) are also the CAS session's command and
 # the published .env's SECURELOCK_NODE_FLAGS; the composes run this ENTRYPOINT.
