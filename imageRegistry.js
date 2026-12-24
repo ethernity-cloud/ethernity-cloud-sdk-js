@@ -25,20 +25,19 @@ const { isRevert, revertReason } = require('./revert.js');
 const { seedingOpen, seedingRefusal } = require('./registrySeeding.js');
 const { EPC_SETTING, epcUnitsOfSetting, recordEpcNeed } = require('./registryEpc.js');
 const registryKeySet = require('./registryKeySet.js');
+const { keyRefusal } = require('./privateKey.js');
 
 const REGISTRY_ABI = JSON.parse(fs.readFileSync(path.join(__dirname, 'nodenithy', 'run', 'image_registry.abi'), 'utf8'));
 
 // A private key given with or without its 0x prefix, with it.
 const keyOf = (privateKey) => (privateKey.startsWith('0x') ? privateKey : `0x${privateKey}`);
 
-// "OK" where `privateKey` is a private key, else why it is none.
+// "OK" where `privateKey`, the value of PRIVATE_KEY, is a private key of the
+// form privateKey.js holds a key to, else the one sentence that refuses it,
+// which holds nothing of the value. No library is handed the value to tell
+// it.
 function keyCheck(privateKey) {
-  try {
-    new ethers.Wallet(keyOf(privateKey));
-    return 'OK';
-  } catch (e) {
-    return e.toString();
-  }
+  return keyRefusal('PRIVATE_KEY', privateKey) || 'OK';
 }
 
 // REWARD_ADDRESS of `env`: where the image's developer fee is paid when not
@@ -56,8 +55,12 @@ function rewardAddressFromEnv(env) {
 
 class ImageRegistry {
   // The image registry of `row`, signing with `privateKey` (a random wallet
-  // where none is given), read and written through the row's RPC.
+  // where none is given), read and written through the row's RPC. A key
+  // that is given and is no private key (keyCheck) throws its sentence
+  // before anything is built.
   constructor(row, privateKey) {
+    const refused = privateKey ? keyCheck(privateKey) : 'OK';
+    if (refused !== 'OK') throw new Error(refused);
     this.row = row;
     this.address = row.imageRegistry;
     this.provider = new ethers.providers.JsonRpcProvider({ url: row.rpcUrl, timeout: 30000 });
@@ -213,21 +216,19 @@ function rowOfCommand(networkName, projectName, env) {
 }
 
 // The command line of run/image_registry.js: `argv` its arguments, `env`
-// its environment. Ends the process with the action's status.
+// its environment. Ends the process with the action's status. A PRIVATE_KEY
+// that is set and is no private key ends it with status 1 and the sentence
+// keyCheck gives, before any read.
 async function main(argv, env) {
   const [networkName, projectName, version, action] = argv;
   const privateKey = env.PRIVATE_KEY || '';
-  if (action === 'validateAddress') {
-    if (privateKey) console.log(keyCheck(privateKey));
-    process.exit(0);
-  }
   const row = rowOfCommand(networkName, projectName, env);
   if (row === null) process.exit(1);
-  const imageRegistry = new ImageRegistry(row, privateKey);
-  const registryAddress = imageRegistry.address;
-  // stderr: callers read an action's result from stdout.
-  console.error('imageRegistryAddress: ', registryAddress);
   try {
+    const imageRegistry = new ImageRegistry(row, privateKey);
+    const registryAddress = imageRegistry.address;
+    // stderr: callers read an action's result from stdout.
+    console.error('imageRegistryAddress: ', registryAddress);
     // The certificate of the newest certified image of the trustedzone name.
     if (action === 'getTrustedZoneCert') {
       try {
@@ -383,7 +384,7 @@ async function main(argv, env) {
       console.log(`Image: '${projectName}' is available on the ${row.name} blockchain.`);
       process.exit(0);
     }
-    if (privateKey && keyCheck(privateKey) === 'OK' && imageRegistry.acct.address.toLowerCase() !== nameOwner.toLowerCase()) {
+    if (privateKey && imageRegistry.acct.address.toLowerCase() !== nameOwner.toLowerCase()) {
       console.log(`!!! Image: '${projectName}' is owned by '${nameOwner}'.\nYou are not the account holder of the image.\nPlease change the project name and try again.\n`);
       process.exit(1);
     }

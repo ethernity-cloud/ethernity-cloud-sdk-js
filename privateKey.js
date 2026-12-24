@@ -72,25 +72,32 @@ function decryptPrivateKey(encrypted, password) {
   }
 }
 
+// Whether `privateKey` is a private key: 64 hex digits, with or without 0x
+// before them, of a secp256k1 scalar of 1 to the group order less 1. No
+// library is handed the value to tell it.
+function usable(privateKey) {
+  const text = String(privateKey);
+  const hex = text.startsWith('0x') ? text : `0x${text}`;
+  return /^0x[0-9a-fA-F]{64}$/.test(hex) && BigInt(hex) !== 0n && BigInt(hex) < SECP256K1_N;
+}
+
+// The one sentence that refuses the value of the variable `name` as a
+// private key: it names the variable and the form, and holds nothing of the
+// value, not its length either.
+const notAKey = (name) => `${name} is not a private key: 64 hex digits, with or without 0x before them, `
+  + 'of a secp256k1 scalar from 1 to the group order less 1.';
+
+// null where `privateKey` is a private key (usable), else the sentence that
+// refuses it as the value of `name` (notAKey).
+const keyRefusal = (name, privateKey) => (usable(privateKey) ? null : notAKey(name));
+
 // The checksummed address of a private key given with or without its 0x
 // prefix. Throws, without quoting the key, for anything else.
 function walletAddress(privateKey) {
+  if (!usable(privateKey)) throw new Error('not a secp256k1 private key');
   const text = String(privateKey);
-  const hex = text.startsWith('0x') ? text : `0x${text}`;
-  if (!/^0x[0-9a-fA-F]{64}$/.test(hex) || BigInt(hex) === 0n || BigInt(hex) >= SECP256K1_N) {
-    throw new Error('not a secp256k1 private key');
-  }
-  return computeAddress(hex);
+  return computeAddress(text.startsWith('0x') ? text : `0x${text}`);
 }
-
-const usable = (privateKey) => {
-  try {
-    walletAddress(privateKey);
-    return true;
-  } catch (e) {
-    return false;
-  }
-};
 
 // The variables the .env file `file` sets, as dotenv reads them; none when
 // there is no such file.
@@ -247,14 +254,25 @@ async function enterKey(deps) {
 // stored as ENC_PRIVATE_KEY and WALLET_ADDRESS.
 // 'run': PRIVATE_KEY, else ECLD_PRIVATE_KEY; else ENC_PRIVATE_KEY, decrypted.
 //
+// A variable that is empty is one that is not set. A PRIVATE_KEY, and on
+// 'run' an ECLD_PRIVATE_KEY, that is set and is no private key (usable) ends
+// the command with KeyError(2) over the sentence notAKey gives of its name.
 // Nothing is written but ENC_PRIVATE_KEY and WALLET_ADDRESS, and no line
-// printed, question asked or error thrown holds the key.
+// printed, question asked or error thrown holds the key or a value given
+// for it.
 async function resolvePrivateKey(command, deps) {
   if (command !== 'publish' && command !== 'run') throw new TypeError(`unknown command ${command}`);
   const { env = {}, file = {}, log = () => {} } = deps;
   const all = { isTTY: false, prompt: null, promptHidden, writeEnv: null, ...deps, env, file, log };
   const fromEnv = (name) => Object.prototype.hasOwnProperty.call(env, name);
   const value = (name) => String((fromEnv(name) ? env[name] : file[name]) || '').trim();
+  // The value of `name`, refused where it is set and is no private key.
+  const held = (name) => {
+    const plain = value(name);
+    const refused = plain ? keyRefusal(name, plain) : null;
+    if (refused !== null) throw new KeyError(2, refused);
+    return plain;
+  };
 
   if (command === 'publish') {
     const given = String(env.ECLD_PRIVATE_KEY || '').trim();
@@ -263,13 +281,13 @@ async function resolvePrivateKey(command, deps) {
       if (env.ECLD_KEY_PASSWORD) storeKey(all, given, env.ECLD_KEY_PASSWORD, walletAddress(given));
       return given;
     }
-    const plain = value('PRIVATE_KEY');
+    const plain = held('PRIVATE_KEY');
     if (plain) {
       if (!fromEnv('PRIVATE_KEY')) log(PLAINTEXT_NOTICE);
       return plain;
     }
   } else {
-    const plain = value('PRIVATE_KEY') || value('ECLD_PRIVATE_KEY');
+    const plain = held(value('PRIVATE_KEY') ? 'PRIVATE_KEY' : 'ECLD_PRIVATE_KEY');
     if (plain) return plain;
   }
 
@@ -289,6 +307,7 @@ module.exports = {
   PLAINTEXT_NOTICE,
   decryptPrivateKey,
   encryptPrivateKey,
+  keyRefusal,
   promptHidden,
   readEnvFile,
   resolvePrivateKey,

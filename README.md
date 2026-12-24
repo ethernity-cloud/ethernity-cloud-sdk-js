@@ -286,7 +286,11 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   publish without a terminal that has neither a key nor the password of the
   stored one exits 2 before it reaches the chain. `PRIVATE_KEY` of the
   environment or of `.env` is used as given, after `ECLD_PRIVATE_KEY` and
-  before `ENC_PRIVATE_KEY`; ecld-publish writes no `PRIVATE_KEY` line, and
+  before `ENC_PRIVATE_KEY`, where it is a private key: 64 hex digits, with or
+  without `0x` before them, of a secp256k1 scalar. Any other value that is
+  set ends the publish with status 2 and one sentence that names
+  `PRIVATE_KEY` and that form and holds nothing of the value; an empty one is
+  one that is not set. ecld-publish writes no `PRIVATE_KEY` line, and
   when it reads one from `.env` it prints that the key is stored there in
   plain text: remove the line and publish again to store it encrypted. With
   a forgotten password, remove `ENC_PRIVATE_KEY` and `WALLET_ADDRESS` from
@@ -365,7 +369,10 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   `.env`, decrypted with `ECLD_KEY_PASSWORD` of the environment or with the
   password asked on the terminal. A stored key that cannot be decrypted (no
   terminal and no `ECLD_KEY_PASSWORD`, or a wrong `ECLD_KEY_PASSWORD`) exits
-  2, no key at all exits 1, both before the order is submitted. Resources
+  2, and so does a `PRIVATE_KEY` or `ECLD_PRIVATE_KEY` that is no private key
+  (64 hex digits, `0x` before them or not), with the sentence that names the
+  variable and holds nothing of the value; no key at all exits 1, all before
+  the order is submitted. Resources
   are tunable with `--task-price`/`--cpu`/`--memory`/`--storage`/`--bandwidth`/`--validators`;
   `--task-price` is in ECLD and may be fractional (`--task-price 2.5`), and a
   value that is not a non-negative number is a usage error (exit 2). The

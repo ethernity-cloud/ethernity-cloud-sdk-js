@@ -1,7 +1,6 @@
 const fs = require('fs');
 const readline = require('readline');
-const { execSync, spawn } = require('child_process');
-const path = require('path');
+const { spawn } = require('child_process');
 // The environment publish.js was started with, before dotenv adds the
 // variables of .env to process.env.
 const startEnv = { ...process.env };
@@ -67,16 +66,13 @@ async function prompt(question) {
     // network ends the publish before a key is asked for or read.
     const row = await requireNetwork(process.env);
     const { PROJECT_NAME, BLOCKCHAIN_NETWORK, DEVELOPER_FEE, SERVICE_TYPE } = process.env;
-    const scriptPath = path.resolve(__dirname, 'nodenithy/run/image_registry.js');
     process.env.NODE_NO_WARNINGS = 1
-    // image_registry.js reads the wallet's key from PRIVATE_KEY in its
-    // environment, never from its command line.
-    const registry = (args, privateKey) => execSync(`node ${scriptPath} ${args}`,
-        { env: { ...process.env, PRIVATE_KEY: privateKey } }).toString().trim();
-    let result = '';
     const isTTY = Boolean(process.stdin.isTTY);
     // ECLD_PRIVATE_KEY, PRIVATE_KEY, the ENC_PRIVATE_KEY of .env decrypted,
-    // or a key entered here and stored encrypted (privateKey.js).
+    // or a key entered here and stored encrypted (privateKey.js), each held
+    // to the form of a private key before any library is handed it: a value
+    // of another form ends the publish with the sentence that refuses it,
+    // which holds nothing of the value.
     let privateKey;
     try {
         privateKey = await resolvePrivateKey('publish', {
@@ -88,22 +84,6 @@ async function prompt(question) {
         if (e.message) console.log(e.message);
         process.exit(e.exitCode);
     }
-    // The key when image_registry.js accepts it, else one entered on the
-    // terminal until it does.
-    const validated = async (key) => {
-        result = registry('"" "" "" "validateAddress"', key);
-        while (result !== 'OK') {
-            console.log(result);
-            if (!isTTY) {
-                console.log('The private key is not valid and there is no terminal to enter another.');
-                process.exit(2);
-            }
-            key = await prompt('Invalid private key. Please enter a valid private key: ');
-            result = registry('"" "" "" "validateAddress"', key);
-        }
-        return key;
-    };
-    privateKey = await validated(privateKey);
     const wallet = new ethers.Wallet(privateKey.startsWith('0x') ? privateKey : `0x${privateKey}`);
     const provider = new ethers.providers.JsonRpcProvider({ url: row.rpcUrl, timeout: 30000 });
     // The publisher's fee, in percent of each task's base price: PoX adds it

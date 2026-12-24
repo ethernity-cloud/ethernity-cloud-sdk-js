@@ -6,10 +6,9 @@
 // PRIVATE_KEY, and each spawn of a run.js passes { ...process.env,
 // PRIVATE_KEY: privateKey } as its environment. publish.js is then run in a
 // scratch project with stdin not a terminal and test/helpers/
-// fake_publish_children.js preloaded, so no child process starts: the
-// image_registry.js actions before the runner are answered as for a funded
-// key, and the start of the runner is printed with the SHA-256 of the
-// PRIVATE_KEY of its environment.
+// fake_publish_children.js preloaded, so no child process starts: publish.js
+// runs no command before its runner, and the start of the runner is printed
+// with the SHA-256 of the PRIVATE_KEY of its environment.
 'use strict';
 
 const test = require('node:test');
@@ -122,7 +121,7 @@ test('publish.js: PRIVATE_KEY of the environment reaches the runner and .env is 
   assert.equal(r.envFile, PROJECT);
   assert.ok(!r.stdout.includes(PLAINTEXT_NOTICE));
   assert.match(r.stdout, /Using PROJECT_NAME, BLOCKCHAIN_NETWORK, DEVELOPER_FEE from \.env/);
-  assert.match(r.stderr, new RegExp(`^execSync validateAddress PRIVATE_KEY ${KEY_DIGEST}$`, 'm'));
+  assert.doesNotMatch(r.stderr, /^execSync/m);
   assert.match(r.stdout, new RegExp(`^spawn node \\./node_modules/@ethernity-cloud/sdk-js/nodenithy/run\\.js PRIVATE_KEY ${KEY_DIGEST}$`, 'm'));
 });
 

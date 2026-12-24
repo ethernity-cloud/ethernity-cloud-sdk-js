@@ -25,6 +25,7 @@ const { ethers } = require('ethers');
 const { isRevert, revertReason } = require('../revert.js');
 const fees = require('../fees.js');
 const { untilCurrent } = require('../registration.js');
+const { keyRefusal } = require('../privateKey.js');
 
 // The forms of a SessionRegistry's `rules`, numbered as its RULES_FORM()
 // numbers them.
@@ -175,8 +176,12 @@ async function pinBody(ipfsApiUrl, body, token = '') {
 
 // The registry at `registryAddress` in rules form `form`, signing with `key`
 // when one is given. The calls of `latest`, `record` and `linkImage` are the
-// same in both forms.
+// same in both forms. A key, the publish's PRIVATE_KEY, that is given and is
+// no private key throws the sentence privateKey.js refuses it with, before
+// anything is built.
 function contract(rpcUrl, registryAddress, key, form = FLAT_FORM) {
+  const refused = key ? keyRefusal('PRIVATE_KEY', key) : null;
+  if (refused !== null) throw new Error(refused);
   const provider = new ethers.providers.JsonRpcProvider({ url: rpcUrl, timeout: 30000 });
   const signer = key ? new ethers.Wallet(key.startsWith('0x') ? key : `0x${key}`, provider) : provider;
   return new ethers.Contract(registryAddress, abiOf(form), signer);
