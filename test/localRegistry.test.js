@@ -7,10 +7,9 @@
 // a tree serving another securelock, and the removal of the publish's
 // containers on every exit. No docker and no network: the docker client and
 // the readiness probe are replaced, and the readiness deadline runs on mocked
-// timers; run.js and pynithy/build.mjs are read as text, since they run the
-// publish and the build when loaded (localKubo.test.js drives the
-// interruption they wire up; buildRun.test.js runs nodenithy/build.mjs under
-// a docker stand-in).
+// timers; run.js is read as text, since it runs the publish when loaded
+// (localKubo.test.js drives the interruption it wires up; buildRun.test.js
+// and buildRunPynithy.test.js run each build under a docker stand-in).
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -296,13 +295,3 @@ for (const runner_ of ['nodenithy', 'pynithy']) {
     assert.doesNotMatch(src, /'localhost:5000\/etny-trustedzone'/, 'the trustedzone is read from the tree, not from the machine\'s registry');
   });
 }
-
-test('pynithy/build.mjs records the securelock it pushed to localhost:5000 in .env right after the push, read by buildDocker.js', () => {
-  const src = fs.readFileSync(path.join(ROOT, 'pynithy', 'build.mjs'), 'utf8');
-  const push = src.indexOf("runCommand('docker push localhost:5000/etny-securelock');");
-  const record = src.indexOf("pushed = buildDocker.pushedImage(process.env.PROJECT_NAME, 'localhost:5000/etny-securelock', 'etny-securelock:latest', 'securelock');");
-  assert.ok(push > 0 && record > push);
-  assert.ok(src.indexOf("writeEnv('SECURELOCK_IMAGE_DIGEST', pushed.digest);") > record);
-  assert.ok(src.indexOf("writeEnv('MRENCLAVE_SECURELOCK_SIGNED', pushed.signed);") > record);
-  assert.ok(src.indexOf("process.chdir('..')", push) > record, 'recorded before the build leaves the securelock directory');
-});

@@ -169,7 +169,7 @@ test('a build takes the cut\'s row whole: its trustedzone, tag, chain, contracts
   const flags = ['--max-old-space-size=512'];
   const values = (env) => dockerfileValues(buildTarget(env, 'Nodenithy'), { enclaveName: 'demo_SECURELOCK_V3_testnet_2', memory: '1024M', nodeFlags: flags });
   assert.deepEqual(values({ BLOCKCHAIN_NETWORK: 'Bloxberg_Testnet' }), {
-    enclaveName: 'demo_SECURELOCK_V3_testnet_2', networkType: 'testnet_cas', bucket: 'etny-nodenithy-testnet-pox20-v3',
+    enclaveName: 'demo_SECURELOCK_V3_testnet_2', networkType: 'testnet_cas', trustedZoneImage: 'etny-nodenithy-testnet-pox20', bucket: 'etny-nodenithy-testnet-pox20-v3',
     smartContractAddress: BLOXBERG.pox, imageRegistryAddress: BLOXBERG.imageRegistry, rpcUrl: BLOXBERG.rpcUrl, chainId: 8995,
     validatorRegistryAddress: BLOXBERG.validatorRegistry, esrEnvBlock: '', memory: '1024M', nodeFlags: flags, production: true,
   });

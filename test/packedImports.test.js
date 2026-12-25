@@ -17,6 +17,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { Parser } = require('acorn');
@@ -38,15 +39,15 @@ const STAGED_BESIDE = {
   'local/esr_local.js': 'nodenithy/build/securelock/src/esr_local.js'
 };
 
-// npm run with `args` from the package's root: npm's CLI script under this
-// node when npm_execpath names it, else the npm command on PATH through the
-// shell. The arguments are this file's own literals.
-const runNpm = (args) => {
+// npm run with `args` from the package's root `cwd`: npm's CLI script under
+// this node when npm_execpath names it, else the npm command on PATH through
+// the shell. The arguments are this file's own literals.
+const runNpm = (args, cwd = root) => {
   const cli = process.env.npm_execpath;
   if (cli && /^npm-cli\.[cm]?js$/.test(path.basename(cli))) {
-    return spawnSync(process.execPath, [cli, ...args], { cwd: root, encoding: 'utf8' });
+    return spawnSync(process.execPath, [cli, ...args], { cwd, encoding: 'utf8' });
   }
-  return spawnSync(['npm', ...args].join(' '), { cwd: root, encoding: 'utf8', shell: true });
+  return spawnSync(['npm', ...args].join(' '), { cwd, encoding: 'utf8', shell: true });
 };
 
 // Why npm cannot be run here, on one line, or null when `npm --version`
@@ -58,9 +59,10 @@ const npmUnavailable = () => {
   return (probe.stderr || probe.stdout || '').replace(/\s+/g, ' ').trim() || `exit status ${probe.status}`;
 };
 
-// The paths npm pack lists, from the package's root with forward slashes.
-const packedFiles = () => {
-  const packed = runNpm(['pack', '--dry-run', '--json', '--ignore-scripts']);
+// The paths npm pack lists of the package at `cwd`, from its root with
+// forward slashes.
+const packedFiles = (cwd = root) => {
+  const packed = runNpm(['pack', '--dry-run', '--json', '--ignore-scripts'], cwd);
   assert.equal(packed.status, 0, packed.stderr);
   return JSON.parse(packed.stdout)[0].files.map((file) => file.path);
 };
@@ -170,6 +172,25 @@ test('the Pynithy securelock\'s list of packages and its suite-2, bounded-read a
   assert.ok(files.has('pynithy/run/etny-securelock-test.yaml.tpl'));
 });
 
+test('a staged directory a Pynithy build left is no packed file: package.json\'s files leave pynithy/build/staged out', { skip }, (t) => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  assert.ok(manifest.files.includes('!pynithy/build/staged/**'));
+  // The package's files copied into a scratch folder, with the files a build
+  // ended by a kill leaves in its staged directory.
+  const copy = fs.mkdtempSync(path.join(os.tmpdir(), 'ecld-packed-'));
+  t.after(() => fs.rmSync(copy, { recursive: true, force: true }));
+  for (const entry of [...manifest.files.filter((f) => !f.startsWith('!')).map((f) => f.replace(/\/\*$/, '')), 'package.json']) {
+    fs.cpSync(path.join(root, entry), path.join(copy, entry), { recursive: true });
+  }
+  for (const file of ['Dockerfile', 'requirements.txt', 'template/securelock.py.tmpl', 'src/serverless/backend.py']) {
+    fs.mkdirSync(path.dirname(path.join(copy, 'pynithy', 'build', 'staged', file)), { recursive: true });
+    fs.writeFileSync(path.join(copy, 'pynithy', 'build', 'staged', file), 'left by a build\n');
+  }
+  const files = packedFiles(copy);
+  assert.ok(files.includes('pynithy/build.mjs') && files.includes('pynithy/build/securelock/requirements.txt'));
+  assert.deepEqual(files.filter((file) => file.startsWith('pynithy/build/staged')), []);
+});
+
 test('the local emulation of the state registry is a packed file outside the securelock\'s sources, staged beside them', { skip }, () => {
   const files = new Set(packedFiles());
   assert.ok(files.has('local/esr_local.js'));
@@ -223,7 +244,9 @@ test('every relative import of a packed JavaScript file names a file of the pack
   assert.ok(has('nodenithy/build.mjs', '../payloadLint.mjs'));
   assert.ok(has('nodenithy/build.mjs', '../buildDocker.js'));
   assert.ok(has('nodenithy/build.mjs', '../serverlessFiles.js'));
-  assert.ok(has('pynithy/build.mjs', '../buildDocker.js'));
+  for (const specifier of ['../buildDocker.js', '../serverlessFiles.js', '../localRegistry.js', './securelockDockerfile.js', './pythonBackend.js']) {
+    assert.ok(has('pynithy/build.mjs', specifier), specifier);
+  }
   assert.ok(has('nodenithy/build/securelock/src/etny_exec.js', './serverless/backend'));
   const unresolved = imports
     .filter(([file, specifier]) => resolved(files, file, specifier) === null)

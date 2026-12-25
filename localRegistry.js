@@ -2,10 +2,10 @@
 // the project's own, published on the loopback interface at a port free
 // there.
 //
-// ecld-build of a Nodenithy project pushes the securelock, the trustedzone
-// and, on every network but an -unsafe one, the LAS into a registry of its
-// own (`ecld-build-<project>-registry`, its storage a volume of the
-// container's own) and copies that registry's storage out as
+// ecld-build, of a Nodenithy and of a Pynithy project, pushes the securelock,
+// the trustedzone and, on every network but an -unsafe one, the LAS into a
+// registry of its own (`ecld-build-<project>-registry`, its storage a volume
+// of the container's own) and copies that registry's storage out as
 // <project>/registry, the image tree the publish uploads and registers. The
 // publish measures the enclave from that tree: it runs a registry of its own
 // (`ecld-registry-<project>`) with the tree mounted read-only, and renders

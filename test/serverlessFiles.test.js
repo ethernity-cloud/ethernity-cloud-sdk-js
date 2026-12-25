@@ -1,5 +1,7 @@
-// What ecld-build of a Nodenithy project bakes of src/serverless into the
-// securelock's image, which is published (serverlessFiles.js): every file and
+// What ecld-build, of a Nodenithy and of a Pynithy project, bakes of
+// src/serverless into the securelock's image, which is published
+// (serverlessFiles.js): a directory whose name the build gives as no entry
+// (the Pynithy build's __pycache__) neither listed nor copied, every file and
 // link it bakes is printed, a hidden one among them; a .env* or key file
 // (*.pem, *.key, *.p12, id_*) and a link that leads out of src/serverless end
 // the build unless ECLD_BAKE names them, and a name ECLD_BAKE holds that is
@@ -269,34 +271,70 @@ test('the entries are read depth first in name order without following a link', 
   ]);
 });
 
-test('the build prints the files it bakes, and a refusal ends it with status 1 before it copies anything or runs docker', (t) => {
-  const p = h.project(t);
-  if (!p) return;
-  put(p.serverless, '.settings');
-  put(p.serverless, 'server.pem', 'a value of the developer\'s\n');
-  const refused = h.build(p, h.machine());
-  assert.equal(refused.status, 1, refused.out + refused.err);
-  assert.deepEqual(refused.err.split(/\r?\n/).filter(Boolean), [NAMED_HEAD, '       src/serverless/server.pem (a .env* or key file)', ...NAMED_TAIL]);
-  assert.deepEqual(refused.log, []);
-  assert.ok(!fs.existsSync(p.context));
-  const named = h.build(p, h.machine(), { ECLD_BAKE: 'server.pem' });
-  assert.equal(named.status, 0, named.out + named.err);
-  const out = named.out.split(/\r?\n/);
-  const at = out.indexOf(BAKED_HEAD);
-  assert.ok(at >= 0, named.out);
-  assert.deepEqual(out.slice(at + 1, at + 4), ['\t   src/serverless/.settings', '\t   src/serverless/backend.js', '\t   src/serverless/server.pem']);
-  assert.deepEqual(named.state.contexts, [['.settings', 'backend.js', 'server.pem']]);
-});
+// Each road's template's src/serverless, the files of its build's context.
+const TEMPLATE_FILES = {
+  Nodenithy: ['backend.js'],
+  Pynithy: ['Dockerfile.serverless', '__init__.py', 'backend.py', 'requirements.txt'],
+};
 
-test('src/serverless/.env ends the build whatever ECLD_BAKE names', (t) => {
-  const p = h.project(t);
-  if (!p) return;
-  put(p.serverless, '.env', 'KEY=1\n');
-  const r = h.build(p, h.machine(), { ECLD_BAKE: '.env' });
-  assert.equal(r.status, 1);
-  assert.equal(r.err.split(/\r?\n/)[0], 'ERROR: src/serverless holds a file named .env or .env.<name>:');
-  assert.ok(r.err.includes('       src/serverless/.env\n'));
-  assert.deepEqual(r.log, []);
+for (const road of ['Nodenithy', 'Pynithy']) {
+  test(`${road}: the build prints the files it bakes, and a refusal ends it with status 1 before it copies anything or runs docker`, (t) => {
+    const p = h.project(t, road);
+    if (!p) return;
+    put(p.serverless, '.settings');
+    put(p.serverless, 'server.pem', 'a value of the developer\'s\n');
+    const refused = h.build(p, h.machine());
+    assert.equal(refused.status, 1, refused.out + refused.err);
+    assert.deepEqual(refused.err.split(/\r?\n/).filter(Boolean), [NAMED_HEAD, '       src/serverless/server.pem (a .env* or key file)', ...NAMED_TAIL]);
+    assert.deepEqual(refused.log, []);
+    assert.ok(!fs.existsSync(p.context));
+    const named = h.build(p, h.machine({ packages: road === 'Pynithy' ? h.PIP_PACKAGES : h.PACKAGES }), { ECLD_BAKE: 'server.pem' });
+    assert.equal(named.status, 0, named.out + named.err);
+    const files = ['.settings', ...TEMPLATE_FILES[road], 'server.pem'];
+    const out = named.out.split(/\r?\n/);
+    const at = out.indexOf(BAKED_HEAD);
+    assert.ok(at >= 0, named.out);
+    assert.deepEqual(out.slice(at + 1, at + 1 + files.length), files.map((name) => `\t   src/serverless/${name}`));
+    // Every build of the road read src/serverless as it is in its context.
+    assert.ok(named.state.contexts.length > 0);
+    for (const context of named.state.contexts) assert.deepEqual(context, files);
+  });
+
+  test(`${road}: src/serverless/.env ends the build whatever ECLD_BAKE names`, (t) => {
+    const p = h.project(t, road);
+    if (!p) return;
+    put(p.serverless, '.env', 'KEY=1\n');
+    const r = h.build(p, h.machine(), { ECLD_BAKE: '.env' });
+    assert.equal(r.status, 1);
+    assert.equal(r.err.split(/\r?\n/)[0], 'ERROR: src/serverless holds a file named .env or .env.<name>:');
+    assert.ok(r.err.includes('       src/serverless/.env\n'));
+    assert.deepEqual(r.log, []);
+  });
+}
+
+test('a directory whose name the build gives as no entry is neither listed nor copied; a file of that name is an entry', (t) => {
+  const s = serverless(t);
+  put(s.src, '__pycache__/backend.cpython-314.pyc', Buffer.from([0x61, 0x0d, 0x0d, 0x0a]));
+  put(s.src, 'lib/__pycache__/util.cpython-314.pyc', Buffer.from([0x61, 0x0d, 0x0d, 0x0a]));
+  put(s.src, 'lib/util.py', 'x = 1\n');
+  put(s.src, 'cache/__pycache__/a.pyc', Buffer.from([0]));
+  put(s.src, 'data/__pycache__', 'a file of that name\n');
+  const NOT = ['__pycache__'];
+  assert.deepEqual(sf.entriesOf(s.src, NOT), [
+    { path: 'backend.js', kind: 'file', target: null },
+    { path: 'cache', kind: 'empty', target: null },
+    { path: 'data/__pycache__', kind: 'file', target: null },
+    { path: 'lib/util.py', kind: 'file', target: null },
+  ]);
+  sf.copyServerless(s.src, s.dest, NOT);
+  assert.deepEqual(copied(s.dest), ['backend.js', 'data/__pycache__', 'lib/util.py']);
+  // Without the name, as the Nodenithy build reads and copies, every directory is entered.
+  assert.deepEqual(sf.entriesOf(s.src).map((entry) => entry.path), [
+    '__pycache__/backend.cpython-314.pyc', 'backend.js', 'cache/__pycache__/a.pyc', 'data/__pycache__', 'lib/__pycache__/util.cpython-314.pyc', 'lib/util.py',
+  ]);
+  sf.copyServerless(s.src, s.dest);
+  assert.deepEqual(copied(s.dest), ['__pycache__/backend.cpython-314.pyc', 'backend.js', 'cache/__pycache__/a.pyc', 'data/__pycache__',
+    'lib/__pycache__/util.cpython-314.pyc', 'lib/util.py']);
 });
 
 test('the package ships serverlessFiles.js', () => {

@@ -17,9 +17,11 @@ const LAS_IMAGE = `${SDK_REGISTRY}/sconecuratedimages/las:scone6.0.7`
 // The file of a securelock's and a trustedzone's image that holds the
 // measurement it is signed with.
 const SIGNED_MRENCLAVE_FILE = '/signed_mrenclave.txt';
-// The file of a Nodenithy securelock's image that lists the packages its
-// enclave's root holds, one a line: the package's path in the enclave and
-// its version (nodenithy/build/securelock/scripts/packages.js).
+// The file of a securelock's image that lists the packages its enclave's
+// root holds, one a line: in a Nodenithy image each package's path in the
+// enclave and its version (nodenithy/build/securelock/scripts/packages.js),
+// in a Pynithy image what pip freeze prints of the enclave's site-packages
+// (pynithy/build/securelock/Dockerfile.tpl).
 const PACKAGES_FILE = '/securelock_packages.txt';
 
 // A docker command of the build that failed; its message names the command
@@ -98,11 +100,12 @@ function signedMrenclave(project, image, what) {
 }
 
 // The lines that print the packages the enclave's root of the securelock
-// image `image` holds, as its PACKAGES_FILE lists them, read in the read
-// container of `project`'s build. Throws BuildError where the read fails.
-function packagesNotice(project, image) {
+// image `image` holds, read in the read container of `project`'s build:
+// `heading`, the build's first line, then each line its PACKAGES_FILE
+// lists. Throws BuildError where the read fails.
+function packagesNotice(project, image, heading) {
   const listed = imageFile(project, image, PACKAGES_FILE).split('\n').map((line) => line.trim()).filter(Boolean);
-  return ['\u276f\u276f The packages the securelock\'s enclave holds, as npm ci installed them:', ...listed.map((line) => `\t   ${line}`)];
+  return [heading, ...listed.map((line) => `\t   ${line}`)];
 }
 
 // The image `built` a build of `project` pushed as `pushed`, as .env

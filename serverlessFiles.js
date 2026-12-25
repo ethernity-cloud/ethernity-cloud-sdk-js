@@ -1,9 +1,12 @@
 'use strict';
 
-/* The files of the project's src/serverless that ecld-build of a Nodenithy
- * project bakes into the securelock's image, which is published: everything
- * in it is readable by anyone. The entries are walked depth first in name
- * order without following a link. An entry the enclave's image cannot hold
+/* The files of the project's src/serverless that ecld-build, of a Nodenithy
+ * and of a Pynithy project, bakes into the securelock's image, which is
+ * published: everything in it is readable by anyone. The entries are walked
+ * depth first in name order without following a link; a directory whose
+ * name the build gives as no entry (the Pynithy build's `__pycache__`,
+ * pynithy/pythonBackend.js NOT_ENTRIES; none on the Nodenithy build) is
+ * neither listed, baked nor copied. An entry the enclave's image cannot hold
  * ends the build; a .env* or key file and a link that leads out of
  * src/serverless end it unless ECLD_BAKE names them; an empty directory is
  * said and not baked; every file and link baked is printed. The refusal of
@@ -47,8 +50,10 @@ function bakedExceptions(text) {
 // name order, without following links: kind 'file', 'link' (its target as
 // it reads), 'empty' for a directory that holds no entry the image holds,
 // 'other' for an entry that is neither a regular file, a directory nor a
-// symbolic link. `rel` is the path of `directory` below src/serverless.
-function entriesOf(directory, rel = '') {
+// symbolic link. A directory whose name `notEntries` holds is no entry; a
+// file or a link of such a name is one. `rel` is the path of `directory`
+// below src/serverless.
+function entriesOf(directory, notEntries = [], rel = '') {
   const entries = [];
   const names = fs.readdirSync(directory).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   for (const name of names) {
@@ -56,7 +61,8 @@ function entriesOf(directory, rel = '') {
     const full = path.join(directory, name);
     const stat = fs.lstatSync(full);
     if (stat.isSymbolicLink()) entries.push({ path: at, kind: 'link', target: fs.readlinkSync(full) });
-    else if (stat.isDirectory()) entries.push(...entriesOf(full, at));
+    else if (stat.isDirectory() && notEntries.includes(name)) continue;
+    else if (stat.isDirectory()) entries.push(...entriesOf(full, notEntries, at));
     else if (stat.isFile()) entries.push({ path: at, kind: 'file', target: null });
     else entries.push({ path: at, kind: 'other', target: null });
   }
@@ -137,10 +143,15 @@ const bakeNotice = (found) => [
 
 // Copies `src`, the project's src/serverless, to `dest` in the build's
 // context, in place of what `dest` held: its directories with their files,
-// a link as a link with its target as it reads.
-function copyServerless(src, dest) {
+// a link as a link with its target as it reads, a directory whose name
+// `notEntries` holds left out (entriesOf).
+function copyServerless(src, dest, notEntries = []) {
   fs.rmSync(dest, { recursive: true, force: true });
-  fs.cpSync(src, dest, { recursive: true, verbatimSymlinks: true });
+  fs.cpSync(src, dest, {
+    recursive: true,
+    verbatimSymlinks: true,
+    filter: (from) => !(notEntries.includes(path.basename(from)) && fs.lstatSync(from).isDirectory()),
+  });
 }
 
 module.exports = {

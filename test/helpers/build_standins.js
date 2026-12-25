@@ -1,14 +1,16 @@
-// Preloaded with NODE_OPTIONS --require into nodenithy/build.mjs: docker
-// stood in for by a machine of the test's own, held in a file, and every
-// other program real. Nothing reaches a docker daemon.
+// Preloaded with NODE_OPTIONS --require into a road's build entry
+// (nodenithy/build.mjs, pynithy/build.mjs): docker stood in for by a machine
+// of the test's own, held in a file, and every other program real. Nothing
+// reaches a docker daemon.
 //
 //   ECLD_BUILD_STANDIN_STATE  the machine, read before and written after each
 //                             command: { containers: {name: {port}}, images:
 //                             {reference: id}, pushed: {"<host>/<repository>":
-//                             digest}, contexts: [[path]], fails: a pattern
-//                             or null, interrupt: {at: a pattern, signal} or
-//                             null, signed: 64 hex digits, packages: the
-//                             text of a securelock image's
+//                             digest}, contexts: [[path]], builds: [{file,
+//                             tag, context: [path], dockerfile}], fails: a
+//                             pattern or null, interrupt: {at: a pattern,
+//                             signal} or null, signed: 64 hex digits,
+//                             packages: the text of a securelock image's
 //                             /securelock_packages.txt }
 //   ECLD_BUILD_STANDIN_LOG    one docker argument list a line, as JSON
 //
@@ -17,8 +19,10 @@
 // `interrupt.at` is logged and then delivers `interrupt.signal` to the
 // process. `docker run -d ... -p 127.0.0.1:<port>:5000 <image>` serves a
 // registry's /v2/ on that loopback port until the container is removed;
-// `docker build` records the files of the build context's src/serverless in
-// `contexts`.
+// `docker build` reads the Dockerfile its -f names, else `Dockerfile`, of
+// the working directory, the build's context, and records the entries of
+// the context's src/serverless in `contexts`, and in `builds` the file, the
+// tag, the entries of the whole context and the Dockerfile's text.
 'use strict';
 
 const childProcess = require('child_process');
@@ -95,9 +99,12 @@ const commands = {
     return failed(`cat: can't open '${file}': No such file or directory`);
   },
   build(state, args) {
-    if (!fs.existsSync(path.join(process.cwd(), 'Dockerfile'))) return failed('failed to read dockerfile');
+    const file = args.includes('-f') ? args[args.indexOf('-f') + 1] : 'Dockerfile';
+    const dockerfile = path.join(process.cwd(), file);
+    if (!fs.existsSync(dockerfile)) return failed('failed to read dockerfile');
     state.contexts.push(listing(path.join(process.cwd(), 'src', 'serverless')));
     const tag = full(args[args.indexOf('-t') + 1]);
+    state.builds.push({ file, tag, context: listing(process.cwd()), dockerfile: fs.readFileSync(dockerfile, 'utf8') });
     state.images[tag] = digestOf(`built ${tag} ${state.contexts.length}`);
     return ok();
   },

@@ -11,9 +11,11 @@
 //
 // The entries run the build when loaded, so each is started as a process in a
 // scratch project with a PATH that holds no program: it finds no docker, and a
-// build the refusal does not end stops at its first docker command that must
-// succeed, after it copied src/serverless. nodenithy/build.mjs removes its
-// copy as it ends; pynithy/build.mjs leaves it.
+// build the refusal does not end stops at its first docker command, the start
+// of its registry, after it copied src/serverless into its context, which it
+// removes as it ends. The scratch project of pynithy/build.mjs holds the
+// package's pynithy/build/securelock under its node_modules, the files that
+// build stages its context of.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -34,17 +36,20 @@ const TAIL = [
 const OTHER_NAMES = ['env.js', 'config.env.json', '.envrc', '.environment', 'dotenv', 'a.env', 'env', '.env_local', 'x.env.production'];
 // Each entry, its backend file, the directory it copies src/serverless into,
 // the line its first docker command prints where it finds no docker,
-// whether the copy stands after the build ended, and the environment that
-// names the files of OTHER_NAMES nodenithy/build.mjs bakes only where
-// ECLD_BAKE names them (serverlessFiles.js), whose list it prints.
+// whether the copy stands after the build ended, the environment that
+// names the files of OTHER_NAMES the build bakes only where ECLD_BAKE names
+// them (serverlessFiles.js), whose list it prints, and the package's files
+// the project holds beside the entry.
 const ENTRIES = [
   {
     entry: 'nodenithy/build.mjs', backend: ['backend.js', 'module.exports = {};\n'], dest: 'node_modules/@ethernity-cloud/sdk-js/nodenithy/build/securelock/src/serverless',
     noDocker: /^ERROR: docker could not start registry@sha256:[0-9a-f]{64}: /, copyStays: false, bake: { ECLD_BAKE: '.envrc,.environment,.env_local' }, printsBaked: true,
+    packageFiles: [],
   },
   {
-    entry: 'pynithy/build.mjs', backend: ['backend.py', 'x = 1\n'], dest: 'node_modules/@ethernity-cloud/sdk-js/pynithy/build/securelock/src/serverless',
-    noDocker: /^Error executing command: docker pull registry:2$/, copyStays: true, bake: {}, printsBaked: false,
+    entry: 'pynithy/build.mjs', backend: ['backend.py', 'x = 1\n'], dest: 'node_modules/@ethernity-cloud/sdk-js/pynithy/build/staged/src/serverless',
+    noDocker: /^ERROR: docker could not start registry@sha256:[0-9a-f]{64}: /, copyStays: false, bake: { ECLD_BAKE: '.envrc,.environment,.env_local' }, printsBaked: true,
+    packageFiles: ['pynithy/build/securelock'],
   },
 ];
 // The variables of the test's own environment an entry reads.
@@ -71,11 +76,15 @@ function tree(root) {
 }
 
 // A dApp project of `entry` in a scratch directory: its backend and `names`,
-// paths relative to src/serverless.
+// paths relative to src/serverless, and the package's files of the entry
+// under node_modules, as test/helpers/build_run.js lays the package.
 function project(t, entry, names) {
   const dir = path.join(scratch(t), 'project');
   put(dir, `src/serverless/${entry.backend[0]}`, entry.backend[1]);
   for (const name of names) put(dir, `src/serverless/${name}`);
+  for (const file of entry.packageFiles) {
+    fs.cpSync(path.join(ROOT, file), path.join(dir, 'node_modules', '@ethernity-cloud', 'sdk-js', file), { recursive: true });
+  }
   return dir;
 }
 

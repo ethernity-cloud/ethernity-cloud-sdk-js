@@ -73,15 +73,17 @@ function buildTarget(env, serviceType) {
   return { row, trustedzone, reference: `${SDK_REGISTRY}/${trustedzone}/trustedzone:${row.tag}`, stateRegistry };
 }
 
-// The values nodenithy/securelockDockerfile.js renderSecurelockDockerfile
-// renders the securelock's Dockerfile of `target` with: the session name
-// `enclaveName`, the heap `memory` and the node flags `nodeFlags`. A row that
-// is no twin is signed --production.
+// The values renderSecurelockDockerfile of nodenithy/securelockDockerfile.js
+// and of pynithy/securelockDockerfile.js render the securelock's Dockerfile
+// of `target` with: the session name `enclaveName`, the heap `memory` and,
+// on the Nodenithy road, the node flags `nodeFlags`. A row that is no twin
+// is signed --production.
 function dockerfileValues(target, { enclaveName, memory, nodeFlags }) {
   const { row, trustedzone, stateRegistry } = target;
   return {
     enclaveName,
     networkType: row.networkType,
+    trustedZoneImage: trustedzone,
     bucket: `${trustedzone}-v3`,
     smartContractAddress: row.pox,
     imageRegistryAddress: row.imageRegistry,

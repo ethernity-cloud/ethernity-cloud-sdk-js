@@ -216,6 +216,8 @@ const ENCLAVE_NAME_TRUSTEDZONE = target.trustedzone;
 const ENCLAVE_NAME_SECURELOCK = `${process.env.PROJECT_NAME}-SECURELOCK-V3-${casConfig.sessionTag(process.env.BLOCKCHAIN_NETWORK)}-${VERSION}`.replace(/\//g, '_').replace(/-/g, '_');
 // The image the build makes of the securelock.
 const SECURELOCK_BUILT = 'etny-securelock:latest';
+// The first line of the packages the build prints of that image.
+const PACKAGES_HEADING = '\u276f\u276f The packages the securelock\'s enclave holds, as npm ci installed them:';
 
 // The images of the tree, pushed to the build's registry, and the tree
 // copied out of it; each is recorded in .env as it is pushed. Throws where a
@@ -288,7 +290,7 @@ async function buildImages() {
   // SCONE_NODE).
   buildDocker.docker(['build', '--build-arg', `SCONE_NODE=${trustedZoneImage}`,
     '--build-arg', `ENCLAVE_NAME_SECURELOCK=${ENCLAVE_NAME_SECURELOCK}`, '-t', SECURELOCK_BUILT, '.']);
-  buildDocker.packagesNotice(project, SECURELOCK_BUILT).forEach((line) => console.log(line));
+  buildDocker.packagesNotice(project, SECURELOCK_BUILT, PACKAGES_HEADING).forEach((line) => console.log(line));
   buildDocker.push(SECURELOCK_BUILT, registry, 'etny-securelock');
 
   // The securelock this build pushed, recorded for ecld-publish to check the

@@ -163,8 +163,10 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   anything, when the directory holds a file named `.env` or `.env.<anything>`
   at any depth, and names each such file; a secret belongs in the task's
   payload or input, which are encrypted for the enclave.
-  A Nodenithy build then reads `src/serverless` depth first without
-  following a link and stops, naming each, at an entry the enclave's image
+  The build, of a Nodenithy and of a Pynithy project alike, then reads
+  `src/serverless` depth first without following a link, a Pynithy build
+  leaving out every directory named `__pycache__` (neither listed, baked nor
+  copied), and stops, naming each, at an entry the enclave's image
   cannot hold (neither a regular file, a directory nor a symbolic link; more
   than 64 names below the enclave's root; a path in the enclave of 4,096
   bytes or more; a line break in a path or a link's target), and at a
@@ -176,7 +178,7 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   each empty directory, which the image does not hold, prints every file and
   link it bakes, and copies `src/serverless` into its context with each link
   kept as a link.
-  The securelock's image installs the securelock's packages with `npm ci`
+  A Nodenithy securelock's image installs the securelock's packages with `npm ci`
   from the lock file the SDK ships
   (`nodenithy/build/securelock/src/package-lock.json`), on `node:22-alpine`
   named by its digest. Where `src/serverless` holds a `package.json` it
@@ -193,20 +195,21 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   compatibility") and takes everything of the network from its row: the
   trustedzone it bundles, written into `.env` as `TRUSTED_ZONE_IMAGE` at
   every build, and with saved state on the row's state registry alone.
-  A Nodenithy build works with docker objects of its own and touches no
-  other container or image of the machine: it pushes the images of the
-  tree to a registry of its own, `ecld-build-<project>-registry` (registry:2
-  by its digest, on `127.0.0.1` at a port free there, its storage a volume of
-  its own), reads a file of an image in a container named
-  `ecld-build-<project>-read`, and copies the registry's storage out as
-  `registry/`. That registry, with its volume and the tags of its address,
-  and the copy of `src/serverless` in the build's context are removed when
-  the build ends, however it ends: a good end, a docker command that fails
-  (the build ends with status 1 and names the command and its exit status),
-  an interrupt, end or hang-up signal. Every docker command of the build
-  runs from an argument list, without a shell. The images it pulls are the
-  trustedzone by the row's tag and, on every network but an `-unsafe` one,
-  the SCONE 6.0.7 LAS by its digest.
+  A build, of a Nodenithy and of a Pynithy project alike, works with docker
+  objects of its own and touches no other container or image of the
+  machine: it pushes the images of the tree to a registry of its own,
+  `ecld-build-<project>-registry` (registry:2 by its digest, on `127.0.0.1`
+  at a port free there, its storage a volume of its own), reads a file of an
+  image in a container named `ecld-build-<project>-read`, and copies the
+  registry's storage out as `registry/`. That registry, with its volume and
+  the tags of its address, and the copy of `src/serverless` in the build's
+  context (on the Pynithy road the whole staged directory below) are
+  removed when the build ends, however it ends: a good end, a docker
+  command that fails (the build ends with status 1 and names the command
+  and its exit status), an interrupt, end or hang-up signal. Every docker
+  command of the build runs from an argument list, without a shell. The
+  images it pulls are the trustedzone by the row's tag and, on every network
+  but an `-unsafe` one, the SCONE 6.0.7 LAS by its digest.
   The build also records in `.env` the securelock it pushed:
   `SECURELOCK_IMAGE_DIGEST`, the digest of the pushed image manifest, and
   `MRENCLAVE_SECURELOCK_SIGNED`, the enclave measurement it was signed with;
@@ -218,9 +221,21 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   seven records of the trustedzone, the LAS and the target at its start, so
   a build that stopped records no target. `ecld-publish` checks the
   `registry/` tree against the records, and refuses a build of another
-  network or template than the project is set to. A Pynithy build pushes
-  its images to the machine's `localhost:5000` registry and copies that
-  registry's storage out as `registry/`.
+  network or template than the project is set to.
+  A Pynithy build stages its context in the package's
+  `pynithy/build/staged`, made anew at each build of the files
+  `ethernity-cloud-sdk-py`'s build stages (`Dockerfile.base.tpl`,
+  `Dockerfile.tpl`, `requirements.txt`, the three build scripts,
+  `fixed-start/`, `src/` with `securelock.py.tmpl` under `template/`) and of
+  `src/serverless`, and writes no file of `pynithy/build/securelock`. A
+  package without `pynithy/build/securelock/src/get_sgx_report.so` stops it
+  before docker runs. In the staged directory it builds, in the Python
+  SDK's order, `etny-securelock-base:latest` (the SCONE Python base by its
+  digest), `etny-securelock-serverless:latest`
+  (`src/serverless/Dockerfile.serverless` where the project holds one, else
+  a tag of the base) and `etny-securelock:latest`, the three images it
+  leaves in the machine's store, prints the packages the enclave's
+  site-packages holds as pip resolved them, and then pulls the trustedzone.
 
 - **Publish**: To publish the project, run:
   ```sh
