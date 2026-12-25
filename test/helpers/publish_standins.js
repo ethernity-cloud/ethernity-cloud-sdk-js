@@ -1,7 +1,8 @@
-// Preloaded with NODE_OPTIONS --require into nodenithy/run.js and every node
+// Preloaded with NODE_OPTIONS --require into a road's run.js and every node
 // child it starts (image_registry.js, public_key_service.js): docker, the
 // chain, IPFS, the members' REST and the extraction service stood in for,
 // the folders and the files real. Nothing reaches a network or a container.
+// A file or a tree added to IPFS is given the CID of tree_cid.js.
 //
 //   ECLD_STANDIN_SDK       the package copy the run is of
 //   ECLD_STANDIN_CHAIN     the stand-in chain's state (standin_chain.js)
@@ -14,30 +15,16 @@
 'use strict';
 
 const childProcess = require('child_process');
-const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { EventEmitter } = require('events');
+const { cidOf } = require(path.join(__dirname, 'tree_cid.js'));
 
 const SDK = process.env.ECLD_STANDIN_SDK;
 const scenario = JSON.parse(fs.readFileSync(process.env.ECLD_STANDIN_SCENARIO, 'utf8'));
 const log = (line) => fs.appendFileSync(process.env.ECLD_STANDIN_LOG, `${line}\n`);
 const { ethers } = require(path.join(SDK, 'node_modules', 'ethers'));
 require(path.join(__dirname, 'standin_chain.js')).install(ethers, process.env.ECLD_STANDIN_CHAIN);
-
-// A CID of the bytes of a file or a tree: Qm and 44 characters of their
-// SHA-256, stable for the same bytes.
-const walk = (dir, rel = '') => fs.readdirSync(path.join(dir, rel), { withFileTypes: true })
-  .flatMap((e) => (e.isDirectory() ? walk(dir, path.join(rel, e.name)) : [path.join(rel, e.name)]));
-const cidOf = (target) => {
-  const h = crypto.createHash('sha256');
-  if (fs.statSync(target).isDirectory()) {
-    for (const f of walk(target).sort()) h.update(f.replace(/\\/g, '/')).update(fs.readFileSync(path.join(target, f)));
-  } else {
-    h.update(fs.readFileSync(target));
-  }
-  return `Qm${h.digest('hex').slice(0, 44)}`;
-};
 
 const { execSync, execFileSync } = childProcess;
 childProcess.execSync = (command, options = {}) => {

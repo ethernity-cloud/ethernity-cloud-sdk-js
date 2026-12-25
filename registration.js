@@ -1,8 +1,8 @@
 'use strict';
 
 /* The steps of a publish's registration that wait or read again, each taking
- * what it calls, its clock and its sleep as arguments (nodenithy/run.js and
- * imageRegistry.js run them):
+ * what it calls, its clock and its sleep as arguments (both roads' run.js,
+ * nodenithy/run.js and pynithy/run.js, and imageRegistry.js run them):
  *
  *   - untilCurrent: a read or a simulation made directly after a mined send,
  *     which the RPC can answer from the state before it, made again;
@@ -184,11 +184,18 @@ function pemBlock(text) {
 // outside [A-Za-z0-9_.-] written -.
 const harvestContainer = (project) => `ecld-harvest-${String(project || 'publish').replace(/[^A-Za-z0-9_.-]/g, '-')}`;
 
-// The state wallet a harvest's `output` prints, the address of its line
-// `ESR_WALLET_ADDRESS: 0x<40 hex digits>`; null where it holds none.
+// The state wallet a harvest's `output` prints: the address of the first
+// line that holds `ESR_WALLET_ADDRESS: ` followed by 0x and exactly 40 hex
+// digits to its end, whatever stands before the name (a Python securelock's
+// log writes its time and level there), a CR at its end dropped, as
+// key_set.readHarvest reads the key's line; null where no line does.
 function stateWalletOf(output) {
-  const match = /^ESR_WALLET_ADDRESS: (0x[0-9a-fA-F]{40})\r?$/m.exec(String(output || ''));
-  return match ? match[1] : null;
+  for (const raw of String(output || '').split('\n')) {
+    const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+    const match = /ESR_WALLET_ADDRESS: (0x[0-9a-fA-F]{40})$/.exec(line);
+    if (match) return match[1];
+  }
+  return null;
 }
 
 module.exports = {

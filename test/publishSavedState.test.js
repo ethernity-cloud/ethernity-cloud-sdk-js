@@ -121,10 +121,24 @@ test('the keyCount fragment is the state registry\'s of abi/EnclaveStateRegistry
   assert.equal(ours.stateMutability, theirs.stateMutability);
 });
 
-test('the state wallet of a harvest is the address of its ESR_WALLET_ADDRESS line', () => {
-  assert.equal(stateWalletOf(`PUBLIC_KEY:\n-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----\nESR_WALLET_ADDRESS: ${WALLET}\r\nSUITE2_KEY:0051:aa\n`), WALLET);
-  for (const output of ['', 'PUBLIC_KEY:\n', 'ESR_WALLET_ADDRESS: 0x1234\n', `ESR_WALLET_ADDRESS:${WALLET}\n`, `x ESR_WALLET_ADDRESS: ${WALLET}\n`, null]) {
-    assert.equal(stateWalletOf(output), null, String(output));
+test('the state wallet of a harvest is the address of the first line that holds ESR_WALLET_ADDRESS: and 0x and 40 hex digits to its end, at a line\'s start or behind the Python securelock\'s log prefix, a CR at its end dropped', () => {
+  assert.match(h.PYTHON_LOG_FORMAT, /^%\(asctime\)s - %\(levelname\)s - %\(message\)s$/);
+  const logged = h.pythonLogLine(`ESR_WALLET_ADDRESS: ${WALLET}`);
+  assert.ok(logged.endsWith(` - INFO - ESR_WALLET_ADDRESS: ${WALLET}`) && !logged.startsWith('ESR_WALLET_ADDRESS'), logged);
+  const other = ethers.utils.getAddress(`0x${'6f'.repeat(20)}`);
+  for (const output of [
+    `PUBLIC_KEY:\n-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----\nESR_WALLET_ADDRESS: ${WALLET}\nSUITE2_KEY:0051:aa\n`,
+    `${h.pythonLogLine('PUBLIC_CERT: -----BEGIN CERTIFICATE-----')}\nx\n-----END CERTIFICATE-----\n${logged}\n`,
+    `x ESR_WALLET_ADDRESS: ${WALLET}\n`,
+    `ESR_WALLET_ADDRESS: ${WALLET}\r\n`, `${logged}\r`, `${logged}`,
+    `ESR_WALLET_ADDRESS: ${WALLET} and more\nESR_WALLET_ADDRESS: ${WALLET}\nESR_WALLET_ADDRESS: ${other}\n`,
+  ]) {
+    assert.equal(stateWalletOf(output), WALLET, JSON.stringify(output));
+  }
+  for (const output of ['', 'PUBLIC_KEY:\n', null, 'ESR_WALLET_ADDRESS: 0x1234\n', `ESR_WALLET_ADDRESS:${WALLET}\n`,
+    `ESR_WALLET_ADDRESS: ${WALLET.slice(0, -1)}\n`, `${h.pythonLogLine(`ESR_WALLET_ADDRESS: ${WALLET.slice(0, -1)}`)}\n`,
+    `ESR_WALLET_ADDRESS: ${WALLET}0\n`, `ESR_WALLET_ADDRESS: ${WALLET} \n`, `${logged} (derived)\n`, `ESR_WALLET_ADDRESS: ${WALLET}\r\r\n`]) {
+    assert.equal(stateWalletOf(output), null, JSON.stringify(output));
   }
 });
 

@@ -276,8 +276,8 @@ test('build.js clears the seven records at its start, after the network check: a
   assert.match(after, /^VERSION=3$/m);
 });
 
-test('nodenithy/run.js makes the tests before its first send in their order: the records before anything starts, then the trustedzone, the LAS, the session name and the key sets before the registration', () => {
-  const src = fs.readFileSync(path.join(ROOT, 'nodenithy', 'run.js'), 'utf8');
+for (const road of ['nodenithy', 'pynithy']) test(`${road}/run.js makes the tests before its first send in their order: the records before anything starts, then the trustedzone, the LAS, the session name and the key sets before the registration`, () => {
+  const src = fs.readFileSync(path.join(ROOT, road, 'run.js'), 'utf8');
   const at = (needle, from = 0) => { const i = src.indexOf(needle, from); assert.ok(i >= 0, needle); return i; };
   const main = at('const main = async () => {');
   const records = at('recordedTrustedzone = publishChecks.recordedTrustedzoneBuild(process.env);', main);

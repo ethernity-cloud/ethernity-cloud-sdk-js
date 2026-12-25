@@ -315,37 +315,6 @@ async function linkImage(row, key, name, imageCid, waitMs = 600000) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// Block until the chain reports `name`'s latest version at body hash `hash`,
-// then hold while the validators pick it up: the elected writer's poll
-// (ECAS_SESSION_WATCH_SECS, 60 s) notices the registration and generates the
-// secrets, its recordKey transaction confirms, and the other validators' next
-// poll adopts the recorded blob. The enclave cannot retry and the validator
-// it dials is the node's choice, so the wait covers the LAST validator to
-// adopt.
-async function waitVisible(row, name, hash, timeoutMs = 180000) {
-  const reg = contract(row.rpcUrl, row.sessionRegistry, null);
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    let got;
-    try {
-      const latest = await latestRecord(reg, name);
-      got = latest ? latest.hash : '(none)';
-    } catch (e) { got = `(read failed: ${e.message})`; }
-    if (got === hash.toLowerCase()) {
-      console.log(`\t✔  session ${name} visible on chain at ${got}`);
-      break;
-    }
-    if (Date.now() >= deadline) {
-      throw new Error(`session ${name} did not become visible within ${timeoutMs / 1000}s (chain reports ${got}, expected ${hash})`);
-    }
-    await sleep(5000);
-  }
-  const poll = parseInt(process.env.CAS_SESSION_POLL_SECS || '60', 10);
-  const hold = 2 * poll + 60;
-  console.log(`\t   holding ${hold}s for the CAS validators to generate and mirror it`);
-  await sleep(hold * 1000);
-}
-
 module.exports = {
-  parseNameAndRules, sessionHash, pinBody, register, bodyInUse, admittedMeasurements, linkImage, waitVisible, HASH_ALGO_SHA256,
+  parseNameAndRules, sessionHash, pinBody, register, bodyInUse, admittedMeasurements, linkImage, HASH_ALGO_SHA256,
 };

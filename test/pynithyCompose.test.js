@@ -87,7 +87,7 @@ test('the trustedzone\'s heap in both rendered composes is pynithy/run.js\'s TRU
   const { src, heap } = runJs();
   assert.equal(heap, '512M');
   // run.js renders the token where it renders the securelock's heap.
-  assert.ok(src.includes('.replace(/__MEMORY_TO_ALLOCATE__/g, memory)\n            .replace(/__TRUSTEDZONE_HEAP__/g, TRUSTEDZONE_HEAP);'));
+  assert.ok(src.includes('.replace(/__TRUSTEDZONE_HEAP__/g, TRUSTEDZONE_HEAP)\n            .replace(/__MEMORY_TO_ALLOCATE__/g, memory);'));
   for (const file of COMPOSES) {
     const template = lf(path.join(RUN, file));
     assert.deepEqual(heaps(service(template, 'etny-trustedzone')), ['__TRUSTEDZONE_HEAP__'], file);

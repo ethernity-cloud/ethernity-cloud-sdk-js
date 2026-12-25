@@ -1,9 +1,9 @@
-// A run of nodenithy/run.js as a whole in a scratch project under the
-// stand-ins of publish_standins.js: the package copied into the project's
-// node_modules (its own node_modules a link to the repository's), the
-// project's tree and .env written, and the stand-in chain holding the
-// bloxberg testnet's contracts with the trustedzone, its session and the
-// members a build of it meets.
+// A run of a road's run.js (nodenithy/run.js, pynithy/run.js) as a whole in
+// a scratch project under the stand-ins of publish_standins.js: the package
+// copied into the project's node_modules (its own node_modules a link to the
+// repository's), the project's tree and .env of a build of the road written,
+// and the stand-in chain holding the bloxberg testnet's contracts with the
+// road's trustedzone, its session and the members a build of it meets.
 'use strict';
 
 const crypto = require('crypto');
@@ -24,12 +24,42 @@ const SECURELOCK = 'aa'.repeat(32);
 const TRUSTEDZONE = 'e7539b1345b69ea4c11267da2ff9629a6c4546e4adaeba35ac044a09ddccfa46';
 const DIGESTS = { 'etny-securelock': `sha256:${'11'.repeat(32)}`, 'etny-trustedzone': `sha256:${'22'.repeat(32)}`, 'etny-las': `sha256:${'33'.repeat(32)}` };
 const SESSION = 'demo_SECURELOCK_V3_testnet_2';
-const TZ_SESSION = 'etny-nodenithy-testnet-pox20-trustedzone-v3-0.0.0';
 const PEM = '-----BEGIN CERTIFICATE-----\nMIIBsecurelock\n-----END CERTIFICATE-----';
 const PACKAGE_FILES = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).files.filter((f) => !f.startsWith('!'));
 
-// A scratch project with the package; null where this host makes no link.
-function project(t) {
+// The format of the Pynithy securelock's log lines, as its logging.basicConfig
+// names it (pynithy/build/securelock/src/securelock.py.tmpl).
+const PYTHON_LOG_FORMAT = /^logging\.basicConfig\(level=logging\.INFO, format='([^']*)'\)\r?$/m
+  .exec(fs.readFileSync(path.join(ROOT, 'pynithy', 'build', 'securelock', 'src', 'securelock.py.tmpl'), 'utf8'))[1];
+
+// The line the Pynithy securelock's log writes of `message` at `level`.
+const pythonLogLine = (message, level = 'INFO') => PYTHON_LOG_FORMAT
+  .replace('%(asctime)s', () => '2026-12-25 10:00:00,000').replace('%(levelname)s', () => level).replace('%(message)s', () => message);
+
+// Each road: the folder of its run.js, the trustedzone a build of it bundles
+// on the cut's row, the trustedzone's session, the lines its securelock's
+// harvest prints the certificate in, and the form of a line its securelock
+// writes.
+const ROADS = {
+  Nodenithy: {
+    dir: 'nodenithy',
+    trustedzone: 'etny-nodenithy-testnet-pox20',
+    session: 'etny-nodenithy-testnet-pox20-trustedzone-v3-0.0.0',
+    certificate: (pem) => ['PUBLIC_KEY:', pem],
+    line: (message) => message,
+  },
+  Pynithy: {
+    dir: 'pynithy',
+    trustedzone: 'etny-pynithy-testnet-pox20',
+    session: 'etny-pynithy-testnet-pox20-trustedzone-v3-0.0.0',
+    certificate: (pem) => [`PUBLIC_CERT: ${pem}`],
+    line: pythonLogLine,
+  },
+};
+
+// A scratch project of the road `road` with the package; null where this
+// host makes no link.
+function project(t, road = 'Nodenithy') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecld-publish-run-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const sdk = path.join(dir, 'node_modules', '@ethernity-cloud', 'sdk-js');
@@ -45,32 +75,34 @@ function project(t) {
   }
   fs.mkdirSync(path.join(dir, 'registry', 'docker', 'registry', 'v2'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'registry', 'docker', 'registry', 'v2', 'blob'), 'the build\'s tree\n');
-  return { dir, sdk };
+  return { dir, sdk, road };
 }
 
-// The .env of a build of the cut's row the stand-ins measure.
-const envFile = (extra = '') => [
-  'PROJECT_NAME=demo', 'BLOCKCHAIN_NETWORK=Bloxberg_Testnet', 'SERVICE_TYPE=Nodenithy', 'VERSION=2', 'DEVELOPER_FEE=0',
-  'MEMORY_TO_ALLOCATE=1024M', `ENCLAVE_NAME_SECURELOCK=${SESSION}`, 'TRUSTED_ZONE_IMAGE=etny-nodenithy-testnet-pox20',
+// The .env of a build of the road `road` for the cut's row the stand-ins
+// measure.
+const envFile = (extra = '', road = 'Nodenithy') => [
+  'PROJECT_NAME=demo', 'BLOCKCHAIN_NETWORK=Bloxberg_Testnet', `SERVICE_TYPE=${road}`, 'VERSION=2', 'DEVELOPER_FEE=0',
+  'MEMORY_TO_ALLOCATE=1024M', `ENCLAVE_NAME_SECURELOCK=${SESSION}`, `TRUSTED_ZONE_IMAGE=${ROADS[road].trustedzone}`,
   `SECURELOCK_IMAGE_DIGEST=${DIGESTS['etny-securelock']}`, `MRENCLAVE_SECURELOCK_SIGNED=${SECURELOCK}`,
-  'TRUSTEDZONE_IMAGE_REF=registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/etny-nodenithy-testnet-pox20/trustedzone:bloxberg_testnet_pox20',
+  `TRUSTEDZONE_IMAGE_REF=registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/${ROADS[road].trustedzone}/trustedzone:bloxberg_testnet_pox20`,
   `TRUSTEDZONE_IMAGE_DIGEST=${DIGESTS['etny-trustedzone']}`, `MRENCLAVE_TRUSTEDZONE_SIGNED=${TRUSTEDZONE}`,
   `LAS_IMAGE_DIGEST=${DIGESTS['etny-las']}`,
-  'BUILD_NETWORK=Bloxberg_Testnet', 'BUILD_TEMPLATE=Nodenithy', 'BUILD_STATE_REGISTRY=',
+  'BUILD_NETWORK=Bloxberg_Testnet', `BUILD_TEMPLATE=${road}`, 'BUILD_STATE_REGISTRY=',
 ].join('\n') + `\n${extra}`;
 
-// The chain a publish of the cut's row meets: the trustedzone certified with
-// its session admitting TRUSTEDZONE, one member at `cas.ethernity.cloud`, and
-// the members' record of SESSION's key set for the harvest's key
-// `publicKey` (hex) at version 1.
-function chainState(publicKey) {
+// The chain a publish of the road `road` on the cut's row meets: the road's
+// trustedzone certified with its session admitting TRUSTEDZONE, one member
+// at `cas.ethernity.cloud`, and the members' record of SESSION's key set for
+// the harvest's key `publicKey` (hex) at version 1.
+function chainState(publicKey, road = 'Nodenithy') {
+  const { trustedzone, session } = ROADS[road];
   const state = cutState({ [ADDRESS]: 10n ** 18n });
   const registry = state.registries[ROW.imageRegistry.toLowerCase()];
-  registry.trustedzones['etny-nodenithy-testnet-pox20'] = { hash: 'QmTrustedzone', cert: PEM, compose: 'QmTzCompose', session: TZ_SESSION };
+  registry.trustedzones[trustedzone] = { hash: 'QmTrustedzone', cert: PEM, compose: 'QmTzCompose', session };
   const sessionHash = `0x${'33'.repeat(32)}`;
-  state.sessions[ROW.sessionRegistry.toLowerCase()].names[TZ_SESSION] = [{
-    id: ethers.utils.keccak256(ethers.utils.defaultAbiCoder.encode(['string', 'bytes32'], [TZ_SESSION, sessionHash])),
-    sessionHash, creator: ethers.constants.AddressZero, name: TZ_SESSION, version: 1, bodyCid: 'b', imageCid: 'QmTrustedzone', hashAlgo: 1,
+  state.sessions[ROW.sessionRegistry.toLowerCase()].names[session] = [{
+    id: ethers.utils.keccak256(ethers.utils.defaultAbiCoder.encode(['string', 'bytes32'], [session, sessionHash])),
+    sessionHash, creator: ethers.constants.AddressZero, name: session, version: 1, bodyCid: 'b', imageCid: 'QmTrustedzone', hashAlgo: 1,
     rules: [[], ['*'], [['application', [TRUSTEDZONE]]], 0, false, false],
   }];
   const member = '0x00000000000000000000000000000000000000a1';
@@ -82,22 +114,37 @@ function chainState(publicKey) {
   return state;
 }
 
+// The output of a harvest of the road `road`'s securelock, each line in the
+// form its securelock writes: the certificate PEM where `certificate`, the
+// suite-2 key's line of `key` (hex) where it is given, and the state wallet's
+// line of `wallet` where it is given.
+function harvestOutput(road, { certificate = true, key = null, wallet = null } = {}) {
+  const { line, certificate: certificateLines } = ROADS[road];
+  const messages = [
+    ...(certificate ? certificateLines(PEM) : []),
+    ...(key === null ? [] : [`SUITE2_KEY:0051:${key}`]),
+    ...(wallet === null ? [] : [`ESR_WALLET_ADDRESS: ${wallet}`]),
+  ];
+  return messages.map((message) => `${line(message)}\n`).join('');
+}
+
 // The scenario of the stand-ins: the measurements and digests of the build,
-// the harvest printing the certificate and the line of `publicKey`.
-const scenario = (publicKey, extra = {}) => ({
+// the harvest of the road `road` printing the certificate and the line of
+// `publicKey`.
+const scenario = (publicKey, extra = {}, road = 'Nodenithy') => ({
   measured: { 'etny-securelock': SECURELOCK, 'etny-trustedzone': TRUSTEDZONE },
   digests: DIGESTS,
-  harvest: { output: `PUBLIC_KEY:\n${PEM}\nSUITE2_KEY:0051:${publicKey}\n`, status: 0 },
+  harvest: { output: harvestOutput(road, { key: publicKey }), status: 0 },
   unpinned: [],
   ...extra,
 });
 
-// nodenithy/run.js run once in `p` (project) with the files `files` (.env
-// text, chain state, scenario): resolves { status, out, log, chain, envFile }.
-// With `terminal` ({ prompt, reply }) its standard input is taken for a
-// terminal (tty_stdin.js, preloaded into run.js alone: a child that opens
-// the same input does not end on Windows) and `reply` is typed once the
-// output ends in `prompt`.
+// The road's run.js of the project `p` run once in it with the files
+// `files` (.env text, chain state, scenario): resolves { status, out, log,
+// chain, envFile }. With `terminal` ({ prompt, reply }) its standard input
+// is taken for a terminal (tty_stdin.js, preloaded into run.js alone: a
+// child that opens the same input does not end on Windows) and `reply` is
+// typed once the output ends in `prompt`.
 function publish(p, { env, state, scene, extra = {}, terminal = null }) {
   const work = path.join(p.dir, '.standins');
   fs.mkdirSync(work, { recursive: true });
@@ -109,7 +156,7 @@ function publish(p, { env, state, scene, extra = {}, terminal = null }) {
   const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(ecld_.*|esr_.*|ipfs_.*|private_key|reward_address|node_options)$/i.test(k)));
   const tty = terminal ? ['-r', path.join(__dirname, 'tty_stdin.js')] : [];
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [...tty, path.join(p.sdk, 'nodenithy', 'run.js')], {
+    const child = spawn(process.execPath, [...tty, path.join(p.sdk, ROADS[p.road].dir, 'run.js')], {
       cwd: p.dir,
       env: {
         ...base, PRIVATE_KEY: KEY, ECLD_STANDIN_SDK: p.sdk, ECLD_STANDIN_CHAIN: files.chain, ECLD_STANDIN_SCENARIO: files.scenario,
@@ -135,4 +182,7 @@ function publish(p, { env, state, scene, extra = {}, terminal = null }) {
   });
 }
 
-module.exports = { ROW, KEY, ADDRESS, SESSION, TZ_SESSION, PEM, TRUSTEDZONE, DIGESTS, project, envFile, chainState, scenario, publish };
+module.exports = {
+  ROW, KEY, ADDRESS, SESSION, PEM, TRUSTEDZONE, DIGESTS, ROADS, PYTHON_LOG_FORMAT, pythonLogLine,
+  project, envFile, chainState, harvestOutput, scenario, publish,
+};

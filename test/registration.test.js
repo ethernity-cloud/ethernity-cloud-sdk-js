@@ -126,9 +126,12 @@ test('a machine without the SGX device is told in the Python SDK\'s sentence; EC
     assert.equal(r.serviceRoad(env, true), 'ask');
     assert.equal(r.serviceRoad(env, false), 'noTerminal');
   }
-  const run = fs.readFileSync(path.join(__dirname, '..', 'nodenithy', 'run.js'), 'utf8');
-  assert.ok(run.includes('console.log(`\\n\\n${registration.NO_SGX_DEVICE}\\n`);'));
-  assert.ok(!run.includes('not SGX compatible'));
+  for (const road of ['nodenithy', 'pynithy']) {
+    const run = fs.readFileSync(path.join(__dirname, '..', road, 'run.js'), 'utf8');
+    assert.ok(run.includes('console.log(`\\n\\n${registration.NO_SGX_DEVICE}\\n`);'), road);
+    assert.ok(run.includes('const road = registration.serviceRoad(process.env, Boolean(process.stdin.isTTY));'), road);
+    assert.ok(!run.includes('not SGX compatible'), road);
+  }
 });
 
 test('the key set is read back every 15 s for up to 600 s until it is the value written; another value ends at once', async () => {
