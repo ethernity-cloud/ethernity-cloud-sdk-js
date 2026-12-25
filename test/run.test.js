@@ -316,6 +316,15 @@ test.describe('a run over the stand-in runner', { skip: driven }, () => {
     assert.deepEqual(r.err.slice(-2), ['\nstatus     : ERROR', 'error      : the request is refused']);
   });
 
+  test('a run the runner ends with ERROR and no task code prints the end\'s message as given: the end\'s sentence and, after a space, MONEY_BACK of runner.js at RUNNER_COMMIT', async (t) => {
+    const m = /^export const MONEY_BACK = '([^']*)';$/m.exec(runnerFile('runner.js').toString('utf8'));
+    assert.ok(m, 'MONEY_BACK');
+    const message = `Order 7 ended without a result: it expired. ${m[1]}`;
+    const r = await ecldRun(t, ['--bid-wei', '1', 'hello()'], { scene: { error: message, taskCode: null } });
+    assert.equal(r.status, 1);
+    assert.deepEqual(r.err.slice(-2), ['\nstatus     : ERROR', `error      : ${message}`]);
+  });
+
   test('without --timeout ecld-run waits until the run ends; with it, its own wait ends after that many seconds with status 1', async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const settle = (promise) => { const state = { done: false }; promise.then((v) => { state.done = true; state.value = v; }); return state; };

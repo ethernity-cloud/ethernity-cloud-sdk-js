@@ -17,6 +17,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { p384KeyPair, settle, stagedSecurelock, stateRegistryNamed, StubApp } = require('./helpers/securelock_app');
 const { OUTSIDE_GRAMMAR, OUTSIDE_TABLE, MANAGEMENT } = require('./helpers/payload_lists');
+const { RUNNER_COMMIT, runnerFile, runnerNotHeld } = require('./helpers/runnerCheckout.js');
+const { payloadForm, FETCH_CALLS } = require('../nodenithy/build/securelock/src/payload_form.js');
 
 const ROOT = path.join(__dirname, '..');
 const REGISTRY = '0x00000000000000000000000000000000000000e5';
@@ -24,6 +26,8 @@ const CALLER = '0x70997970c51812dc3a010c7d01b50e0d17dc79c8';
 const REFUSED = 'PAYLOAD_NOT_DEFINED: the payload is not one call of a backend function with literal arguments';
 const TEMPLATE_BACKEND = fs.readFileSync(path.join(ROOT, 'nodenithy', 'src', 'serverless', 'backend.js'), 'utf8');
 const EXAMPLE_BACKEND = fs.readFileSync(path.join(ROOT, 'examples', 'esr-counter', 'src', 'serverless', 'backend.js'), 'utf8');
+// runner.js at RUNNER_COMMIT, or null where no checkout holds the commit.
+const runnerJs = runnerFile('runner.js');
 
 // A backend in strict mode whose functions record each call, with `this`
 // and the arguments they received, in globalThis.ecldTestCalls.
@@ -171,14 +175,25 @@ test('a thrown error ends as the program\'s failure: an Error 4 with its text, e
   delete globalThis.ecldTestCalls;
 });
 
-test('the runner\'s own payloads pass; a key that holds a quote, as the runner writes it, ends 5', async (t) => {
+test('the runner\'s own payloads pass: its state read of each key is a fetch of that key, written as runner.js at RUNNER_COMMIT writes it, and runs 0 over the saved state; the older text of a key that holds a quote ends 5', { skip: runnerJs === null ? runnerNotHeld() : false }, async (t) => {
+  // The state read's payload of runner.js esrRead: its expression's text
+  // around the key, which the runner writes as JSON.stringify writes it.
+  const m = /readCode \|\| `([^`$]*)\$\{JSON\.stringify\(key\)\}([^`$]*)`/.exec(runnerJs.toString('utf8'));
+  assert.ok(m, `runner.js at ${RUNNER_COMMIT} holds the state read's expression`);
+  const read = (key) => `${m[1]}${JSON.stringify(key)}${m[2]}`;
+  assert.equal(read('profile-7'), 'ecld.fetch("profile-7")');
+  for (const key of ['profile-7', "it's", 'say "hi"', 'back\\slash', 'line\nfeed', 'caf\u00e9 \u2014 \u{1F600}']) {
+    const form = payloadForm(read(key), []);
+    assert.ok(form && FETCH_CALLS.includes(form.call.callee), JSON.stringify(key));
+    assert.deepEqual([form.call.kind, form.call.args], ['fetch', [{ value: key }]], JSON.stringify(key));
+  }
   stateRegistryNamed(t, undefined);
   const s = staged(t, TEMPLATE_BACKEND, true);
   if (s === null) return;
   await new s.ecldState.StateRegistry().commit('profile-7', () => ({ n: 7 }));
   await s.ecldState.finish();
   s.esrLocal.install(s.ecldState, { caller: CALLER, filePrefix: null, swift: s.swift, contract: s.contract });
-  const [code, text] = await s.exec.executeTask("esrFetch('profile-7')", '');
+  const [code, text] = await s.exec.executeTask(read('profile-7'), '');
   assert.equal(code, 0, text);
   assert.deepEqual(JSON.parse(text).esr.entries.map((e) => [e.key, e.version, e.state]), [['profile-7', 1, { n: 7 }]]);
   assert.equal(JSON.parse((await s.exec.executeTask('___etny_result___("Hello, World!")', ''))[1]).data, 'Hello, World!');

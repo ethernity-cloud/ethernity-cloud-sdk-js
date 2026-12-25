@@ -1,6 +1,6 @@
 import './App.css';
 import EthernityCloudRunner from "@ethernity-cloud/runner";
-import { ECStatus } from "@ethernity-cloud/runner/enums";
+import { ECStatus } from "@ethernity-cloud/runner/enums.js";
 
 // Filled in from the project's .env by src/preStart.mjs on `npm start`: the
 // securelock this dApp is published as, the trustedzone it was built against,

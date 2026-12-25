@@ -6,8 +6,9 @@
 // that holds no PoX end the start with the sentence ecld-run gives, the
 // template left as it is. Skipped where no checkout holds the runner's
 // commit or this host makes no link. Each template's execution object is
-// execution.js's defaults, its eleven keys, and the two templates differ in
-// the backend their payload calls alone.
+// execution.js's defaults, its eleven keys, each imports the runner's enums
+// by the file's name, and the two templates differ in the backend their
+// payload calls alone.
 'use strict';
 
 const test = require('node:test');
@@ -100,6 +101,17 @@ for (const [name, road, trustedzone] of ROADS) {
 test('the two templates\' preStart.mjs are one file', () => {
   assert.equal(fs.readFileSync(path.join(ROOT, 'pynithy', 'src', 'preStart.mjs'), 'utf8'),
     fs.readFileSync(path.join(ROOT, 'nodenithy', 'src', 'preStart.mjs'), 'utf8'));
+});
+
+test('each template imports the runner\'s enums by the file\'s name, @ethernity-cloud/runner/enums.js, as preStart.mjs does: the runner\'s package holds no exports map', () => {
+  for (const [, road] of ROADS) {
+    const text = fs.readFileSync(path.join(ROOT, road, 'src', 'ec_helloworld_example.js'), 'utf8');
+    const imports = [...text.matchAll(/^import .* from "(@ethernity-cloud\/runner[^"]*)";\r?$/gm)].map((m) => m[1]);
+    assert.deepEqual(imports, ['@ethernity-cloud/runner', '@ethernity-cloud/runner/enums.js'], road);
+  }
+  assert.match(fs.readFileSync(path.join(ROOT, 'nodenithy', 'src', 'preStart.mjs'), 'utf8'), /^import \* as enums from '@ethernity-cloud\/runner\/enums\.js';\r?$/m);
+  const manifest = runnerFile('package.json');
+  if (manifest !== null) assert.equal(JSON.parse(manifest.toString('utf8')).exports, undefined);
 });
 
 test('each template\'s execution object is execution.js\'s defaults, its eleven keys', () => {
