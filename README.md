@@ -116,12 +116,25 @@ securelock signs for itself records its MR_ENCLAVE in the extension
 an earlier release carries a certificate without it until it is built again.
 
 ### Pynithy dApps
-The Pynithy securelock is built exactly as `ethernity-cloud-sdk-py` builds it
-(`pynithy/build/securelock` is its copy): a SCONE 6.0.7 Python 3.14 enclave
-your backend is frozen into. `src/serverless/requirements.txt` lists the
-Python packages your backend imports, and `src/serverless/Dockerfile.serverless`
-adds system packages to the securelock base image. `ECLD_MEMORY_TO_ALLOCATE`
-sets the enclave heap (default `1024M`). A Nodenithy securelock built with a
+The Pynithy securelock is `ethernity-cloud-sdk-py`'s, built in the steps its
+build takes: `pynithy/build/securelock` is that SDK's securelock tree at its
+commit `6c1edf0` (see "The pynithy mirror" below), a SCONE 6.0.7 Python 3.14
+enclave your backend is frozen into. The securelock's own packages are the
+46 its `requirements.txt` pins, each by version and SHA-256, installed from
+wheels alone. `src/serverless/requirements.txt` lists the Python packages
+your backend imports; the image installs them after the securelock's, with
+pip from that list, only where the file stands (a project without one
+installs none), and then imports `src/serverless/backend.py`, so a package
+the backend needs that no list installs ends the build there.
+`src/serverless/Dockerfile.serverless` adds system packages to the
+securelock base image (`FROM etny-securelock-base`): the image it builds,
+`etny-securelock-serverless`, is the one the enclave's interpreter is taken
+from and the securelock's signing and final stages start from; without the
+file that image is the base. A directory named `__pycache__` in `src/serverless` is
+not baked. `ECLD_MEMORY_TO_ALLOCATE` (the environment or `.env`) sets the
+enclave heap on both roads (default `1024M`); the `MEMORY_TO_ALLOCATE` a
+build writes into `.env` is its record, and no input of the next build. A
+Nodenithy securelock built with a
 heap under `1024M` (`ECLD_MEMORY_TO_ALLOCATE=256M`, for nodes with little
 memory) runs node with `--jitless`, since V8's JIT reserves a 512 MB code
 range that fits no smaller heap; the backend's JavaScript then runs
@@ -234,16 +247,25 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   digest), `etny-securelock-serverless:latest`
   (`src/serverless/Dockerfile.serverless` where the project holds one, else
   a tag of the base) and `etny-securelock:latest`, the three images it
-  leaves in the machine's store, prints the packages the enclave's
-  site-packages holds as pip resolved them, and then pulls the trustedzone.
+  builds and leaves in the machine's store beside the trustedzone and the
+  LAS it pulls, prints the packages the enclave's site-packages holds as
+  pip resolved them, and then pulls the trustedzone. The enclave's signing
+  key is made in a stage of its own, `signing-key`, and read in the signing
+  stage alone. The build reads no Python: with saved state on it prints
+  once `This command does not read Python: it lists no function of
+  src/serverless/backend.py and checks no payload. With saved state on, the
+  securelock takes one call of a function of that file, or of the SDK's
+  result and read calls, with literal values.` and checks no payload.
 
 - **Publish**: To publish the project, run:
   ```sh
   npx ecld-publish
   ```
   Required after build, to build and integrate the secure certificates that will be used during executions and to register the project to the Ethernity Cloud Image Register.
-  Before its first send the publish checks, in this order, and ends with
-  nothing sent at the first that fails: the network against its PoX; the
+  Before its first send the publish, of a Nodenithy and of a Pynithy build
+  alike (`pynithy/run.js` makes the steps of `nodenithy/run.js`), checks, in
+  this order, and ends with nothing sent at the first that fails: the
+  network against its PoX; the
   key; the fee (`DEVELOPER_FEE`, at most the registry's `maximumFee()`); the
   wallet's balance, which has to cover the publish's 4,000,000 gas at the fee
   ceiling (on the bloxberg testnet 8,000,000,000,000 wei); the name's owner;
@@ -261,7 +283,9 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   that a new version starts with empty saved state (its enclave is a new
   identity with a state wallet of its own), reads `keyCount` of the state
   wallet of the version before (`ESR_WALLET_ADDRESS` in `.env`, which each
-  publish records from the `ESR_WALLET_ADDRESS:` line its harvest prints)
+  publish records from the first line of its harvest that ends in
+  `ESR_WALLET_ADDRESS: 0x` and 40 hex digits, whatever stands before the
+  name: the Python securelock's log writes its time and level there)
   in the row's state registry, and says the count: those keys stay readable
   by that version alone. Where it is above 0 it asks on a terminal whether
   to publish with empty saved state, and an answer other than `y` or `yes`
@@ -340,6 +364,11 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   there last. It refuses to publish when the tree's securelock is not the one
   the build recorded, and when `.env` carries no record (a build by an older
   SDK): run `ecld-build` again. The published compose keeps `localhost:5000`.
+  Both composes run the trustedzone with the heap its image is signed with:
+  on the Nodenithy road the `SCONE_HEAP` of the bundled image, on the
+  Pynithy road `512M` (`TRUSTEDZONE_HEAP` of `pynithy/run.js`); a
+  trustedzone that measures otherwise under the local compose than the
+  build recorded ends the publish.
   This registry container is removed when the publish ends, however it ends;
   so is the IPFS node below, unless the publish ends with the image registered
   and its certificate not yet on chain, when the node is kept running.
@@ -432,6 +461,13 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   get/commit, ownership/ACL, and `taskCaller()` all work in-process against an
   in-memory registry, and persist between runs in `.ecld-esr-local.*.json`. The
   task caller defaults to your developer address; override it with `--caller`.
+  `ecld-test` runs JavaScript alone: on a Pynithy project, whose
+  `src/serverless` holds `backend.py` and no `backend.js`, `ecld-test` and
+  `ecld-test serve` end with status 2 before anything is staged, run or
+  listened on, over `ecld-test: src/serverless holds backend.py and no
+  backend.js: this is a Pynithy project, whose backend and payload are
+  Python. This command runs JavaScript alone: run ecld-test of
+  ethernity-cloud-sdk-py in this project. Nothing was run.`
   A task's code is named by the sixteen codes a securelock's result carries
   (`20 SIGNATURE_ERROR`, `34 ESR_GAS_LIMIT_EXCEEDED`, `35 SECURITY_VIOLATION`
   among them); a code other than 0 is the code the network would record
@@ -502,7 +538,14 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   the functions the text of `src/serverless/backend.js` declares, before the
   runner is loaded or a key is asked for, and ends with status 2, nothing
   sent, for one outside it; with saved state off, or with `--securelock` of
-  another dApp, it sends the payload as given.
+  another dApp, it sends the payload as given. On a Pynithy project whose
+  saved state is on, `ecld-run` reads no Python: sending to the project's
+  own securelock it prints once, before the runner is loaded (on the error
+  output with `--json`), `This command does not read Python: it lists no
+  function of src/serverless/backend.py and checks no payload. With saved
+  state on, the securelock takes one call of a function of that file, or of
+  the SDK's result and read calls, with literal values.`, checks nothing and
+  sends the payload as given.
   `--ipfs` names a Kubo RPC API of your own and has no default: without it
   `ecld-run` ends with status 2 before anything is read or sent.
   `ECLD_IPFS_TOKEN` (or `IPFS_TOKEN`) is its Authorization header, and the
@@ -890,7 +933,14 @@ securelock writes carries the `.securelock` suffix).
   none, and the pynithy securelock installs no python-dotenv; the same test
   fails otherwise. The pynithy securelock carries
   the same three files (`fixed_start.c`, `tree_digest.sh`, `elf_needed.sh`)
-  with its own header (the mirror below).
+  with its own header (the mirror below): its vector is
+  `/usr/local/bin/python`, `-I`, `/etny-securelock/securelock.py`, the CAS
+  session's command, the image's ENTRYPOINT and both composes' command
+  alike, in the working directory `/etny-securelock`, the session's `pwd`;
+  and it admits the four files its session template
+  (`pynithy/run/etny-securelock-test.yaml.tpl`) places, `ca.pem` and
+  `cert.pem` under `/app/<session>`, `key.pem` and `SUITE2_KEY` under
+  `/private/<session>`.
 - **The pynithy mirror.** `pynithy/build/securelock` and
   `pynithy/run/etny-securelock-test.yaml.tpl` are the Python SDK's securelock
   tree (`ethernity-cloud-sdk-py`,
@@ -927,8 +977,9 @@ serverlessEnvFiles.js  serverlessFiles.js  payloadLint.mjs the build's checks of
 cas/                                                      the CAS session, its registry and its resolver
 nodenithy/                                                the Nodenithy securelock, its build, its publish
                                                           and its Hello World template
-pynithy/                                                  the Pynithy road, its mirror of the Python
-                                                          SDK's securelock and its template
+pynithy/                                                  the Pynithy road: its build and its publish, its
+                                                          mirror of the Python SDK's securelock at 6c1edf0
+                                                          and its template
 examples/esr-counter/                                     a dApp that saves state
 scripts/sync-pynithy.mjs                                  the mirror, written from a commit of the Python SDK
 test/                                                     the suite (npm test)
@@ -941,7 +992,7 @@ test/                                                     the suite (npm test)
 - **`run.js`**: `ecld-run`, a payload run on the network.
 - **`info.js`**: `ecld-info`, the read-only diagnostics.
 - **`nodenithy/`**: the Nodenithy securelock (`build/securelock/`), its build (`build.mjs`), its publish (`run.js`, `run/`) and its Hello World template (`src/`, `public/`).
-- **`pynithy/`**: the Pynithy road and its template.
+- **`pynithy/`**: the Pynithy road: its build (`build.mjs`, which stages its context and renders the Dockerfiles with `securelockDockerfile.js`; `pythonBackend.js`, what the commands hold of a Python backend), its publish (`run.js`, the steps of `nodenithy/run.js`, and `run/`), the mirror of `ethernity-cloud-sdk-py`'s securelock at its commit `6c1edf0` (`build/securelock/`, `run/etny-securelock-test.yaml.tpl`) and its Hello World template (`src/`, `public/`).
 
 ## Usage
 
