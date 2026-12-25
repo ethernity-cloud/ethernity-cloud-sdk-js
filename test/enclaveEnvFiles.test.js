@@ -15,7 +15,8 @@
 // nodenithy/build/securelock and of pynithy/build/securelock) hold no file
 // named .env or .env.<suffix>; the Dockerfiles and the build scripts name no
 // .env on a line that is not a comment; the pynithy securelock's pip lines
-// install no python-dotenv, which none of its sources imports. The tests
+// and its list of packages, requirements.txt, install no python-dotenv,
+// which none of its sources imports. The tests
 // check names and lines of these files; no test reads a .env file.
 'use strict';
 
@@ -276,6 +277,12 @@ test('the pynithy securelock image installs no python-dotenv', () => {
   const lines = DOCKERFILES.slice(1).flatMap((file) => pipLines(fs.readFileSync(file, 'utf8')));
   assert.ok(lines.length > 0, 'the freeze stage installs the securelock\'s packages');
   for (const line of lines) assert.doesNotMatch(line, /python[-_.]?dotenv\b/i);
+  // The one list of the securelock's packages, which that line installs.
+  assert.ok(lines.some((line) => line.includes('-r /freeze/requirements.txt')), lines.join('\n'));
+  const listed = fs.readFileSync(path.join(PYNITHY_SECURELOCK, 'requirements.txt'), 'utf8').split(/\r?\n/)
+    .map((line) => line.trim()).filter((line) => line && !line.startsWith('#') && !line.startsWith('--'));
+  assert.ok(listed.length > 0, 'requirements.txt names the securelock\'s packages');
+  for (const line of listed) assert.doesNotMatch(line, /^python[-_.]?dotenv\b/i, line);
 });
 
 test('the build checks find a .env file by its name and on a build line, and pass the other names and lines', () => {

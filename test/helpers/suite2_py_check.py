@@ -1,16 +1,24 @@
-"""Runs the Python securelock's suite2.py (pynithy/build/securelock/src) over
-the specification's handover.json and key-set.json, whose paths are the
-first two arguments, and prints one JSON object of what its code computes,
-for test/suite2SecurelockPython.test.js to compare with the files' values."""
+"""Runs the Python securelock's suite-2 modules (pynithy/build/securelock/src:
+suite2_kem.py, suite2_hpke.py, suite2_handover.py, suite2_key_set.py) over the
+specification's handover.json and key-set.json, whose paths are the first two
+arguments, and prints one JSON object of what their code computes, for
+test/suite2SecurelockPython.test.js to compare with the files' values. The
+modules are called as the Python SDK's tests of the two files call them
+(tests/test_suite2_handover_vectors.py, tests/test_suite2_key_set_vectors.py).
+Their import writes no bytecode beside them."""
 import hashlib
 import json
 import os
 import sys
 
+sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "pynithy", "build", "securelock", "src"))
 
-import suite2  # noqa: E402
+import suite2_handover as h  # noqa: E402
+import suite2_hpke as hpke  # noqa: E402
+import suite2_kem as kem  # noqa: E402
+import suite2_key_set as ks  # noqa: E402
 
 with open(sys.argv[1], encoding="utf-8") as f:
     handover = json.load(f)
@@ -29,55 +37,96 @@ def zx(data):
     return "0x" + data.hex()
 
 
-def seed(which):
-    return hx(images[which]["seed"])
+def keys(which):
+    """(private key, public key) of the image's seed, the library's."""
+    return kem.KEM.key_pair(hx(images[which]["seed"]))
+
+
+def envelope_why(open_):
+    """None where `open_` opens its envelope, else the test it fails."""
+    try:
+        open_()
+    except h.EnvelopeRefused as refused:
+        return refused.why
+    return None
+
+
+def object_read(data, key, direction, name, last=None):
+    """(plaintext, counter, why) of the ECH2 object `data`."""
+    try:
+        plaintext, counter = h.open_object(data, key, direction, name, last)
+    except h.ObjectRefused as refused:
+        return None, None, refused.why
+    return plaintext, counter, None
+
+
+class GivenEncapsulation:
+    """A KEM whose encapsulation answers the vector's encapsulation and shared
+    secret: pyca's ML-KEM draws its own randomness, so the envelope the
+    vector fixes is sealed over the step after the encapsulation."""
+
+    def __init__(self, enc, secret):
+        self.enc = enc
+        self.secret = secret
+
+    def encapsulate(self, public_key):
+        return self.enc, self.secret
 
 
 out = {"images": {}, "objects": {}, "refusals": {}, "readers": {}, "unsafeReaders": {}}
 
 for which in ("securelock", "trustedzone", "anotherTrustedzone", "unsafeTrustedzone", "unsafeSecurelock"):
-    _, _, public_key = suite2.key_pair(seed(which))
-    value = suite2.value_of(1, public_key)
+    entry = images[which]
+    _, public_key = keys(which)
+    value = ks.build_value(public_key, entry.get("keyVersion", entry["record"]["version"]))
     out["images"][which] = {
         "publicKey": zx(public_key), "value": zx(value), "valueSha256": zx(hashlib.sha256(value).digest()),
-        "harvestLine": suite2.harvest_line(public_key),
+        "harvestLine": ks.harvest_line(public_key),
     }
 
+sl_private, _ = keys("securelock")
+tz_private, tz_public = keys("trustedzone")
+
 task = hx(v["task"]["envelope"])
-plaintext, task_context, why = suite2.open_envelope(task, suite2.KIND_TASK, v["orderId"], seed("securelock"), v["chainId"], v["pox"])
-psk = suite2.psk_of(task_context)
-psk_id = suite2.psk_id_of(task)
+binding, psk, psk_id = h.open_task(task, v["orderId"], sl_private, v["chainId"], v["pox"])
+plaintext, _ = h.open_envelope(task, h.KIND_TASK, v["orderId"], sl_private, v["chainId"], v["pox"])
 out["task"] = {
-    "why": why, "plaintext": plaintext.decode("utf-8"), "read": suite2.read_task_plaintext(plaintext, v["orderId"]),
-    "info": zx(suite2.seal_info(v["chainId"], v["pox"], task[:31])), "psk": zx(psk), "pskId": zx(psk_id),
-    "sharedSecret": zx(suite2.decapsulate(task[31:31 + 1665], seed("securelock"))),
+    "why": envelope_why(lambda: h.open_task(task, v["orderId"], sl_private, v["chainId"], v["pox"])),
+    "plaintext": plaintext.decode("utf-8"),
+    "read": {"order_id": binding.order_id, "challenge": binding.challenge, "caller": binding.caller},
+    "info": zx(h.seal_info(v["chainId"], v["pox"], task[:h.HEADER_BYTES])), "psk": zx(psk), "pskId": zx(psk_id),
+    "sharedSecret": zx(kem.KEM.decapsulate(sl_private, task[h.HEADER_BYTES:h.HEADER_BYTES + kem.ENC_BYTES])),
 }
 
 ready_vector = hx(v["ready"]["envelope"])
-envelope, context = suite2.envelope_of(
-    suite2.KIND_READY, ready_vector[31:31 + 1665], hx(v["ready"]["sharedSecret"]), 1, v["orderId"], v["chainId"], v["pox"],
-    v["ready"]["plaintext"].encode("utf-8"), psk, psk_id)
-kf, kb = suite2.direction_keys_of(context)
-out["readyOfVectorEncapsulation"] = {"envelope": zx(envelope), "key": zx(context["key"]), "baseNonce": zx(context["base_nonce"]),
+given = GivenEncapsulation(ready_vector[h.HEADER_BYTES:h.HEADER_BYTES + kem.ENC_BYTES], hx(v["ready"]["sharedSecret"]))
+ready_plaintext = v["ready"]["plaintext"].encode("utf-8")
+tz_version = v["keys"]["trustedzoneKeyVersion"]
+envelope, kf, kb = h.seal_ready(tz_public, tz_version, v["orderId"], ready_plaintext, psk, psk_id, v["chainId"], v["pox"],
+                                kem=given)
+_, context = h.seal_envelope(tz_public, h.KIND_READY, tz_version, v["orderId"], ready_plaintext, v["chainId"], v["pox"],
+                             psk, psk_id, kem=given)
+out["readyOfVectorEncapsulation"] = {"envelope": zx(envelope), "key": zx(context.key), "baseNonce": zx(context.base_nonce),
                                      "kf": zx(kf), "kb": zx(kb)}
 
 # The securelock's own ready object, with the library's randomness, read by
 # the trustedzone's key.
-own, own_context = suite2.seal_envelope(suite2.KIND_READY, hx(images["trustedzone"]["publicKey"]), 1, v["orderId"], v["chainId"], v["pox"],
-                                        v["ready"]["plaintext"].encode("utf-8"), psk, psk_id)
-opened, opened_context, opened_why = suite2.open_envelope(own, suite2.KIND_READY, v["orderId"], seed("trustedzone"), v["chainId"], v["pox"], psk, psk_id)
+own, own_kf, own_kb = h.seal_ready(tz_public, tz_version, v["orderId"], ready_plaintext, psk, psk_id, v["chainId"], v["pox"])
+opened_why = envelope_why(lambda: h.open_envelope(own, h.KIND_READY, v["orderId"], tz_private, v["chainId"], v["pox"], psk, psk_id))
+opened, opened_context = h.open_envelope(own, h.KIND_READY, v["orderId"], tz_private, v["chainId"], v["pox"], psk, psk_id)
 out["ownReady"] = {"why": opened_why, "plaintext": opened.decode("utf-8"),
-                   "sameKeys": suite2.direction_keys_of(own_context) == suite2.direction_keys_of(opened_context),
-                   "differsFromVector": suite2.direction_keys_of(own_context)[0] != kf}
+                   "sameKeys": (hpke.export(opened_context, h.FORWARD_LABEL, h.DIRECTION_KEY_BYTES),
+                                hpke.export(opened_context, h.BACK_LABEL, h.DIRECTION_KEY_BYTES)) == (own_kf, own_kb),
+                   "differsFromVector": own_kf != kf}
 
 kf = hx(v["ready"]["kf"])
 kb = hx(v["ready"]["kb"])
 # The back objects of one run in their order: the mark (the clock's
 # plaintext) at 0, the result at 1 and its code at 2.
-channel = suite2.HandoverChannel(kf, kb)
-out["back"] = {"started": zx(channel.seal_back("run.started.securelock", v["clock"]["plaintext"].encode("utf-8"))),
-               "result": zx(channel.seal_back("result.txt.securelock", b"Hello, World!")),
-               "resultCode": zx(channel.seal_back("result_code.txt.securelock", b"0"))}
+directions = h.Directions(kf, kb)
+out["back"] = {"started": zx(directions.write("run.started.securelock", v["clock"]["plaintext"].encode("utf-8"))),
+               "result": zx(directions.write("result.txt.securelock", b"Hello, World!")),
+               "resultCode": zx(directions.write("result_code.txt.securelock", b"0"))}
 
 
 by_name = {o["name"]: o for o in v["objects"]}
@@ -90,56 +139,63 @@ for name, path in large.items():
     with open(path, "rb") as f:
         by_name[name] = dict(by_name[name], hex=f.read().hex())
 reads = {
-    "clock": (by_name["clock"]["hex"], kf, suite2.FORWARD, "task.clock.securelock", None),
-    "payload": (by_name["payload"]["hex"], kf, suite2.FORWARD, "payload.etny.securelock", None),
-    "payload-one-full-chunk": (by_name["payload-one-full-chunk"]["hex"], kf, suite2.FORWARD, "payload.etny.securelock", None),
-    "payload-last-flag-first": (by_name["payload-last-flag-first"]["hex"], kf, suite2.FORWARD, "payload.etny.securelock", None),
-    "input": (by_name["input"]["hex"], kf, suite2.FORWARD, "input.txt.securelock", None),
-    "started": (by_name["started"]["hex"], kb, suite2.BACK, "run.started.securelock", None),
-    "result": (by_name["result"]["hex"], kb, suite2.BACK, "result.txt.securelock", None),
-    "result-code": (by_name["result-code"]["hex"], kb, suite2.BACK, "result_code.txt.securelock", None),
-    "input-under-another-name": (by_name["input-under-another-name"]["hex"], kf, suite2.FORWARD, "payload.etny.securelock", None),
-    "input-counter-not-above": (by_name["input-counter-not-above"]["hex"], kf, suite2.FORWARD, "input.txt.securelock", 2),
-    "input-chunk-bit": (by_name["input-chunk-bit"]["hex"], kf, suite2.FORWARD, "input.txt.securelock", None),
-    "result-as-forward": (by_name["result-as-forward"]["hex"], kb, suite2.FORWARD, "result.txt.securelock", None),
-    "input-under-kb": (by_name["input-under-kb"]["hex"], kb, suite2.FORWARD, "input.txt.securelock", None),
+    "clock": (by_name["clock"]["hex"], kf, h.FORWARD, "task.clock.securelock", None),
+    "payload": (by_name["payload"]["hex"], kf, h.FORWARD, "payload.etny.securelock", None),
+    "payload-one-full-chunk": (by_name["payload-one-full-chunk"]["hex"], kf, h.FORWARD, "payload.etny.securelock", None),
+    "payload-last-flag-first": (by_name["payload-last-flag-first"]["hex"], kf, h.FORWARD, "payload.etny.securelock", None),
+    "input": (by_name["input"]["hex"], kf, h.FORWARD, "input.txt.securelock", None),
+    "started": (by_name["started"]["hex"], kb, h.BACK, "run.started.securelock", None),
+    "result": (by_name["result"]["hex"], kb, h.BACK, "result.txt.securelock", None),
+    "result-code": (by_name["result-code"]["hex"], kb, h.BACK, "result_code.txt.securelock", None),
+    "input-under-another-name": (by_name["input-under-another-name"]["hex"], kf, h.FORWARD, "payload.etny.securelock", None),
+    "input-counter-not-above": (by_name["input-counter-not-above"]["hex"], kf, h.FORWARD, "input.txt.securelock", 2),
+    "input-chunk-bit": (by_name["input-chunk-bit"]["hex"], kf, h.FORWARD, "input.txt.securelock", None),
+    "result-as-forward": (by_name["result-as-forward"]["hex"], kb, h.FORWARD, "result.txt.securelock", None),
+    "input-under-kb": (by_name["input-under-kb"]["hex"], kb, h.FORWARD, "input.txt.securelock", None),
 }
 for name, (data, key, direction, object_name, last) in reads.items():
-    plaintext, counter, why = suite2.read_object(hx(data), key, direction, object_name, last)
+    plaintext, counter, why = object_read(hx(data), key, direction, object_name, last)
     out["objects"][name] = {"why": why, "counter": counter,
                             "plaintextSha256": None if plaintext is None else zx(hashlib.sha256(plaintext).digest())}
 
 forged = hx(v["forgery"]["forgedTask"])
-_, forged_context, forged_why = suite2.open_envelope(forged, suite2.KIND_TASK, v["orderId"], seed("securelock"), v["chainId"], v["pox"])
-out["forgery"] = {"opens": forged_why is None}
-ready_to_forged = hx(v["forgery"]["readyToForged"])
-_, rf_context, rf_why = suite2.open_envelope(ready_to_forged, suite2.KIND_READY, v["orderId"], seed("trustedzone"), v["chainId"], v["pox"],
-                                             suite2.psk_of(forged_context), suite2.psk_id_of(forged))
-forged_kf = suite2.direction_keys_of(rf_context)[0]
+out["forgery"] = {"opens": envelope_why(lambda: h.open_task(forged, v["orderId"], sl_private, v["chainId"], v["pox"])) is None}
+_, forged_psk, forged_psk_id = h.open_task(forged, v["orderId"], sl_private, v["chainId"], v["pox"])
+_, rf_context = h.open_envelope(hx(v["forgery"]["readyToForged"]), h.KIND_READY, v["orderId"], tz_private, v["chainId"], v["pox"],
+                                forged_psk, forged_psk_id)
+forged_kf = hpke.export(rf_context, h.FORWARD_LABEL, h.DIRECTION_KEY_BYTES)
 out["forgery"]["securelockKf"] = zx(forged_kf)
-out["forgery"]["partyPayload"] = suite2.read_object(hx(v["forgery"]["partyPayload"]), forged_kf, suite2.FORWARD, "payload.etny.securelock", None)[2]
-out["secondStart"] = suite2.read_object(hx(v["secondStart"]["backObject"]), kb, suite2.BACK, "result.txt.securelock", None)[2]
+out["forgery"]["partyPayload"] = object_read(hx(v["forgery"]["partyPayload"]), forged_kf, h.FORWARD, "payload.etny.securelock")[2]
+out["secondStart"] = object_read(hx(v["secondStart"]["backObject"]), kb, h.BACK, "result.txt.securelock")[2]
 
-out["refusals"]["task-for-order-8"] = suite2.open_envelope(task, suite2.KIND_TASK, v["orderId"] + 1, seed("securelock"), v["chainId"], v["pox"])[2]
-out["refusals"]["ready-of-another-run"] = suite2.open_envelope(ready_vector, suite2.KIND_READY, v["orderId"], seed("trustedzone"), v["chainId"], v["pox"],
-                                                               suite2.psk_of(forged_context), suite2.psk_id_of(forged))[2]
-out["refusals"]["task-as-ready"] = suite2.open_envelope(task, suite2.KIND_READY, v["orderId"], seed("trustedzone"), v["chainId"], v["pox"], psk, psk_id)[2]
+out["refusals"]["task-for-order-8"] = envelope_why(lambda: h.open_task(task, v["orderId"] + 1, sl_private, v["chainId"], v["pox"]))
+out["refusals"]["ready-of-another-run"] = envelope_why(lambda: h.open_envelope(
+    ready_vector, h.KIND_READY, v["orderId"], tz_private, v["chainId"], v["pox"], forged_psk, forged_psk_id))
+out["refusals"]["task-as-ready"] = envelope_why(lambda: h.open_envelope(
+    task, h.KIND_READY, v["orderId"], tz_private, v["chainId"], v["pox"], psk, psk_id))
 
 
 def value_of_case(case):
-    if "valueIs" in case:
+    """A case's value: given, named by valueIs, or none (valueIs null)."""
+    if case.get("value") is not None:
+        return hx(case["value"])
+    if case.get("valueIs"):
         node = key_set["vectors"]
         for part in case["valueIs"].split("."):
             node = node[part]
         return hx(node)
-    return hx(case["value"])
+    return b""
+
+
+def recorded(case):
+    """The key store's answer at the record's name: (version, key)."""
+    return lambda name: (case["record"]["version"], hx(case["record"]["key"]))
 
 
 for case in key_set["vectors"]["readers"]["cases"]:
-    out["readers"][case["name"]] = suite2.check_value(value_of_case(case), case["session"], (case["record"]["version"], hx(case["record"]["key"])))
+    out["readers"][case["name"]] = ks.attested_refusal(value_of_case(case), case["session"], recorded(case))
 for case in key_set["vectors"]["unsafe"]["readers"]["cases"]:
-    out["unsafeReaders"][case["name"]] = suite2.check_value(value_of_case(case), case["session"],
-                                                           (case["record"]["version"], hx(case["record"]["key"])), unsafe=True)
-out["recordNames"] = [suite2.record_name_of(images["securelock"]["session"]), suite2.record_name_of(images["trustedzone"]["session"])]
+    out["unsafeReaders"][case["name"]] = ks.value_refusal(value_of_case(case))
+out["recordNames"] = [ks.record_name(images["securelock"]["session"]), ks.record_name(images["trustedzone"]["session"])]
 
 print(json.dumps(out))

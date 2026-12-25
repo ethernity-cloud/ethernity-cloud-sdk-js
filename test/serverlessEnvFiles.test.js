@@ -21,6 +21,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { find, refusal } = require('../serverlessEnvFiles.js');
+const { shownAt } = require('./helpers/litvmCheckout.js');
 
 const ROOT = path.join(__dirname, '..');
 const HEAD = 'ERROR: src/serverless holds a file named .env or .env.<name>:';
@@ -202,13 +203,15 @@ for (const entry of ENTRIES) {
 }
 
 test('the Python SDK\'s build prints the same lines', async (t) => {
-  const { pythonSdkDir, ENV_VAR } = await import('../scripts/sync-pynithy.mjs');
-  const file = path.join(pythonSdkDir(), 'ethernity_cloud_sdk_py', 'commands', 'pynithy', 'build.py');
-  if (!fs.existsSync(file)) {
-    t.skip(`no Python SDK checkout at ${pythonSdkDir()} (set ${ENV_VAR})`);
+  const { pythonSdkDir, ENV_VAR, PYTHON_SDK_COMMIT } = await import('../scripts/sync-pynithy.mjs');
+  // build.py at the commit the mirror is, read with git show from the
+  // checkout whatever branch its folder stands on.
+  const shown = shownAt(pythonSdkDir(), 'ethernity_cloud_sdk_py/commands/pynithy/build.py', PYTHON_SDK_COMMIT);
+  if (shown === null) {
+    t.skip(`no checkout of ethernity-cloud-sdk-py holding ${PYTHON_SDK_COMMIT} at ${pythonSdkDir()} (set ${ENV_VAR})`);
     return;
   }
-  const source = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+  const source = shown.toString('utf8');
   for (const line of [HEAD, ...TAIL]) assert.ok(source.includes(`    print(${JSON.stringify(line)})\n`), line);
   assert.ok(source.includes('        print(f"       src/serverless/{name}")\n'));
 });

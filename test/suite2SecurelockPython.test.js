@@ -1,11 +1,12 @@
-// The Python securelock's suite-2 primitives (pynithy/build/securelock/src/
-// suite2.py) against the vectors of pox-smart-contract-litvm spec at
-// SOURCE_COMMIT (handover.json, key-set.json): test/helpers/suite2_py_check.py
-// runs the module in the interpreter ETHERNITY_SECURELOCK_PYTHON names, which
-// holds pyca/cryptography 47 or later (ML-KEM), and prints what its code
-// computes. pyca's ML-KEM encapsulation draws its own randomness, so the ready
-// object is checked over the vector's encapsulation and shared secret
-// (envelope_of, the step after the encapsulation), and the module's own
+// The Python securelock's suite-2 modules (pynithy/build/securelock/src:
+// suite2_kem.py, suite2_hpke.py, suite2_handover.py, suite2_key_set.py)
+// against the vectors of pox-smart-contract-litvm spec at SOURCE_COMMIT
+// (handover.json, key-set.json): test/helpers/suite2_py_check.py runs the
+// modules in the interpreter ETHERNITY_SECURELOCK_PYTHON names, which holds
+// pyca/cryptography 47 or later (ML-KEM), and prints what their code
+// computes. pyca's ML-KEM encapsulation draws its own randomness, so the
+// ready object is sealed over a KEM that answers the vector's encapsulation
+// and shared secret (the step after the encapsulation), and the modules' own
 // ready object, sealed with fresh randomness, is read with the trustedzone's
 // seed. The payload objects, which the file gives by their SHA-256, are the
 // JavaScript securelock's seal of the vector's plaintexts, checked against
@@ -52,7 +53,7 @@ function unavailable() {
 
 const skip = unavailable();
 
-test('the Python securelock\'s suite2.py reproduces handover.json and key-set.json', { skip: skip || false }, () => {
+test('the Python securelock\'s suite-2 modules reproduce handover.json and key-set.json', { skip: skip || false }, () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecld-suite2-py-'));
   const handoverBytes = specBytes('handover.json');
   const keySetBytes = specBytes('key-set.json');

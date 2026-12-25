@@ -3,8 +3,8 @@
  * the extension Dockerfile.tpl links).
  *
  * The link line defines FIXED_START_SESSION, a string literal: the name of
- * the securelock's CAS session, the one securelock.py reads its key and
- * certificate under.
+ * the securelock's CAS session, the one securelock.py reads its key, its
+ * certificate and its suite-2 seed under.
  *
  * The argument vector is the image's ENTRYPOINT: the interpreter isolated
  * (-I: no PYTHON* variable is read, no user site directory and no script
@@ -37,9 +37,6 @@
  *   ESR_CONTRACT_ADDRESS  the ESR registry the image's environment and the CAS
  *                         session's name; the securelock runs no ESR without
  *                         it.
- * esr_wallet.py also reads ESR_IDENTITY_SECRET, which is not passed: no build
- * or session sets it, and it decides only whether the warning that the ESR
- * identity is reproducible is logged.
  *
  * The working directory is the entry's, the image's SCONE_PWD and WORKDIR
  * (Dockerfile.tpl).
@@ -54,7 +51,7 @@
  *                         which holds the files the CAS session places: the
  *                         certificate authority's certificate and the
  *                         certificate under /app, and under /private the
- *                         key.
+ *                         key and the suite-2 seed (SUITE2_KEY).
  */
 #if !defined(FIXED_START_SESSION)
 #error "the build defines FIXED_START_SESSION: the name of the securelock's CAS session, a string literal"
@@ -81,4 +78,4 @@ _Static_assert(sizeof FIXED_START_SESSION > 1, "FIXED_START_SESSION is not empty
     { 'N', "/app", FIXED_START_SESSION "\0" }, \
     { 'N', "/app/" FIXED_START_SESSION, "ca.pem\0" "cert.pem\0" }, \
     { 'N', "/private", FIXED_START_SESSION "\0" }, \
-    { 'N', "/private/" FIXED_START_SESSION, "key.pem\0" },
+    { 'N', "/private/" FIXED_START_SESSION, "key.pem\0" "SUITE2_KEY\0" },

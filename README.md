@@ -876,12 +876,23 @@ securelock writes carries the `.securelock` suffix).
   fails otherwise. The pynithy securelock carries
   the same three files (`fixed_start.c`, `tree_digest.sh`, `elf_needed.sh`)
   with its own header (the mirror below).
-- **The pynithy mirror.** `pynithy/build/securelock` is a byte-for-byte copy
-  of the Python SDK's securelock tree (`ethernity-cloud-sdk-py`,
-  `ethernity_cloud_sdk_py/commands/pynithy/build/securelock`), never edited
-  here: `node scripts/sync-pynithy.mjs [--check] [<path>]` copies it
-  (`ETHERNITY_CLOUD_SDK_PY` names the checkout) and `test/pynithyMirror.test.js`
-  fails when the mirror differs.
+- **The pynithy mirror.** `pynithy/build/securelock` and
+  `pynithy/run/etny-securelock-test.yaml.tpl` are the Python SDK's securelock
+  tree (`ethernity-cloud-sdk-py`,
+  `ethernity_cloud_sdk_py/commands/pynithy/build/securelock`: its
+  `Dockerfile.base.tpl`, `Dockerfile.tpl`, `requirements.txt`, `scripts/`,
+  `src/` and `fixed-start/`) and the securelock's session template
+  (`ethernity_cloud_sdk_py/commands/pynithy/run/etny-securelock-test.yaml.tpl`)
+  at one commit of that repository, `6c1edf0`, which
+  `scripts/sync-pynithy.mjs` names (`PYTHON_SDK_COMMIT`); they are never
+  edited here. `node scripts/sync-pynithy.mjs [--check] [<path>]` reads that
+  commit's files as blobs, with `git ls-tree` and `git show` in the checkout
+  the argument names (else `ETHERNITY_CLOUD_SDK_PY`, else
+  `../ethernity-cloud-sdk-py`), whatever branch its folder stands on, and
+  writes each file that differs and removes each the commit does not hold,
+  or with `--check` lists them; a checkout that does not hold the commit ends
+  it with status 2. `test/pynithyMirror.test.js` fails where the mirror is
+  not that commit's and skips where no checkout holds the commit.
 
 ## Project Structure
 
@@ -904,7 +915,7 @@ nodenithy/                                                the Nodenithy securelo
 pynithy/                                                  the Pynithy road, its mirror of the Python
                                                           SDK's securelock and its template
 examples/esr-counter/                                     a dApp that saves state
-scripts/sync-pynithy.mjs                                  the mirror's copy from the Python SDK
+scripts/sync-pynithy.mjs                                  the mirror, written from a commit of the Python SDK
 test/                                                     the suite (npm test)
 ```
 

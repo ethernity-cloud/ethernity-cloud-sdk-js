@@ -3,8 +3,10 @@
 // the backend's table, or of the SDK's result, fetch and read calls, with
 // literal values; on a session the assignment of a function of the table to
 // the input handler's slot; the bounds of the text and of its nesting; the
-// backend's table read from the entry file's text and the loaded backend.
-// Each table below is a list of payloads, each entry named in a failure.
+// backend's table read from the entry file's text and the loaded backend;
+// the refusal's text and the two bounds held to the Pynithy securelock's
+// (pynithy/build/securelock/src/payload_form.py, read as text). Each table
+// below is a list of payloads, each entry named in a failure.
 'use strict';
 
 const test = require('node:test');
@@ -244,4 +246,20 @@ test('the table of the template\'s backend and of the ESR example\'s is their fu
 
 test('the refusal\'s text and the two bounds are the module\'s constants', () => {
   assert.equal(form.PAYLOAD_REFUSED_TEXT, 'PAYLOAD_NOT_DEFINED: the payload is not one call of a backend function with literal arguments');
+});
+
+test('the two securelocks hold the same text and the same two bounds: payload_form.js\'s constants are those of the Pynithy securelock\'s payload_form.py', () => {
+  const python = fs.readFileSync(path.join(ROOT, 'pynithy', 'build', 'securelock', 'src', 'payload_form.py'), 'utf8').split(/\r?\n/);
+  // The value of the one line of the module that reads `NAME = <literal>`:
+  // a string between double quotes, read as JSON reads it, or a whole number.
+  const constant = (name) => {
+    const lines = python.filter((line) => line.startsWith(`${name} = `));
+    assert.equal(lines.length, 1, name);
+    const literal = lines[0].slice(name.length + 3);
+    assert.match(literal, /^("[^"\\]*"|[0-9]+)$/, name);
+    return JSON.parse(literal);
+  };
+  assert.equal(form.PAYLOAD_REFUSED_TEXT, constant('PAYLOAD_REFUSED_TEXT'));
+  assert.equal(form.PAYLOAD_TEXT_MAX_BYTES, constant('PAYLOAD_TEXT_MAX_BYTES'));
+  assert.equal(form.PAYLOAD_NESTING_MAX, constant('PAYLOAD_NESTING_MAX'));
 });

@@ -3,27 +3,26 @@ version: "0.3"
 
 security:
   attestation:
-    # A production enclave alone: no debug enclave is tolerated. The wildcard
-    # ["*"] ignores every Intel advisory, so an operator's platform is not
-    # refused for a TCB level that has no bearing on a test network. (A bare
-    # "*" is not a list: the CAS reads it as a literal advisory id, which
-    # ignores nothing.)
     tolerate: [hyperthreading, outdated-tcb, software-hardening-needed]
+    # Every network of this release is a testnet: the wildcard, so that an
+    # operator's platform is not refused for a TCB level that has no bearing
+    # on a test network.
     ignore_advisories: ["*"]
 
 services:
    - name: application
      image_name: application_image
      mrenclaves: [ "__MRENCLAVE__" ]
-     command: /usr/local/bin/python /etny-securelock/securelock.py
-     pwd: /
+     command: /usr/local/bin/python -I /etny-securelock/securelock.py
+     pwd: /etny-securelock
      environment:
-        # SCONE enclaves start with no HOME; the Python runtime and several
-        # libraries call os.path.expanduser('~') at startup and abort with
-        # "$HOME is not defined" before the enclave emits its public key.
+        # SCONE enclaves start with no HOME; several libs (and the Python
+        # runtime) call os.path.expanduser('~') at import/startup and abort
+        # with "$HOME is not defined", which kills the enclave before it can
+        # emit its public key. Provide a writable HOME so startup succeeds.
         HOME: /tmp
         # A CAS-provisioned enclave takes its environment from this session,
-        # not from the image's ENV; run.js fills in the ESR registry address.
+        # not from the image's ENV; publish.py fills in the ESR registry address.
         __ESR_ENVIRONMENT__
 
 images:
@@ -35,6 +34,11 @@ images:
          content: $$SCONE::SERVER_CERT:crt$$
        - path: /private/__ENCLAVE_NAME__/key.pem
          content: $$SCONE::SERVER_CERT:privatekey$$
+       # The securelock's suite-2 seed, the secret SUITE2_KEY, as 64
+       # lower-case hex digits (spec secret-kinds.json injection), which
+       # securelock.py reads as its MLKEM1024-P384 decapsulation key.
+       - path: /private/__ENCLAVE_NAME__/SUITE2_KEY
+         content: $$SCONE::SUITE2_KEY$$
 
 secrets:
    - name: CA_KEY
@@ -54,3 +58,6 @@ secrets:
      kind: x509
      endpoint: server
      private_key: SERVER_KEY
+   - name: SUITE2_KEY
+     kind: hybrid-kem-seed
+     key_type: MLKEM1024-P384

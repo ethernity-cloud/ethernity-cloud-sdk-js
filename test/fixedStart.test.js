@@ -286,8 +286,11 @@ test('a header and a session template that differ by one file differ in the comp
   // A template that places a file the header does not admit.
   assert.notDeepEqual(admittedBy(lf(header)),
     placedBy(changed(lf(template), key, `${key}\n       - path: /private/__ENCLAVE_NAME__/TAG_SECRET`)));
-  // The pynithy header with the seed, beside its template, which places none.
-  assert.notDeepEqual(admittedBy(changed(lf(mirrorHeader), '"key.pem\\0" }', `"key.pem\\0"${seed} }`)), placedBy(lf(mirrorTemplate)));
+  // The pynithy header without the seed, beside its template.
+  assert.notDeepEqual(admittedBy(changed(lf(mirrorHeader), seed, '')), placedBy(lf(mirrorTemplate)));
+  // The pynithy template with one file more, beside its header.
+  assert.notDeepEqual(admittedBy(lf(mirrorHeader)),
+    placedBy(changed(lf(mirrorTemplate), key, `${key}\n       - path: /private/__ENCLAVE_NAME__/TAG_SECRET`)));
 });
 
 test('fixed-start/ holds the launcher, the two scripts and the securelock\'s header, and no list of paths', () => {
