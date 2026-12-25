@@ -30,6 +30,7 @@ const USAGE = {
     'saved state is emulated in .ecld-esr-local.*.json. With saved state on a payload is one call of a function of the backend,',
     'or of the SDK\'s result and read calls, with literal values; without it a script. serve starts the local API of the',
     'runner\'s LOCAL mode, which answers this machine\'s loopback alone and runs one task at a time.',
+    'A Pynithy project (backend.py and no backend.js) ends it with status 2: run ecld-test of ethernity-cloud-sdk-py there.',
   ],
   'ecld-info': [
     'Usage: ecld-info [network | trustedzone | securelock | execution | esr address|count|state|version|nonce|list]',

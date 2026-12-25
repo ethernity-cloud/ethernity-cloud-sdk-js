@@ -15,6 +15,11 @@
  * before anything is paid for on-chain. It does not validate attestation,
  * checksums or encryption; those need a real (testnet) run.
  *
+ * A project whose src/serverless holds backend.py and no backend.js is a
+ * Pynithy project, whose backend and payload are Python: ecld-test, and
+ * ecld-test serve, end with status 2 over PYTHON_BACKEND on the error
+ * output, nothing staged, run or listened on.
+ *
  * Where the project's saved state is on and the process's environment holds
  * no ESR_CONTRACT_ADDRESS, the command sets it, before the executor is
  * loaded, to the registry address its local emulation configures the state
@@ -116,6 +121,9 @@ const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
 const ORIGIN_SCHEMES = ['http:', 'https:'];
 // The answer of a request the server does not answer.
 const REFUSED = { error: 'this server answers this machine\'s loopback alone' };
+// The end of ecld-test, and of ecld-test serve, on a Pynithy project.
+const PYTHON_BACKEND = 'ecld-test: src/serverless holds backend.py and no backend.js: this is a Pynithy project, whose backend and payload '
+  + 'are Python. This command runs JavaScript alone: run ecld-test of ethernity-cloud-sdk-py in this project. Nothing was run.';
 // The loopback addresses: 127.0.0.0/8 and ::1; an IPv4 address mapped into
 // IPv6 is checked as its IPv4 address.
 const LOOPBACK = new net.BlockList();
@@ -177,10 +185,6 @@ function loadExecutor(projectSrc, { savedState = false } = {}) {
   if (fs.existsSync(backendJs)) {
     copyDir(backendDir, path.join(stage, 'serverless'));
     console.log(`backend : ${backendJs}`);
-  } else if (fs.existsSync(path.join(backendDir, 'backend.py'))) {
-    console.log('backend : backend.py found — this is a Pynithy project; use');
-    console.log('          ecld-test from ethernity-cloud-sdk-py instead.');
-    console.log('          Continuing with bare globals (stock-enclave mode).');
   } else {
     console.log('backend : none found — running with bare globals, like a stock enclave');
   }
@@ -195,6 +199,13 @@ function loadExecutor(projectSrc, { savedState = false } = {}) {
   const executor = require(path.join(stage, 'etny_exec.js'));
   executor.__stageDir = stage;
   return executor;
+}
+
+/* Whether `projectSrc` (the project's src) is a Pynithy project's: its
+ * serverless directory holds backend.py and no backend.js. */
+function pythonBackend(projectSrc) {
+  const backendDir = path.join(projectSrc, 'serverless');
+  return fs.existsSync(path.join(backendDir, 'backend.py')) && !fs.existsSync(path.join(backendDir, 'backend.js'));
 }
 
 /* Whether the saved state of the project in `dir` is on: ESR_ENABLED
@@ -427,6 +438,10 @@ async function main() {
   }
 
   const projectSrc = path.resolve(opts.src);
+  if (pythonBackend(projectSrc)) {
+    console.error(PYTHON_BACKEND);
+    process.exit(2);
+  }
   const executor = loadExecutor(projectSrc, { savedState: projectSavedState(process.cwd()) });
   // Record the backend's exported names once for /v1/health.
   let backendFunctions;
@@ -482,6 +497,6 @@ if (require.main === module) {
 }
 
 module.exports = {
-  TASK_STATUS_NAMES, REFUSED, loadExecutor, projectSavedState, installEsr, runTask, loopbackPeer, loopbackHost, loopbackOrigin,
-  admitted, requestHandler, serve,
+  TASK_STATUS_NAMES, REFUSED, PYTHON_BACKEND, loadExecutor, pythonBackend, projectSavedState, installEsr, runTask, loopbackPeer,
+  loopbackHost, loopbackOrigin, admitted, requestHandler, serve,
 };

@@ -3,7 +3,8 @@
 // the tests that drive a run skip where no checkout holds the commit): the
 // flags and their bounds, the IPFS API the caller names, the network of a
 // row, the trustedzone, a run of mode session, the key, the bid of the
-// quote, the settings under the runner's names, --json and --timeout. A run
+// quote, the settings under the runner's names, --json and --timeout, a
+// payload of a dApp with saved state on each road. A run
 // is runCommand in this process, in a scratch project; nothing reaches a
 // chain or a network.
 'use strict';
@@ -20,6 +21,7 @@ const { parseArgs, executionFor, relaysPerHourFor, runCommand, UsageError, SESSI
 const { DEFAULTS } = require('../execution.js');
 const networks = require('../networks.js');
 const poxCheck = require('../poxCheck.js');
+const { PYTHON_NOT_READ } = require('../pynithy/pythonBackend.js');
 const { standIn } = require('./helpers/runner_standin.js');
 const { runnerEnums, runnerFile, runnerNotHeld } = require('./helpers/runnerCheckout.js');
 
@@ -407,6 +409,29 @@ test.describe('a run over the stand-in runner', { skip: driven }, () => {
     assert.equal(own.status, 2);
     const broken = await ecldRun(t, ['hello("World")'], { envFile: saved, backend: 'function hello( {', env: {} });
     assert.deepEqual([broken.status, broken.err], [2, [refusal]]);
+  });
+
+  test('on a Pynithy project with saved state on ecld-run prints PYTHON_NOT_READ once before the runner is loaded, on the error output with --json, and sends a script as given; with saved state off, and with --securelock of another dApp, it prints none', async (t) => {
+    const pynithy = 'PROJECT_NAME=demo\nBLOCKCHAIN_NETWORK=Bloxberg_Testnet\nSERVICE_TYPE=Pynithy\n';
+    const saved = `${pynithy}ESR_ENABLED=true\n`;
+    const script = 'hello(); "a script"';
+    const told = (lines) => lines.filter((line) => line === PYTHON_NOT_READ).length;
+    const on = await ecldRun(t, ['--bid-wei', '1', script], { envFile: saved });
+    assert.equal(on.status, 0, on.err.join('\n'));
+    assert.deepEqual([told(on.out), told(on.err)], [1, 0]);
+    assert.ok(on.out.indexOf(PYTHON_NOT_READ) < on.out.findIndex((line) => line.startsWith('network    :')));
+    assert.equal(on.loaded, 1);
+    assert.deepEqual([ranWith(on).code, ranWith(on).trustedzone], [script, 'etny-pynithy-testnet-pox20']);
+    const json = await ecldRun(t, ['--json', '--bid-wei', '1', script], { envFile: saved });
+    assert.equal(json.status, 0, json.err.join('\n'));
+    assert.deepEqual([told(json.out), told(json.err)], [0, 1]);
+    assert.equal(JSON.parse(json.out.join('\n')).value, 'Hello World');
+    for (const [args, envFile] of [[[], pynithy], [['--securelock', 'another-dapp'], saved]]) {
+      const r = await ecldRun(t, ['--bid-wei', '1', ...args, script], { envFile });
+      assert.equal(r.status, 0, r.err.join('\n'));
+      assert.deepEqual([told(r.out), told(r.err)], [0, 0], args.join(' '));
+      assert.equal(ranWith(r).code, script);
+    }
   });
 
   test('a runner that holds no call ecld-run makes ends the run with status 2, naming the call and a newer runner, before anything is constructed', async (t) => {
