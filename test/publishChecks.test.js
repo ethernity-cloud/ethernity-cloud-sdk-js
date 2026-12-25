@@ -241,19 +241,24 @@ function formRefusal(body, form, kinds, todays) {
   return null;
 }
 
-test('the session body a build renders is one the members install, with saved state on and off; a second seed is refused', { skip: specJson('secret-kinds.json') === null && notHeld() }, () => {
+test('the session body a build renders is one the members install, on both roads, with saved state on and off; a second seed is refused', { skip: specJson('secret-kinds.json') === null && notHeld() }, () => {
   const sk = specJson('secret-kinds.json');
   const read = (body) => formRefusal(body, sk.form, sk.kinds, sk.todaysKinds.kinds);
   for (const vector of sk.bodies) assert.equal(read(vector.body), vector.refusal, vector.name);
-  const template = fs.readFileSync(path.join(ROOT, 'nodenithy', 'run', 'etny-securelock-test.yaml.tpl'), 'utf8');
-  for (const env of [{ ESR_ENABLED: 'true' }, {}]) {
-    const body = template.replace(/__MRENCLAVE__/g, SIGNED).replace(/__ENCLAVE_NAME__/g, 'demo_SECURELOCK_V3_testnet_2')
-      .replace(/__NODE_FLAGS__/g, '--jitless ').replace(/__ESR_ENVIRONMENT__/g, esrSessionEnvironment(env, BLOXBERG));
-    assert.doesNotMatch(body, /\r|__[A-Z_]+__/);
-    assert.equal(read(body), null);
-    const second = body.replace('secrets:\n', 'secrets:\n   - name: SUITE2_KEY_TWO\n     kind: hybrid-kem-seed\n     key_type: MLKEM1024-P384\n');
-    assert.notEqual(second, body);
-    assert.equal(read(second), sk.form.texts.secondSeed.replace('<name>', 'SUITE2_KEY'));
+  // The Nodenithy template's tokens and the Pynithy one's, which holds no
+  // __NODE_FLAGS__.
+  for (const road of ['nodenithy', 'pynithy']) {
+    const template = fs.readFileSync(path.join(ROOT, road, 'run', 'etny-securelock-test.yaml.tpl'), 'utf8');
+    assert.equal(template.includes('__NODE_FLAGS__'), road === 'nodenithy', road);
+    for (const env of [{ ESR_ENABLED: 'true' }, {}]) {
+      const body = template.replace(/__MRENCLAVE__/g, SIGNED).replace(/__ENCLAVE_NAME__/g, 'demo_SECURELOCK_V3_testnet_2')
+        .replace(/__NODE_FLAGS__/g, '--jitless ').replace(/__ESR_ENVIRONMENT__/g, esrSessionEnvironment(env, BLOXBERG));
+      assert.doesNotMatch(body, /\r|__[A-Z_]+__/, road);
+      assert.equal(read(body), null, road);
+      const second = body.replace('secrets:\n', 'secrets:\n   - name: SUITE2_KEY_TWO\n     kind: hybrid-kem-seed\n     key_type: MLKEM1024-P384\n');
+      assert.notEqual(second, body, road);
+      assert.equal(read(second), sk.form.texts.secondSeed.replace('<name>', 'SUITE2_KEY'), road);
+    }
   }
 });
 

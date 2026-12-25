@@ -35,7 +35,7 @@ services:
         privileged: true
         image: localhost:5000/etny-securelock
         entrypoint: ""
-        command: [ "/usr/local/bin/python", "/etny-securelock/securelock.py" ]
+        command: [ "/usr/local/bin/python", "-I", "/etny-securelock/securelock.py" ]
         environment:
           - SCONE_CAS_ADDR=scone-cas.cf  # __CAS_ONLY__
           - SCONE_LAS_ADDR=las  # __CAS_ONLY__
@@ -61,12 +61,12 @@ services:
         privileged: true
         image: localhost:5000/etny-trustedzone
         entrypoint: ""
-        command: [ "/usr/local/bin/python", "/etny-trustedzone/trustedzone.py" ]
+        command: [ "/usr/local/bin/python", "-I", "/etny-trustedzone/trustedzone.py" ]
         environment:
           - SCONE_CAS_ADDR=scone-cas.cf  # __CAS_ONLY__
           - SCONE_LAS_ADDR=las  # __CAS_ONLY__
           - SCONE_CONFIG_ID=__ENCLAVE_NAME_TRUSTEDZONE__/application  # __CAS_ONLY__
-          - SCONE_HEAP=256M
+          - SCONE_HEAP=__TRUSTEDZONE_HEAP__
           - SCONE_QUEUES=${ETNY_SCONE_QUEUES:-4}
           - SCONE_LOG=FATAL
           - SCONE_ALLOW_DLOPEN=1

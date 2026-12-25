@@ -101,6 +101,9 @@ const runDir = `${currentDir}/node_modules/@ethernity-cloud/sdk-js/pynithy/run`;
 process.chdir(runDir);
 process.env.REGISTRY_PATH = `${currentDir}/registry`;
 const registryPath = process.env.REGISTRY_PATH;
+// The heap the network's trustedzone image is signed with: SCONE_HEAP of the
+// trustedzone's service in both composes (__TRUSTEDZONE_HEAP__).
+const TRUSTEDZONE_HEAP = '512M';
 
 const runDockerCommand = (service) => {
     const command = `docker-compose run --rm -e SCONE_LOG=INFO -e SCONE_HASH=1 ${service}`;
@@ -294,7 +297,8 @@ const main = async () => {
             process.exit(1);
         }
         let content = casConfig.renderCompose(fs.readFileSync(template, 'utf8'), cas, unsafe)
-            .replace(/__MEMORY_TO_ALLOCATE__/g, memory);
+            .replace(/__MEMORY_TO_ALLOCATE__/g, memory)
+            .replace(/__TRUSTEDZONE_HEAP__/g, TRUSTEDZONE_HEAP);
         if (file === 'docker-compose.yml') content = composeAgainst(content, localRegistry.host);
         fs.writeFileSync(file, content, 'utf8');
     }

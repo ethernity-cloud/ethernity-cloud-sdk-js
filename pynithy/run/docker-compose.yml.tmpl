@@ -39,13 +39,14 @@ services:
         privileged: true
         image: localhost:5000/etny-securelock
         entrypoint: ""
-        command: [ "/usr/local/bin/python", "/etny-securelock/securelock.py" ]
+        command: [ "/usr/local/bin/python", "-I", "/etny-securelock/securelock.py" ]
         environment:
           - SCONE_CAS_ADDR=scone-cas.cf  # __CAS_ONLY__
           - SCONE_LAS_ADDR=las  # __CAS_ONLY__
           - SCONE_CONFIG_ID=__ENCLAVE_NAME_SECURELOCK__/application  # __CAS_ONLY__
-          # SCONE_HEAP and SCONE_STACK are part of MRENCLAVE: the values the
-          # securelock was signed with (build.mjs, MEMORY_TO_ALLOCATE).
+          # SCONE_HEAP and SCONE_STACK are part of MRENCLAVE: the heap and the
+          # stack the securelock is signed with (build.mjs: MEMORY_TO_ALLOCATE
+          # and 4M).
           - SCONE_HEAP=__MEMORY_TO_ALLOCATE__
           # Enclave threads: twice the node's CPUs, at most the 64 TCS the
           # image is signed with; the node agent exports ETNY_SCONE_QUEUES.
@@ -65,14 +66,14 @@ services:
         privileged: true
         image: localhost:5000/etny-trustedzone
         entrypoint: ""
-        command: [ "/usr/local/bin/python", "/etny-trustedzone/trustedzone.py" ]
+        command: [ "/usr/local/bin/python", "-I", "/etny-trustedzone/trustedzone.py" ]
         environment:
           - SCONE_CAS_ADDR=scone-cas.cf  # __CAS_ONLY__
           - SCONE_LAS_ADDR=las  # __CAS_ONLY__
           - SCONE_CONFIG_ID=__ENCLAVE_NAME_TRUSTEDZONE__/application  # __CAS_ONLY__
-          # The heap the trustedzone was measured and registered with
-          # (etny-pynithy v3/run/docker-compose.yml).
-          - SCONE_HEAP=256M
+          # The heap the network's trustedzone image is signed with
+          # (run.js TRUSTEDZONE_HEAP).
+          - SCONE_HEAP=__TRUSTEDZONE_HEAP__
           - SCONE_QUEUES=${ETNY_SCONE_QUEUES:-4}
           - SCONE_LOG=FATAL
           - SCONE_ALLOW_DLOPEN=1
