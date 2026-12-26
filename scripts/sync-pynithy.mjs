@@ -38,7 +38,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // The commit of ethernity-cloud-sdk-py the mirror is.
-export const PYTHON_SDK_COMMIT = '6c1edf0';
+export const PYTHON_SDK_COMMIT = '8f65ad3';
 export const ENV_VAR = 'ETHERNITY_CLOUD_SDK_PY';
 export const DEFAULT_SDK_PY = path.join(ROOT, '..', 'ethernity-cloud-sdk-py');
 // The commit's paths of the tree and of the session template, as git names them.

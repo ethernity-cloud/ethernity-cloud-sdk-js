@@ -159,11 +159,11 @@ test('the securelock\'s lock file, its build\'s scripts and the README of its ke
   }
 });
 
-test('the Pynithy securelock\'s list of packages and its suite-2, bounded-read and payload-form modules are packed files; no file the Python SDK\'s tree does not hold is', { skip }, () => {
+test('the Pynithy securelock\'s list of packages and its suite-2, request-digest, bounded-read and payload-form modules are packed files; no file the Python SDK\'s tree does not hold is', { skip }, () => {
   const files = new Set(packedFiles());
   const MIRROR = 'pynithy/build/securelock';
   for (const file of ['requirements.txt', 'src/answered.py', 'src/bounded_http.py', 'src/chain_rpc.py', 'src/payload_form.py',
-    'src/suite2_handover.py', 'src/suite2_hpke.py', 'src/suite2_kem.py', 'src/suite2_key_set.py']) {
+    'src/suite2_handover.py', 'src/suite2_hpke.py', 'src/suite2_kem.py', 'src/suite2_key_set.py', 'src/task_digest.py']) {
     assert.ok(files.has(`${MIRROR}/${file}`), `${MIRROR}/${file} is not packed`);
   }
   for (const file of ['src/esr_local.py', 'src/etny_crypto.py', 'src/image_registry.abi', 'src/local_api.py', 'src/suite2.py']) {

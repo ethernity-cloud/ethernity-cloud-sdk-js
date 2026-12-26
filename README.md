@@ -118,7 +118,7 @@ an earlier release carries a certificate without it until it is built again.
 ### Pynithy dApps
 The Pynithy securelock is `ethernity-cloud-sdk-py`'s, built in the steps its
 build takes: `pynithy/build/securelock` is that SDK's securelock tree at its
-commit `6c1edf0` (see "The pynithy mirror" below), a SCONE 6.0.7 Python 3.14
+commit `8f65ad3` (see "The pynithy mirror" below), a SCONE 6.0.7 Python 3.14
 enclave your backend is frozen into. The securelock's own packages are the
 46 its `requirements.txt` pins, each by version and SHA-256, installed from
 wheels alone. `src/serverless/requirements.txt` lists the Python packages
@@ -886,10 +886,10 @@ securelock writes carries the `.securelock` suffix).
   the seed is zeroed and let go, before anything of the order's program is
   read: a second hand-over in the same process is not answered. It reads the
   order, opens `task.securelock` (an envelope of kind 0x05 sealed to its key;
-  the Nodenithy securelock reads its plaintext as seven members: the order,
-  the enclave challenge, the task caller, the commits and new keys the
-  purchase declares and the request digest key of the order's client
-  challenge, 64 lower-case hex digits read byte by byte), reads the
+  the Nodenithy and the Pynithy securelock alike read its plaintext as seven
+  members: the order, the enclave challenge, the task caller, the commits and
+  new keys the purchase declares and the request digest key of the order's
+  client challenge, 64 lower-case hex digits read byte by byte), reads the
   trustedzone's key set from the Image Registry and checks it (K1 to K7: the
   value's form, the key, the session name and the members' record of its
   SHA-256; K1 to K5 on a build that bakes no ValidatorRegistry), and writes
@@ -907,16 +907,16 @@ securelock writes carries the `.securelock` suffix).
   of an order that ended). The payload's and the input's checksums are the
   request strings' third fields of 64 hex digits (`0x` before them or not):
   a payload without one ends 6, an input string that names a file without one
-  ends 7; in the Nodenithy securelock a plaintext whose digest under the
-  request digest key (HMAC-SHA-256 under the key `task.securelock` carries,
-  of the role's label, a byte 0x00 and the plaintext; pox-smart-contract-litvm
+  ends 7; in both securelocks a plaintext whose digest under the request
+  digest key (HMAC-SHA-256 under the key `task.securelock` carries, of the
+  role's label, a byte 0x00 and the plaintext; pox-smart-contract-litvm
   `spec/proof-tags.json` `digest`) is not the string's checksum, compared in
   constant time, ends 6 or 7; and a payload or an input that is no UTF-8 ends
-  6 or 7 after them. The Nodenithy securelock zeroes the opened plaintext of
-  `task.securelock` once it has read it, and zeroes and lets go the request
-  digest key once the two digests are tested, whatever they answered, and on
-  every way out before that, before anything of the order's program is
-  read. An order is a session
+  6 or 7 after them. Both securelocks zero and let go the request digest key
+  once the two digests are tested, whatever they answered, and on every way
+  out before that, before anything of the order's program is read; the
+  Nodenithy securelock zeroes the opened plaintext of `task.securelock` too,
+  once it has read it. An order is a session
   where the request's input string begins `v4s:`; its config
   (`{"order_id":<n>,"close_after_seconds":<s>,"max_messages":<n>}`) is read
   next, and a plain task reads none. Then it reads the clock, writes its bytes
@@ -1094,7 +1094,7 @@ securelock writes carries the `.securelock` suffix).
   `Dockerfile.base.tpl`, `Dockerfile.tpl`, `requirements.txt`, `scripts/`,
   `src/` and `fixed-start/`) and the securelock's session template
   (`ethernity_cloud_sdk_py/commands/pynithy/run/etny-securelock-test.yaml.tpl`)
-  at one commit of that repository, `6c1edf0`, which
+  at one commit of that repository, `8f65ad3`, which
   `scripts/sync-pynithy.mjs` names (`PYTHON_SDK_COMMIT`); they are never
   edited here. `node scripts/sync-pynithy.mjs [--check] [<path>]` reads that
   commit's files as blobs, with `git ls-tree` and `git show` in the checkout
@@ -1103,9 +1103,7 @@ securelock writes carries the `.securelock` suffix).
   writes each file that differs and removes each the commit does not hold,
   or with `--check` lists them; a checkout that does not hold the commit ends
   it with status 2. `test/pynithyMirror.test.js` fails where the mirror is
-  not that commit's and skips where no checkout holds the commit. The
-  mirror's securelock reads `task.securelock` of six members and holds the
-  payload and the input to their SHA-256.
+  not that commit's and skips where no checkout holds the commit.
 
 ## Project Structure
 
@@ -1126,7 +1124,7 @@ cas/                                                      the CAS session, its r
 nodenithy/                                                the Nodenithy securelock, its build, its publish
                                                           and its Hello World template
 pynithy/                                                  the Pynithy road: its build and its publish, its
-                                                          mirror of the Python SDK's securelock at 6c1edf0
+                                                          mirror of the Python SDK's securelock at 8f65ad3
                                                           and its template
 examples/esr-counter/                                     a dApp that saves state
 scripts/sync-pynithy.mjs                                  the mirror, written from a commit of the Python SDK
@@ -1140,7 +1138,7 @@ test/                                                     the suite (npm test)
 - **`run.js`**: `ecld-run`, a payload run on the network as a task, a session in one run (`--mode session`, `--send`), a session order taken up again (`--attach`) and the list of this wallet's session orders that run (`--sessions`), through the runner's `run()`, `runSession()`, `attachSession()` and `listSessions()`.
 - **`info.js`**: `ecld-info`, the read-only diagnostics.
 - **`nodenithy/`**: the Nodenithy securelock (`build/securelock/`), its build (`build.mjs`), its publish (`run.js`, `run/`) and its Hello World template (`src/`, `public/`).
-- **`pynithy/`**: the Pynithy road: its build (`build.mjs`, which stages its context and renders the Dockerfiles with `securelockDockerfile.js`; `pythonBackend.js`, what the commands hold of a Python backend), its publish (`run.js`, the steps of `nodenithy/run.js`, and `run/`), the mirror of `ethernity-cloud-sdk-py`'s securelock at its commit `6c1edf0` (`build/securelock/`, `run/etny-securelock-test.yaml.tpl`) and its Hello World template (`src/`, `public/`).
+- **`pynithy/`**: the Pynithy road: its build (`build.mjs`, which stages its context and renders the Dockerfiles with `securelockDockerfile.js`; `pythonBackend.js`, what the commands hold of a Python backend), its publish (`run.js`, the steps of `nodenithy/run.js`, and `run/`), the mirror of `ethernity-cloud-sdk-py`'s securelock at its commit `8f65ad3` (`build/securelock/`, `run/etny-securelock-test.yaml.tpl`) and its Hello World template (`src/`, `public/`).
 
 ## Usage
 

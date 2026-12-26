@@ -48,7 +48,7 @@ const ENCLAVE_FILES = [
   'get_sgx_report.so', 'log_text.py', 'models.py', 'payload_form.py',
   'securelock_probe.py', 'serverless/Dockerfile.serverless', 'serverless/__init__.py', 'serverless/backend.py',
   'serverless/requirements.txt', 'suite2_handover.py', 'suite2_hpke.py', 'suite2_kem.py', 'suite2_key_set.py',
-  'swift_stream_service.py',
+  'swift_stream_service.py', 'task_digest.py',
 ];
 // The build's context at the securelock's docker build, file by file.
 const STAGED = [
