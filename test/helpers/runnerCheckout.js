@@ -13,7 +13,7 @@ const { REPOSITORY, shownAt } = require('./litvmCheckout');
 const RUNNER_ENV = 'ETHERNITY_CLOUD_RUNNER_JS';
 // The runner's commit whose names ecld-run, the template and network.js are
 // held to.
-const RUNNER_COMMIT = 'ec06478';
+const RUNNER_COMMIT = '721647f';
 
 function runnerCheckout() {
   const candidates = [];
