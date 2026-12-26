@@ -43,3 +43,16 @@ test('ecld-info execution prints the section from .env, the rule named beside th
   assert.equal(x.relays_per_hour, 3);
   assert.deepEqual(x.execution.esr, { expectedCommits: 40, expectedNewKeys: 2 });
 });
+
+test('ecld-info execution of an EXEC_* key outside the schema prints the section\'s error and ends with status 1, with --json too', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecld-info-execution-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, '.env'), 'EXEC_MODE=batch\n');
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(exec_.*|esr_.*|blockchain_network)$/i.test(k)));
+  const text = spawnSync(process.execPath, [path.join(ROOT, 'info.js'), 'execution'], { cwd: dir, env, encoding: 'utf8' });
+  assert.equal(text.status, 1, text.stderr);
+  assert.match(text.stdout, /^ {2}invalid: {6}execution\.mode must be "task" or "session"$/m);
+  const json = spawnSync(process.execPath, [path.join(ROOT, 'info.js'), 'execution', '--json'], { cwd: dir, env, encoding: 'utf8' });
+  assert.equal(json.status, 1, json.stderr);
+  assert.equal(JSON.parse(json.stdout).error, 'execution.mode must be "task" or "session"');
+});

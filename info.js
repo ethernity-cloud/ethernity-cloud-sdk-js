@@ -397,10 +397,12 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   const section = args._[0];               // network | trustedzone | securelock | esr | execution | undefined
   // The execution section reads .env alone: no network is resolved and no
-  // chain is read for it.
+  // chain is read for it. A section that holds an error ends the process
+  // with status 1 once it is printed.
   if (section === 'execution') {
     const x = sectionExecution(process.env);
     if (args.json) console.log(JSON.stringify(x, null, 2)); else printExecution(x);
+    if (x.error) process.exitCode = 1;
     return;
   }
   const { name: netName, net } = resolveNetwork(args.network);

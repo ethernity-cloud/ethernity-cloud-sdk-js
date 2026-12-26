@@ -653,7 +653,9 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   The EXECUTION section is the order's execution object read from the `EXEC_*`
   keys of `.env` (the defaults where `.env` has none, an invalid key reported
   with its message) and the relays per hour its orders need
-  (`relaysPerHour`, below); `ecld-info execution` reads no chain.
+  (`relaysPerHour`, below); `ecld-info execution` reads no chain, and ends
+  with status 1, after the section is printed (with `--json` too), where a
+  key is invalid or an `EXEC_*` variable is outside the execution keys.
 
 ### The order's execution object
 `execution.js` (`require('@ethernity-cloud/sdk-js/execution.js')`, CJS, also
