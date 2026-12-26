@@ -38,6 +38,7 @@ const { notHeld, specJson } = require('./helpers/litvmCheckout');
 const { SRC, FIXED_START_EXEC_PATH, FIXED_START_MODULE, clockText, freshModules, p384KeyPair, seedSecrets, secretsHeld, srcModules, stateRegistryNamed, textHeld } = require('./helpers/securelock_app');
 const standin = require('./helpers/mlkem_standin');
 const { requestDigest } = require('./helpers/request_digest');
+const { timesFigure } = require('./helpers/sessionTimes');
 
 const answered = require(path.join(SRC, 'answered.js'));
 const call_revert = require(path.join(SRC, 'call_revert.js'));
@@ -47,7 +48,9 @@ const hybrid_kem = require(path.join(SRC, 'hybrid_kem.js'));
 const handover = specJson('handover.json');
 const keySet = specJson('key-set.json');
 const proofTags = specJson('proof-tags.json');
-const skip = handover && keySet && proofTags ? false : notHeld();
+const sessionRows = specJson('session-rows.json');
+const skip = handover && keySet && proofTags && sessionRows ? false : notHeld();
+const rowsSkip = sessionRows === null ? notHeld() : false;
 const hex = (value) => Buffer.from(String(value).replace(/^0x/, ''), 'hex');
 const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest();
 const METHODS = ['log', 'info', 'debug', 'error', 'warn', 'trace', 'dir'];
@@ -220,8 +223,8 @@ function storeClient(port, seconds) {
   return { client: new SwiftStreamService('127.0.0.1', port, 'access', 'secret'), SwiftStreamService };
 }
 
-test('the store\'s client: one request ends as no answer once STORE_IDLE_SECONDS pass without a byte; a body that goes on byte by byte is read to its end', async () => {
-  assert.equal(compiledModule('swift_stream_service.js', { standIns: { minio: { Client: MinioStandIn } } }).STORE_IDLE_SECONDS, 30);
+test('the store\'s client: one request ends as no answer once STORE_IDLE_SECONDS, session-rows.json\'s storeIdleSeconds, pass without a byte; a body that goes on byte by byte is read to its end', { skip: rowsSkip }, async () => {
+  assert.equal(compiledModule('swift_stream_service.js', { standIns: { minio: { Client: MinioStandIn } } }).STORE_IDLE_SECONDS, timesFigure('storeIdleSeconds'));
   const silent = await server(() => {});
   try {
     const { client } = storeClient(silent.port, 0.4);
@@ -301,8 +304,8 @@ const rpcServer = (answer, calls = []) => server((socket, head, body) => {
   if (text !== null) socket.end(`HTTP/1.1 ${text.status || 200} X\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(text.body)}\r\n\r\n${text.body}`);
 });
 
-test('the chain\'s provider: one exchange a request on the baked chain, ended CHAIN_CALL_SECONDS after it was made even while bytes drip', async () => {
-  assert.equal(require(path.join(SRC, 'chain_rpc.js')).CHAIN_CALL_SECONDS, 10);
+test('the chain\'s provider: one exchange a request on the baked chain, ended CHAIN_CALL_SECONDS, session-rows.json\'s chainCallSeconds, after it was made even while bytes drip', { skip: rowsSkip }, async () => {
+  assert.equal(require(path.join(SRC, 'chain_rpc.js')).CHAIN_CALL_SECONDS, timesFigure('chainCallSeconds'));
   const calls = [];
   const s = await rpcServer((call) => ({ body: JSON.stringify({ jsonrpc: '2.0', id: call.id, result: '0x2a' }) }), calls);
   try {
@@ -455,26 +458,37 @@ const RENDERED = Object.freeze({
   __ETNY_WEB3_PROVIDER__: 'http://rpc.invalid',
 });
 
+// The lines of the CAS read pause and of the challenge time as the
+// template's source holds them, made from session-rows.json's
+// casReadPauseSeconds and casChallengeSeconds.
+const casPauseLines = () => [
+  `const CAS_READ_PAUSE_SECONDS = ${timesFigure('casReadPauseSeconds')};`,
+  `const CAS_CHALLENGE_SECONDS = ${timesFigure('casChallengeSeconds')};`,
+];
+
 // The template compiled off SGX: its tokens `rendered`, its CAS read pause
-// and challenge time 0.05 s and 1 s, its run's statement exported as main();
-// `store` the store its SwiftStreamService gives, `chain` its ethers'
-// answers, `env` its process environment, `fsStandIn` its fs where given,
-// `more` further stand-ins; `processEnv`, where given, the object that is its
-// process environment in the place of a copy of `env`. Its EtnySecureLock,
-// main(), app() (the object main() made), reportFailure, its process and the
+// and challenge time 0.05 s and 1 s in the place of the two lines
+// casPauseLines makes, each held to stand in its source, its run's
+// statement exported as main(); `store` the store its SwiftStreamService
+// gives, `chain` its ethers' answers, `env` its process environment,
+// `fsStandIn` its fs where given, `more` further stand-ins; `processEnv`,
+// where given, the object that is its process environment in the place of a
+// copy of `env`. Its EtnySecureLock, main(), app() (the object main() made),
+// reportFailure, CAS_READ_ATTEMPTS, CAS_ANSWER_MAX_BYTES, its process and the
 // stand-ins.
 function template({ store, chain = { calls: [] }, env = {}, rendered = RENDERED, fsStandIn = null, more = {}, processEnv = null } = {}) {
   const mods = freshModules();
   let source = fs.readFileSync(path.join(SRC, 'securelock.js.tmpl'), 'utf8').replace(/\r\n/g, '\n');
   for (const [token, value] of Object.entries(rendered)) source = source.split(token).join(value);
-  for (const [from, to] of [['const CAS_READ_PAUSE_SECONDS = 5;', 'const CAS_READ_PAUSE_SECONDS = 0.05;'], ['const CAS_CHALLENGE_SECONDS = 20;', 'const CAS_CHALLENGE_SECONDS = 1;']]) {
+  const [pauseLine, challengeLine] = casPauseLines();
+  for (const [from, to] of [[pauseLine, 'const CAS_READ_PAUSE_SECONDS = 0.05;'], [challengeLine, 'const CAS_CHALLENGE_SECONDS = 1;']]) {
     assert.ok(source.includes(from), from);
     source = source.split(from).join(to);
   }
   const start = source.lastIndexOf('\n(async () => {\n    let failed = false;');
   const tail = source.slice(start + 1);
   const end = tail.lastIndexOf('})();');
-  source = `${source.slice(0, start)}\nmodule.exports = { EtnySecureLock, reportFailure, CasRefused, CasUnanswered, main: ${tail.slice(1, end + 1)}, app: () => currentApp };\n`;
+  source = `${source.slice(0, start)}\nmodule.exports = { EtnySecureLock, reportFailure, CasRefused, CasUnanswered, CAS_READ_ATTEMPTS, CAS_ANSWER_MAX_BYTES, main: ${tail.slice(1, end + 1)}, app: () => currentApp };\n`;
   chain.calls = chain.calls || [];
   const standIns = {
     ethers: ethersStandIn(chain),
@@ -562,11 +576,19 @@ test.describe('the CAS check', { skip }, () => {
     return { T, store, lines };
   }
 
-  test('a read of the registry no attempt answers: three attempts, the process ends with status 1, nothing written', async () => {
+  test('the template\'s figures of the CAS check are session-rows.json\'s: CAS_READ_ATTEMPTS casReadAttempts and CAS_ANSWER_MAX_BYTES memberAnswerMaxBytes as compiled, and the lines of CAS_READ_PAUSE_SECONDS and CAS_CHALLENGE_SECONDS those of casReadPauseSeconds and casChallengeSeconds', () => {
+    const T = template({ store: memStore(freshModules()) });
+    assert.equal(T.CAS_READ_ATTEMPTS, timesFigure('casReadAttempts'));
+    assert.equal(T.CAS_ANSWER_MAX_BYTES, timesFigure('memberAnswerMaxBytes'));
+    const source = fs.readFileSync(path.join(SRC, 'securelock.js.tmpl'), 'utf8').replace(/\r\n/g, '\n');
+    for (const line of casPauseLines()) assert.ok(source.split('\n').includes(line), line);
+  });
+
+  test('a read of the registry no attempt answers: casReadAttempts attempts, the process ends with status 1, nothing written', async () => {
     const chain = { failing: ['isValidator'], multiaddrs: [] };
     const { T, store, lines } = await started(chain, casEnv());
     assert.equal(T.process.exitCode, 1);
-    assert.deepEqual(chain.calls, ['isValidator', 'isValidator', 'isValidator']);
+    assert.deepEqual(chain.calls, Array(timesFigure('casReadAttempts')).fill('isValidator'));
     assert.deepEqual(objectNames(store), ['.env']);
     assert.ok(lines.includes('securelock failed: CasUnanswered'));
     assert.ok(!lines.some((l) => l.startsWith('Hand-over')));
@@ -1031,7 +1053,7 @@ test.describe('the run\'s calls and its exit statuses', { skip }, () => {
         './self_sign': { generateCertFromMrEnclave: () => ({ privateKeyPem: identity.privateKeyPem, certPem: '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n', mrEnclaveHex: 'aa'.repeat(32) }) },
         './sgx_report': { deriveSuite2Seed: () => images.securelock.seed.slice(2) },
         // The heartbeat with no idle tail: the tests end at once.
-        './securelock_probe': compiledModule('securelock_probe.js', { replace: [['const IDLE_TAIL_SECONDS = 10;', 'const IDLE_TAIL_SECONDS = 0;'], ...probeReplace] }),
+        './securelock_probe': compiledModule('securelock_probe.js', { replace: [[`const IDLE_TAIL_SECONDS = ${timesFigure('idleTailSeconds')};`, 'const IDLE_TAIL_SECONDS = 0;'], ...probeReplace] }),
         './trustedzone_key_set': { trustedzoneKeySet: async (args) => {
           // The views are read through the template's own answer.
           assert.equal(typeof args.view, 'function');

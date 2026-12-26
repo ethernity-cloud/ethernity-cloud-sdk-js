@@ -20,6 +20,7 @@ const path = require('path');
 const vm = require('vm');
 const { SRC, freshModules, p384KeyPair, StubApp, settle } = require('./helpers/securelock_app');
 const { notHeld, specJson } = require('./helpers/litvmCheckout');
+const { timesFigure } = require('./helpers/sessionTimes');
 
 const FIXTURE = specJson('heartbeat.json');
 if (FIXTURE === null) {
@@ -239,8 +240,9 @@ test('a store that takes no put: a run starts once BUSY_BEAT_WAIT_MS passed, the
   assert.ok(!logs.some((l) => l.includes('store down')), 'the error is logged by its class alone');
 });
 
-test('stop ends the beats with the idle tail: ten beats of busy 0 and phase E, each followed by a second', async (t) => {
+test('stop ends the beats with the idle tail: IDLE_TAIL_SECONDS, session-rows.json\'s idleTailSeconds, beats of busy 0 and phase E, each followed by a second', { skip: timesFigure('idleTailSeconds') === null ? notHeld() : false }, async (t) => {
   const { probe, p, beats } = probeSetup(t);
+  assert.equal(probe.IDLE_TAIL_SECONDS, timesFigure('idleTailSeconds'));
   p.start();
   await settle();
   await p.busyStart('T');
@@ -256,7 +258,7 @@ test('stop ends the beats with the idle tail: ten beats of busy 0 and phase E, e
     t.mock.timers.tick(1000);
     await settle();
   }
-  assert.equal(beats().length, before + probe.IDLE_TAIL_SECONDS, 'the tenth beat written after nine seconds');
+  assert.equal(beats().length, before + probe.IDLE_TAIL_SECONDS, 'the tail\'s last beat written IDLE_TAIL_SECONDS - 1 seconds after its first');
   assert.equal(done, false, 'the tail ends a second after its last beat');
   t.mock.timers.tick(1000);
   await stopped;

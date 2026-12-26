@@ -5,8 +5,9 @@
 // of steps (the layout byte for byte), the state objects' CIDs
 // (objects.cid), the reads (reads.cases), the idempotency numbers
 // (idempotency.cases), the declared counts (faults.declared and
-// faults.declaredCase, the text of gas-table.json declared.text), the bound
-// (faults.bound, both cases), and the queue: two saves of one key in flight,
+// faults.declaredCase, the text of gas-table.json declared.text), the text
+// of the 257th save (faults.commitLimitText), the bound (faults.bound, both
+// cases), and the queue: two saves of one key in flight,
 // a save made while a step is in hand leaving in its envelope and one made
 // while none is in a save envelope of its own, a step that ends under 61
 // counting none of its saves, the module closed before a result, a save asked
@@ -535,7 +536,7 @@ test('a record whose callerUsed is not the attested caller is restamped with the
   assert.equal((await ecldState.finish()).tampered, true);
 });
 
-test('the refusals in their order: the closed module, the number, the 257th save, the declared counts, the bound', async () => {
+test('the refusals in their order: the closed module, the number, the 257th save (38 over faults.commitLimitText), the declared counts, the bound', async () => {
   const exec = require(path.join(SRC, 'etny_exec.js'));
   const { ecldState, run } = setup({ session: false });
   let registry = run({ land: false });
@@ -547,7 +548,7 @@ test('the refusals in their order: the closed module, the number, the 257th save
   await registry.commit('many 0', increment).catch((e) => { refused = e; });
   assert.ok(refused instanceof ecldState.StateLimitError);
   const [code, text] = await exec.programEnd(() => { throw refused; });
-  assert.deepEqual([code, text.startsWith('ESR_COMMIT_LIMIT_EXCEEDED: this task already made 256 state commits')], [38, true]);
+  assert.deepEqual([code, text], [38, FIXTURE.faults.commitLimitText]);
   // The declared counts before the bound.
   registry = run({ land: false, declared: { commits: 0, newKeys: 0 } });
   await assert.rejects(registry.commit('k', () => 'x'.repeat(ecldState.BACK_MAX_BYTES)), ecldState.StateDeclaredError);

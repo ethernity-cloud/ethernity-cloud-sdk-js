@@ -241,12 +241,22 @@ function formRefusal(body, form, kinds, todays) {
   return null;
 }
 
-test('the session body a build renders is one the members install, on both roads, with saved state on and off; a second seed is refused', { skip: specJson('secret-kinds.json') === null && notHeld() }, () => {
+test('the session body a build renders is one the members install, on both roads, with saved state on and off; its seed is a kind and a key type of secret-kinds.json\'s four kinds; a second seed is refused', { skip: specJson('secret-kinds.json') === null && notHeld() }, () => {
   const sk = specJson('secret-kinds.json');
   const read = (body) => formRefusal(body, sk.form, sk.kinds, sk.todaysKinds.kinds);
   for (const vector of sk.bodies) assert.equal(read(vector.body), vector.refusal, vector.name);
   // The Nodenithy template's tokens and the Pynithy one's, which holds no
   // __NODE_FLAGS__.
+  // The four kinds of secret-kinds.json kinds, the seed of each road's
+  // session template one of them and its key type one of that kind's.
+  assert.equal(sk.kinds.length, 4);
+  for (const road of ['nodenithy', 'pynithy']) {
+    const template = fs.readFileSync(path.join(ROOT, road, 'run', 'etny-securelock-test.yaml.tpl'), 'utf8').replace(/\r\n/g, '\n');
+    const seed = /^ {3}- name: SUITE2_KEY\n {5}kind: (\S+)\n {5}key_type: (\S+)$/m.exec(template);
+    assert.ok(seed, `${road}: the session template names SUITE2_KEY's kind and key type`);
+    const kind = sk.kinds.find((k) => k.kind === seed[1]);
+    assert.deepEqual([seed[1], seed[2], Boolean(kind) && kind.keyTypes.includes(seed[2])], ['hybrid-kem-seed', 'MLKEM1024-P384', true], road);
+  }
   for (const road of ['nodenithy', 'pynithy']) {
     const template = fs.readFileSync(path.join(ROOT, road, 'run', 'etny-securelock-test.yaml.tpl'), 'utf8');
     assert.equal(template.includes('__NODE_FLAGS__'), road === 'nodenithy', road);
