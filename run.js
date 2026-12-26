@@ -48,7 +48,9 @@
  * an order that waits for its approval only where the run was given --send,
  * and prints the order, the session's outputs and its state before its
  * inputs. --sessions lists this wallet's session requests whose order is
- * processing through the runner's listSessions() (listSessionsOf).
+ * processing through the runner's listSessions() (listSessionsOf). The
+ * runner's lines are printed as a run goes, from its construction on; what
+ * an end bills is the runner's to say, in those lines.
  *
  * The end, one rule for every run of a session (SessionRun.endOf): with
  * --terminate a termination, with --close the close row; with neither, none

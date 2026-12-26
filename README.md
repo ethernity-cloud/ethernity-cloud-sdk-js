@@ -516,6 +516,9 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   npx ecld-run --ipfs http://127.0.0.1:5001 --file payload.js
   npx ecld-run --ipfs http://127.0.0.1:5001 --input data.json 'processData(___etny_data_set___)'
   npx ecld-run --ipfs http://127.0.0.1:5001 --json 'esrIncrement()'
+  npx ecld-run --ipfs http://127.0.0.1:5001 --mode session --send first --send second 'ecld.onInput = handler'
+  npx ecld-run --ipfs http://127.0.0.1:5001 --attach 1234
+  npx ecld-run --sessions
   ```
   This is the network-side sibling of `ecld-test`: instead of executing locally
   it drives the runner end to end — encrypt → on-chain request → the request's
@@ -561,8 +564,16 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   else the row's trustedzone of the project's `SERVICE_TYPE`, else
   `TRUSTED_ZONE_IMAGE`; on an unsafe network the names of `.env` take their
   `-unsafe` form. `ecld-run` checks first that the runner it loaded holds
-  the calls it makes, `quoteTask` among them, and ends with status 2,
-  naming the call, where one is missing. The signing key, a funded `0x`
+  the calls its road makes and ends with status 2, naming the call, where
+  one is missing: of a task `quoteTask`, `run` and the result's calls; of a
+  run of mode session `quoteTask` and `runSession`, of `--attach`
+  `attachSession` and of `--sessions` `listSessions`, each with `failedReads`
+  of the runner's class, which the runner whose `attachSession` takes
+  `{ approve }` holds and none before it, and the class
+  `EthernityCloudSession` of `@ethernity-cloud/runner/session.js` with the
+  calls of the handle the road makes (`sendInput`, `awaitOutput`,
+  `pollOutputs`, `remainingSeconds`, `getStatus`, `close`, `terminate`, and
+  `handles` on `--attach`). The signing key, a funded `0x`
   key that pays for the order, is `PRIVATE_KEY`, else `ECLD_PRIVATE_KEY`, of
   the environment or `.env`; else the `ENC_PRIVATE_KEY` ecld-publish writes to
   `.env`, decrypted with `ECLD_KEY_PASSWORD` of the environment or with the
@@ -580,20 +591,8 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   `--max-renewals`, `--expected-commits`, `--expected-new-keys`; it is
   validated before the network is read and printed with the relays per hour
   it gives (`--relays-per-hour` names another figure). See "The order's
-  execution object" below. A run of mode `session`, by `--mode session` or
-  by `EXEC_MODE`, sends the request through the runner's `runSession()`,
-  gives the session each input a `--send <text>` names (`--send=<text>` for
-  a text that begins with a dash), each after the answer to the one before,
-  prints each output once, then ends the session by its close row, with
-  `--terminate` by a termination, and with `--keep-open` or a
-  `session.keepOpen` of true and neither `--close` nor `--terminate` leaves
-  it as it stands; before a key is asked for, nothing read from the chain or
-  sent, it ends with status 2 over `--input` or `--input-text`, a run
-  without `--send` that is to end the session, more inputs than the
-  request's rows take with the close row's place kept among them, and a
-  payload outside a session's form. `--attach <order id>` takes a session
-  order of this wallet up through the runner's `attachSession()`, and
-  `--sessions` lists this wallet's session orders that run. The ceiling
+  execution object" below. A run of mode `session`, `--attach` and
+  `--sessions` are described after this paragraph. The ceiling
   (`--max-gflops`), the commits and the new keys reach the runner through the
   execution object alone. Each setting flag, the same in
   ethernity-cloud-sdk-py's `ecld-run`, goes to the runner in `options.v2`
@@ -617,22 +616,137 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   `--input <file>` / `--input-text <string>` send the task's input dataset, read
   as `___etny_data_set___`; it travels encrypted, and the trustedzone checks it
   against the input's digest the request carries, made under the request
-  digest key of the request's client challenge. Exit code 0 on a `SUCCESS` task result,
-  on a session's run whose inputs were each answered by an output of status
-  `ok` with no `why` and, where the run made an end, whose summary was read
-  (`success` true after the close row, any summary after a termination), and
-  on `--sessions` that read its list; 1 otherwise; 130 at a signal of a road
-  of a session; a task that raised in the enclave prints its
+  digest key of the request's client challenge. Exit code 0 on a `SUCCESS`
+  task result, 1 otherwise; a task that raised in the enclave prints its
   task code (e.g. `4 (BASE_EXCEPTION)`) and the enclave's error report as its
-  result. With `--json` the standard output holds the report's JSON alone,
-  of a session's run one document of its `order_id`, `do_request_id`,
-  `inputs`, `outputs`, `summary` and `status`, a figure the runner answers as
-  a bigint written as its decimal text, and every other line goes to the
-  error output. `--timeout <seconds>` ends `ecld-run`'s own wait for a task,
-  by the machine's clock; without it `ecld-run` waits until the runner's run
-  ends. In a session each answer is waited for to the order's end at the
-  most, counted in the chain's time, and `--timeout` seconds of it sooner.
-  The chain calls of a run go through the row's RPC.
+  result. With `--json` the standard output holds the report's JSON alone, a
+  figure the runner answers as a bigint written as its decimal text, and
+  every other line goes to the error output. `--timeout <seconds>` ends
+  `ecld-run`'s own wait for a task, by the machine's clock; without it
+  `ecld-run` waits until the runner's run ends. The chain calls of a run go
+  through the row's RPC.
+
+  A session: the mode `session` (`--mode session`, or `EXEC_MODE`) sends the
+  request through the runner's `runSession()`, after the quote of a
+  session's request (its escrow is what the session's add takes). Each
+  `--send <text>` is one input, sent in the order given, each after the
+  answer to the one before, and each output is printed once, in its row's
+  order: its row, the input row it answers, its status, an error row's code
+  and name, its `why` where it is not `null`, and its text on a line of its
+  own. A text that begins with a dash is given as `--send=<text>`; `--send`
+  followed by an option is a usage error. Before a key is asked for, nothing
+  read from the chain or sent, `ecld-run` refuses a session's run: with
+  `--input` or `--input-text`, which give a task's input dataset; with inputs
+  the request does not take, relays per hour x the hours rows in each
+  direction with one of them kept for the close row (raise
+  `--relays-per-hour`, or `--expected-inputs` where it is not given); with
+  more inputs than a session takes, the most the schema gives
+  `session.expectedInputs`; on a project that keeps saved state with a
+  payload that is not a session's one assignment of a backend function
+  (`ecld.onInput = handler`); with a loaded runner that lacks a call the run
+  makes; and with two of `--close`, `--terminate` and `--keep-open`. The
+  runner's lines are printed as the run goes, and what an end bills is the
+  runner's to say, in those lines. Once the session is open the order's line
+  (`order      : <order> (DO request <request>)`) and its note name the order
+  and what takes it up; a run that is killed prints nothing after them.
+
+  The end, one rule for every run of a session: `--close` ends it by its
+  close row: the session takes no further input, the inputs sent before it
+  are served, and the summary, which names the input rows no output
+  answered, is printed; no close row is sent to a session whose inputs are
+  closed, and where the rows bought leave no place for the close row the
+  runner terminates the order in its place and says so. `--terminate` ends
+  it by a termination: the session stops at once and an input not answered
+  yet gets no answer. `--keep-open`, or a `session.keepOpen` of the
+  execution where neither is given, leaves it as it stands, and
+  `--no-keep-open` turns such a `keepOpen` off for the run. With none of
+  them a run that opened the session ends it by its close row, and a run of
+  `--attach` ends it by its close row after an input it sent and leaves it
+  where it sent none. Two of the three flags together are a usage error, made
+  before `.env` is read. A run of mode session with no `--send` opens the
+  session and leaves it open where a `keepOpen` and neither `--close` nor
+  `--terminate` is given, and is a usage error otherwise. A run that leaves
+  the session as it stands says so in its last line, with the order and the
+  ways on; where an error of it says the session takes no input (its
+  `reason` `terminated`, `closed` or `program-ended`) the run makes the close
+  in its place, which sends no close row to a session whose inputs are
+  closed, and prints the summary. A run that makes an end prints, after it,
+  the session's outputs, the count of its output rows and of the outputs the
+  run printed, and the summary.
+
+  `--attach <order id>` (0 to 2^53 - 1) takes a session order of this wallet
+  up through the runner's `attachSession()` in the place of opening one,
+  whatever the execution's mode, and asks for no payload and no securelock;
+  it needs `--ipfs`. It prints the order, the session's outputs and its
+  state, then sends the inputs `--send` gives and ends as the rule above
+  says. `ecld-run --attach <order id>` reads the session and sends it no
+  input and no close row; without `--send` it approves no order, and of an
+  order that still waits for its approval `--close` and `--terminate` send
+  nothing. With `--send` it approves the order where it still waits for its
+  approval, which then runs and is paid by its hours, or rejects it where
+  its end lies too near to run, and the runner says what became of its
+  request. The runner's `cancelRequest(<request id>)` returns the escrow of
+  an order that waits for its approval without approving it. A handle of
+  another order than the one named ends the run, nothing sent. The runner
+  terminates an order whose program ended before its session opened at the
+  read that gives its notice, on a run that makes no end as well. The state's
+  line shows `getStatus()`'s `sessionStatus`, the number the PoX's
+  `sessionOf` gives: 0 a session with no start, 1 running, 2 running with its
+  inputs closed, 3 closed. With no `--send`, by what the order is: of a
+  session that runs, `--close` sends the close row (or the runner terminates
+  the order where the rows bought leave none) and `--terminate` the
+  termination, and each prints the summary; of a session whose inputs are
+  closed, or that has ended, `--close` sends no close row and prints the
+  summary once the order has ended, and `--terminate` terminates an order
+  that runs and is not terminated, sends nothing for one terminated already
+  and prints the summary, while the runner refuses the termination of an
+  order that has ended; of a session with no start, `--close` waits for one
+  until the order's start deadline (a session that starts meanwhile is
+  closed) and then ends over the runner's sentence, nothing sent, and
+  `--terminate` terminates the order and prints its summary once it has
+  ended; of an order that still waits for its approval, `--close` and
+  `--terminate` end over the runner's error, nothing sent. A refusal or an
+  error of the end prints the runner's message and the line of a session
+  left as it stands.
+
+  `--sessions` lists, through the runner's `listSessions()`, the session
+  requests of this wallet whose order is processing, each with its order,
+  its request, its escrow and whether the runner's key store holds its keys;
+  it needs no `--ipfs`, no payload and no securelock, builds no execution
+  and sends nothing. The keys of a session's request are the runner's, kept
+  where its key store keeps them: `--attach` reads a session where they are,
+  and the runner's `terminateOrder(<order id>)` ends a running order of this
+  wallet without them.
+
+  The waits: in a session each answer is waited for to the order's end at
+  the most, counted in the chain's time, and `--timeout` seconds of it
+  sooner; `--timeout` bounds neither the wait for a node, nor the wait for
+  the session's start, nor the end's wait for the summary. Every wait of a
+  session's run counts the chain's time and none the machine's clock, so an
+  unattended caller bounds a run itself. An interrupt, end or hang-up signal
+  ends a road of a session with status 130 and makes no end of the session:
+  a session's run leaves the session as it stands and names its order, one
+  before the session is open says how this wallet's requests and session
+  orders are found, and a transaction handed over before the signal can
+  still be mined. An output whose object is not served at the run's end is
+  not printed (the count's line shows the session's output rows and the
+  outputs printed), and a later `--attach` reads it.
+
+  With `--json` a session's run, one opened or one taken up, writes one
+  document on the standard output: its `order_id`, `do_request_id`, `inputs`
+  (under `--attach` the handles of the session's inputs so far, then those
+  sent), `outputs` (each output printed), `summary` (null where the run made
+  no end) and `status` (the last answer of `getStatus()` read, null where
+  none was); `--sessions` writes the runner's entries; every other line goes
+  to the error output. A run that made no handle and one a signal ended
+  write none. Exit code 0 on a session's run whose inputs were each answered
+  by an output of status `ok` with no `why` and, where the run made an end,
+  whose summary was read (`success` true after the close row, any summary
+  after a termination), and on `--sessions` that read its list; 1 otherwise,
+  and where the runner's package does not import, no key is found, the
+  network is refused or no securelock is named; 2 for a usage error and for
+  the refusals of a session's inputs, of its payload and of a loaded runner
+  made before a key is asked for; 130 at a signal.
 
 - **Inspect (read-only)**: To read enclave and on-chain diagnostics — network,
   trustedzone/securelock registration, and ESR state — without spending gas, run:
@@ -1023,7 +1137,7 @@ test/                                                     the suite (npm test)
 
 - **`build.js`**, **`init.js`**, **`publish.js`**: `ecld-build`, `ecld-init` and `ecld-publish`.
 - **`test.js`**: `ecld-test`, the payload run locally and the local API of the runner's LOCAL mode.
-- **`run.js`**: `ecld-run`, a payload run on the network.
+- **`run.js`**: `ecld-run`, a payload run on the network as a task, a session in one run (`--mode session`, `--send`), a session order taken up again (`--attach`) and the list of this wallet's session orders that run (`--sessions`), through the runner's `run()`, `runSession()`, `attachSession()` and `listSessions()`.
 - **`info.js`**: `ecld-info`, the read-only diagnostics.
 - **`nodenithy/`**: the Nodenithy securelock (`build/securelock/`), its build (`build.mjs`), its publish (`run.js`, `run/`) and its Hello World template (`src/`, `public/`).
 - **`pynithy/`**: the Pynithy road: its build (`build.mjs`, which stages its context and renders the Dockerfiles with `securelockDockerfile.js`; `pythonBackend.js`, what the commands hold of a Python backend), its publish (`run.js`, the steps of `nodenithy/run.js`, and `run/`), the mirror of `ethernity-cloud-sdk-py`'s securelock at its commit `6c1edf0` (`build/securelock/`, `run/etny-securelock-test.yaml.tpl`) and its Hello World template (`src/`, `public/`).
