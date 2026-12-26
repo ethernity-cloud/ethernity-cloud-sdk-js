@@ -391,7 +391,7 @@ function srcModules() {
 }
 
 module.exports = {
-  SRC, CLOCK_BLOCK, CLOCK_HASH, FIXED_START_EXEC_PATH, FIXED_START_MODULE, clockText, emulation, freshModules, p384KeyPair, stagedSecurelock,
+  SRC, CLOCK_BLOCK, CLOCK_HASH, FIXED_START_EXEC_PATH, FIXED_START_MODULE, clockText, emulation, freshModules, p384KeyPair, securelockTemplate, stagedSecurelock,
   stateRegistryNamed, StubApp,
   objectNames, settle, seedSecrets, secretsHeld, textHeld, srcModules,
 };
