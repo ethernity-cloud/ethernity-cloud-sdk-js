@@ -15,9 +15,9 @@ const { COPY_DIR, MANIFEST, REPOSITORY, SOURCE_COMMIT, copyPath, litvmCheckout, 
 
 const SPEC_FILES = [
   'abi-selectors.json', 'agent-objects.json', 'broker-interface-id.json', 'contract-blocks.json',
-  'execution-spec.json', 'handover.json', 'heartbeat.json', 'image-terms.json', 'key-set.json',
-  'metadata-keys.md', 'output-seal.json', 'reserved-prefixes.json', 'secret-kinds.json',
-  'session-commits.json', 'session-rows.json', 'suite2-envelope.json'
+  'execution-spec.json', 'gas-table.json', 'handover.json', 'heartbeat.json', 'image-terms.json', 'key-set.json',
+  'metadata-keys.md', 'output-seal.json', 'proof-tags.json', 'reserved-prefixes.json', 'runner-terms.json',
+  'secret-kinds.json', 'session-commits.json', 'session-rows.json', 'suite2-envelope.json'
 ];
 
 const entries = specManifest();

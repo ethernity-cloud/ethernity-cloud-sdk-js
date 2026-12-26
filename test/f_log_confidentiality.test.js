@@ -37,6 +37,7 @@ const util = require('util');
 const crypto = require('crypto');
 const Module = require('module');
 const { SRC, CLOCK_BLOCK, CLOCK_HASH, clockText, freshModules, p384KeyPair, settle, stateRegistryNamed } = require('./helpers/securelock_app');
+const { requestDigest } = require('./helpers/request_digest');
 
 const TEMPLATE = path.join(SRC, 'securelock.js.tmpl');
 const BUCKET = 'etny-suite-v3';
@@ -64,6 +65,9 @@ const SECRETS = [PAYLOAD, INPUT, RESULT];
 const METHODS = ['log', 'info', 'debug', 'error', 'warn', 'trace', 'dir'];
 
 const sha256 = (text) => crypto.createHash('sha256').update(text).digest('hex');
+// The request digest key of the test's orders, under which their checksums
+// are made (test/helpers/request_digest.js).
+const REQUEST_DIGEST_KEY = crypto.createHash('sha256').update('the orders\' request digest key').digest();
 
 const SUITE2 = require(path.join(SRC, 'suite2_handover.js'));
 
@@ -136,7 +140,8 @@ function assertNothingOf(lines, secrets, what) {
 // An order handed to the template's securelock after its hand-over: the
 // channel of the two directions' keys, the clock, the payload and the input
 // staged as the trustedzone's ECH2 forward objects under Kf, the order
-// metadata their checksums, the task binding task.securelock's. stage()
+// metadata their checksums under REQUEST_DIGEST_KEY, of which the securelock
+// holds a Buffer of its own, the task binding task.securelock's. stage()
 // puts a session object as the trustedzone stages it; back() opens the
 // securelock's back object under Kb as the trustedzone does.
 function order({ payload, input = INPUT, store = null, session = false } = {}) {
@@ -147,13 +152,14 @@ function order({ payload, input = INPUT, store = null, session = false } = {}) {
   app.identity_private_key_pem = sl.privateKeyPem;
   app.order_id = BigInt(ORDER_ID);
   app.task_binding = { order_id: ORDER_ID, challenge: CHALLENGE };
+  app.request_digest_key = Buffer.from(REQUEST_DIGEST_KEY);
   const kf = crypto.randomBytes(32);
   const kb = crypto.randomBytes(32);
   app.channel = new SUITE2.HandoverChannel({ kf, kb });
   app._metadata = {
     image_metadata: 'v3:QmSecurelock:etny-suite-trustedzone',
-    payload_metadata_obj: { has_checksum: true, checksum: sha256(payload) },
-    input_metadata_obj: { has_checksum: true, checksum: sha256(input), ipfs_hash: 'QmInput' },
+    payload_metadata_obj: { has_checksum: true, checksum: requestDigest(REQUEST_DIGEST_KEY, 'payload', payload) },
+    input_metadata_obj: { has_checksum: true, checksum: requestDigest(REQUEST_DIGEST_KEY, 'input', input), ipfs_hash: 'QmInput' },
     session,
   };
   const put = (name, bytes) => { swift._store.set(`${BUCKET}/${name}`, Buffer.from(bytes)); };

@@ -37,6 +37,7 @@ const realEthers = require('ethers');
 const { notHeld, specJson } = require('./helpers/litvmCheckout');
 const { SRC, FIXED_START_EXEC_PATH, FIXED_START_MODULE, clockText, freshModules, p384KeyPair, seedSecrets, secretsHeld, srcModules, stateRegistryNamed, textHeld } = require('./helpers/securelock_app');
 const standin = require('./helpers/mlkem_standin');
+const { requestDigest } = require('./helpers/request_digest');
 
 const answered = require(path.join(SRC, 'answered.js'));
 const call_revert = require(path.join(SRC, 'call_revert.js'));
@@ -45,7 +46,8 @@ const hybrid_kem = require(path.join(SRC, 'hybrid_kem.js'));
 
 const handover = specJson('handover.json');
 const keySet = specJson('key-set.json');
-const skip = handover && keySet ? false : notHeld();
+const proofTags = specJson('proof-tags.json');
+const skip = handover && keySet && proofTags ? false : notHeld();
 const hex = (value) => Buffer.from(String(value).replace(/^0x/, ''), 'hex');
 const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest();
 const METHODS = ['log', 'info', 'debug', 'error', 'warn', 'trace', 'dir'];
@@ -997,8 +999,11 @@ test.describe('the run\'s calls and its exit statuses', { skip }, () => {
   const PAYLOAD = 'ecld.result("ran " + ecld.input)';
   const INPUT = 'the input';
   // task.securelock's plaintext of handover.json's vectors.task: the order,
-  // the challenge, the caller and the declared counts.
+  // the challenge, the caller, the declared counts and the request digest
+  // key of proof-tags.json vectors.requestDigestKey, under which the order's
+  // checksums are made.
   const TASK_TEXT = () => v.task.plaintext;
+  const vectorKey = () => hex(proofTags.vectors.requestDigestKey.key);
 
   // task.securelock sealed to the securelock's key of key-set.json.
   const taskEnvelope = (text = TASK_TEXT()) => s2.sealEnvelope({
@@ -1041,8 +1046,8 @@ test.describe('the run\'s calls and its exit statuses', { skip }, () => {
       if (metadata !== 'suite 2') throw new Error('Invalid payload metadata type');
       this._metadata = {
         image_metadata: `v3:QmSecurelock:${TZ_NAME}`,
-        payload_metadata_obj: { has_checksum: true, checksum: sha256(payload).toString('hex') },
-        input_metadata_obj: { has_checksum: true, checksum: sha256(input).toString('hex'), ipfs_hash: 'QmInput' },
+        payload_metadata_obj: { has_checksum: true, checksum: requestDigest(vectorKey(), 'payload', payload) },
+        input_metadata_obj: { has_checksum: true, checksum: requestDigest(vectorKey(), 'input', input), ipfs_hash: 'QmInput' },
       };
     };
     for (const [name, fn] of Object.entries(hooks)) proto[name] = fn(proto[name]);
@@ -1307,6 +1312,52 @@ test.describe('the run\'s calls and its exit statuses', { skip }, () => {
       assert.equal(running, r.app);
       assert.equal(r.app.suite2_seed, null);
       assert.equal(r.app.suite2_public_key, null);
+    } finally {
+      delete globalThis.ecldTestSeek;
+    }
+    assert.deepEqual(found, ['asked']);
+  });
+
+  test('a wait for the payload and the input that rejects lets the request digest key go before its error leaves the run: the key\'s Buffer zeroed, the member null, the failure reported', async () => {
+    let held = null;
+    let leftWith = 'unread';
+    const r = await runOrder({
+      hooks: {
+        answerHandover: (run) => async function () { const answer = await run.call(this); held = this.request_digest_key; return answer; },
+        waitForPayloadAndInput: () => async function () { throw new Error('the store\'s presence check failed'); },
+        execute: (run) => async function () { leftWith = 'executed'; return run.call(this); },
+      },
+    });
+    assert.ok(Buffer.isBuffer(held) && held.length === 32, 'the hand-over held the key');
+    assert.ok(held.every((byte) => byte === 0), 'the key\'s Buffer holds zeros');
+    assert.equal(r.app.request_digest_key, null);
+    assert.equal(leftWith, 'unread', 'the app\'s execute is not called');
+    assert.ok(r.lines.includes('securelock failed: Error'));
+    assert.equal(r.back('result_code.txt.securelock').plaintext.toString(), '1');
+  });
+
+  test('at a session\'s first run neither the securelock nor a module of src/ holds the request digest key, its digits or the plaintext of task.securelock', async () => {
+    const digits = JSON.parse(v.task.plaintext).request_digest_key;
+    const secrets = { requestDigestKey: vectorKey(), digits: Buffer.from(digits, 'latin1') };
+    let running = null;
+    const found = [];
+    globalThis.ecldTestSeek = () => {
+      const roots = { app: running, modules: srcModules() };
+      found.push('asked', ...secretsHeld(roots, secrets), ...textHeld(roots, v.task.plaintext).map((at) => `${at}: the plaintext`));
+    };
+    const config = JSON.stringify({ order_id: v.orderId, close_after_seconds: 3600, max_messages: 256 });
+    try {
+      const r = await runOrder({
+        payload: 'ecldTestSeek(); ecld.onInput = (data) => "got " + data; "context"',
+        forward: [['session.config.securelock', config], ['session.control.securelock', 'close']],
+        hooks: {
+          loadOrderMetadata: (load) => async function () { await load.call(this); this._metadata.session = true; },
+          execute: (run) => async function () { running = this; return run.call(this); },
+        },
+      });
+      assert.equal(r.T.process.exitCode, undefined);
+      assert.equal(r.back('result_code.txt.securelock').plaintext.toString(), '0');
+      assert.equal(JSON.parse(r.back('result.txt.securelock').plaintext.toString()).reason, 'CLOSED');
     } finally {
       delete globalThis.ecldTestSeek;
     }

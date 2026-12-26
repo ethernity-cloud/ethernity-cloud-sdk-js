@@ -298,8 +298,9 @@ test('the strings of suite 2: a payload and an input v4:<hash>:<checksum>, an in
 });
 
 const prefixes = specJson('reserved-prefixes.json');
+const proofTags = specJson('proof-tags.json');
 
-test('reserved-prefixes.json requestStrings: every vector\'s CID and checksum; the securelock ends each of the twelve cases as the trustedzone does, the payload\'s tests before the input\'s, over the plaintexts it is handed', { skip: prefixes === null ? notHeld() : false }, () => {
+test('reserved-prefixes.json requestStrings: every vector\'s CID and checksum; the securelock ends each of the fourteen cases as the trustedzone does, the payload\'s tests before the input\'s, over the plaintexts it is handed and under the request digest key of proof-tags.json vectors.requestDigestKey', { skip: prefixes === null || proofTags === null ? notHeld() : false }, () => {
   const strings = prefixes.requestStrings;
   assert.match(strings.checksum, /64 hex digits of either case, 0x before them or not/);
   for (const vector of strings.vectors) {
@@ -307,18 +308,26 @@ test('reserved-prefixes.json requestStrings: every vector\'s CID and checksum; t
     assert.deepEqual([meta.ipfs_hash, meta.checksum, meta.session], [vector.cid, vector.checksum, vector.string.startsWith('v4s:')], vector.name);
   }
   const plaintext = Object.fromEntries(strings.vectors.filter((v) => v.name === 'payload' || v.name === 'input').map((v) => [v.kind, v.plaintext]));
+  // A Buffer of its own of the request digest key the vectors' checksums
+  // are made under, given to the app before each call that reaches the check.
+  const key = () => Buffer.from(proofTags.vectors.requestDigestKey.key.slice(2), 'hex');
   const cases = strings.cases.cases;
-  assert.equal(cases.length, 12);
+  assert.equal(cases.length, 14);
   const app = securelockOn('http://127.0.0.1:1');
   for (const c of cases) {
     app._metadata = new models.DOReqMetadata([OWNER, STRINGS[0], c.payload, c.input, NODE], DO_REQ);
     // The trustedzone hands over the input's plaintext where the string
     // names a file, and an empty one where it names none.
     const input = app._metadata.input_metadata_obj.ipfs_hash ? Buffer.from(plaintext.input, 'utf8') : Buffer.alloc(0);
+    app.request_digest_key = key();
     const end = app.checksumEnd(Buffer.from(plaintext.payload, 'utf8'), input);
     if (Object.values(c.facts).every(Boolean)) {
       assert.deepEqual(end, c.ends === null ? null : [c.ends.code, c.ends.text], c.name);
+      const given = key();
+      app.request_digest_key = given;
       assert.deepEqual(app.validateClientPayload(Buffer.from(plaintext.payload, 'utf8'), input), end, c.name);
+      assert.equal(app.request_digest_key, null, `${c.name}: the check lets the key go`);
+      assert.ok(given.every((byte) => byte === 0), `${c.name}: the key's Buffer holds zeros`);
     } else {
       // An end of a fact the trustedzone reads before it hands anything over
       // (the securelock image's key set, the payload's bytes of its CID): the
@@ -327,4 +336,12 @@ test('reserved-prefixes.json requestStrings: every vector\'s CID and checksum; t
       assert.ok([32, 45].includes(c.ends.code) && end !== null, c.name);
     }
   }
+  // The cases that run, and the two whose checksum is a SHA-256 of the
+  // older rule.
+  const held = cases.filter((c) => Object.values(c.facts).every(Boolean));
+  assert.deepEqual(held.filter((c) => c.ends === null).map((c) => c.name), ['input-v4-colon', 'checksum-0x-upper-case']);
+  assert.deepEqual(['payload-sha256-of-its-plaintext', 'input-sha256-of-the-empty-string'].map((name) => {
+    const c = held.find((h) => h.name === name);
+    return [c.ends.code, c.ends.text];
+  }), [[6, 'PAYLOAD CHECKSUM DOESN\'T MATCH'], [7, 'INPUT CHECKSUM DOESN\'T MATCH']]);
 });

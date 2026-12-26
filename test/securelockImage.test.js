@@ -295,7 +295,7 @@ const HELLO_WORLD_ROOT = [
   'esr_pointer.js', 'esr_wallet.js', 'etny_exec.js', 'etny_session_exec.js', 'fixed-start/openssl.cnf', 'hpke.js', 'hybrid_kem.js',
   'image_registry_abi.js', 'key_set.js', 'log_text.js', 'mlkem.js', 'models.js', 'node_modules/', 'package.json', 'payload_form.js', 'pox_abi.js',
   'result_format.js', 'securelock.js', 'securelock_probe.js', 'self_sign.js', 'serverless/backend.js', 'sgx_report.js', 'sgx_report.node',
-  'suite2_handover.js', 'swift_stream_service.js', 'task_status.js', 'trustedzone_key_set.js',
+  'suite2_handover.js', 'swift_stream_service.js', 'task_digest.js', 'task_status.js', 'trustedzone_key_set.js',
 ];
 
 test('the root of a hello-world project holds the securelock\'s modules, its package list, node_modules, the backend and the OpenSSL configuration, and no template, script, lock file, README or emulation', () => {

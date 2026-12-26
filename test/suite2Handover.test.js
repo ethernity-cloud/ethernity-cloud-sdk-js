@@ -15,11 +15,18 @@
 //     the result and its code read under Kb; each refusal (no seed,
 //     another order's task.securelock, a task.securelock of another
 //     securelock's key, a key set that fails its checks) writes nothing; a
-//     payload under another key ends in code 20 with nothing run;
+//     payload under another key ends in code 20 with nothing run; a payload
+//     and an input whose request strings hold their digests under the
+//     request digest key task.securelock carries run, any other checksum
+//     ends 6 or 7 (the checksums made by test/helpers/request_digest.js);
 //   - the seed's one use: zeroed and let go on every way out of the opening
 //     of task.securelock, a second hand-over answered with no seed, and at
 //     the program's first line no value of the seed held by the securelock
-//     or by a module of src/.
+//     or by a module of src/;
+//   - the request digest key's one use, the check of the payload and the
+//     input: zeroed and let go after the check whatever it answered and on
+//     every way out before it; the opened plaintext of task.securelock and
+//     the three Buffers of its context zeroed once the hand-over answered.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('crypto');
@@ -28,9 +35,10 @@ const path = require('path');
 const vm = require('vm');
 const Module = require('module');
 const { notHeld, specJson } = require('./helpers/litvmCheckout');
-const { FIXED_START_EXEC_PATH, FIXED_START_MODULE, freshModules, settle, seedSecrets, secretsHeld, srcModules } = require('./helpers/securelock_app');
+const { FIXED_START_EXEC_PATH, FIXED_START_MODULE, freshModules, settle, seedSecrets, secretsHeld, srcModules, textHeld } = require('./helpers/securelock_app');
 const standin = require('./helpers/mlkem_standin');
 const { REGISTRY, VALIDATOR_REGISTRY, startKeySetChain } = require('./helpers/keySetChain');
+const { requestDigest } = require('./helpers/request_digest');
 
 const SRC = path.join(__dirname, '..', 'nodenithy', 'build', 'securelock', 'src');
 const s2 = require(path.join(SRC, 'suite2_handover.js'));
@@ -39,14 +47,20 @@ const key_set = require(path.join(SRC, 'key_set.js'));
 const { trustedzoneKeySet } = require(path.join(SRC, 'trustedzone_key_set.js'));
 const answered = require(path.join(SRC, 'answered.js'));
 
-// The SHA-256 of a text, in hex: a checksum of a request's string.
+// The SHA-256 of a text, in hex: a checksum of the older rule.
 const sha256 = (text) => crypto.createHash('sha256').update(text).digest('hex');
 const call_revert = require(path.join(SRC, 'call_revert.js'));
 
 const handover = specJson('handover.json');
 const keySet = specJson('key-set.json');
-const skip = handover && keySet ? false : notHeld();
+const proofTags = specJson('proof-tags.json');
+const skip = handover && keySet && proofTags ? false : notHeld();
 const hex = (value) => Buffer.from(String(value).replace(/^0x/, ''), 'hex');
+// The request digest key of proof-tags.json vectors.requestDigestKey, which
+// handover.json's vectors.task carries: a Buffer of its own at each call.
+const vectorKey = () => hex(proofTags.vectors.requestDigestKey.key);
+// The checksum of a request's file of `role` under the vectors' key.
+const checksumOf = (role, text) => requestDigest(vectorKey(), role, text);
 const BUCKET = 'etny-suite-v3';
 const TZ_NAME = 'etny-suite-trustedzone';
 const TZ_HASH = 'QmTrustedzone';
@@ -140,8 +154,11 @@ test.describe('trustedzone_key_set.js', { skip }, () => {
 });
 
 // The template compiled off SGX for chain 31337 and handover.json's PoX,
-// with the stand-ins of ML-KEM (`mlkem`) and of the trustedzone's key set:
-// its EtnySecureLock class, its reportFailure and the modules it loaded.
+// with the stand-ins of ML-KEM (`mlkem`) and of the trustedzone's key set
+// (`keySetAnswer`, or an Error the read throws), and suite2_handover.js
+// through a stand-in that keeps in `kept` every answer of openEnvelope and
+// of readTaskPlaintext: its EtnySecureLock class, its reportFailure, the
+// modules it loaded and what was kept.
 function loadTemplate({ keySetAnswer, validatorRegistry = '', sgxReport = null, mlkem = standin }) {
   const mods = freshModules();
   const rendered = {
@@ -159,11 +176,21 @@ function loadTemplate({ keySetAnswer, validatorRegistry = '', sgxReport = null, 
   const start = source.lastIndexOf('\n(async () => {\n    let failed = false;');
   source = `${source.slice(0, start)}\nmodule.exports = { EtnySecureLock, reportFailure };\n`;
   const keySetCalls = [];
+  const kept = { opened: [], read: [] };
   const standIns = {
     './mlkem': mlkem,
     './swift_stream_service': class SwiftStreamService {},
     './self_sign': { generateCertFromMrEnclave() { throw new Error('no SGX report off the enclave'); } },
-    './trustedzone_key_set': { trustedzoneKeySet: async (args) => { keySetCalls.push(args); return keySetAnswer; } },
+    './trustedzone_key_set': { trustedzoneKeySet: async (args) => {
+      keySetCalls.push(args);
+      if (keySetAnswer instanceof Error) throw keySetAnswer;
+      return keySetAnswer;
+    } },
+    './suite2_handover': {
+      ...s2,
+      openEnvelope: (...args) => { const answer = s2.openEnvelope(...args); kept.opened.push(answer); return answer; },
+      readTaskPlaintext: (...args) => { const answer = s2.readTaskPlaintext(...args); kept.read.push(answer); return answer; },
+    },
     module: FIXED_START_MODULE,
   };
   if (sgxReport) standIns['./sgx_report'] = sgxReport;
@@ -173,7 +200,7 @@ function loadTemplate({ keySetAnswer, validatorRegistry = '', sgxReport = null, 
   const compiled = { exports: {} };
   new Function('require', 'module', 'exports', '__filename', '__dirname', 'process', source)(
     requireOf, compiled, compiled.exports, path.join(SRC, 'securelock.js'), SRC, proc);
-  return { ...compiled.exports, mods, keySetCalls };
+  return { ...compiled.exports, mods, keySetCalls, kept };
 }
 
 test.describe('the securelock\'s hand-over', { skip }, () => {
@@ -184,8 +211,13 @@ test.describe('the securelock\'s hand-over', { skip }, () => {
   // A securelock of `seed` for order `orderId` over `mlkem`, holding `seed`
   // (the Buffer the test gives) and its encapsulation key as loadSuite2Seed
   // leaves them, its store holding `task` (bytes) as task.securelock, the
-  // order's metadata naming the trustedzone.
-  function securelock({ seed = hex(images.securelock.seed), orderId = v.orderId, task = hex(v.task.envelope), keySetAnswer = tzAnswer(), validatorRegistry = '', mlkem = standin } = {}) {
+  // order's metadata naming the trustedzone and the checksums `checksums`
+  // gives, by default the digests of PAYLOAD and INPUT under the vectors'
+  // request digest key.
+  const PAYLOAD = 'ecld.result("ran " + ecld.input)';
+  const INPUT = 'the input';
+  const keyedChecksums = () => ({ payload: checksumOf('payload', PAYLOAD), input: checksumOf('input', INPUT) });
+  function securelock({ seed = hex(images.securelock.seed), orderId = v.orderId, task = hex(v.task.envelope), keySetAnswer = tzAnswer(), validatorRegistry = '', mlkem = standin, checksums = keyedChecksums() } = {}) {
     const L = loadTemplate({ keySetAnswer, validatorRegistry, mlkem });
     const swift = new L.mods.esrLocal.MemSwift(null);
     const app = new L.EtnySecureLock(swift);
@@ -196,8 +228,8 @@ test.describe('the securelock\'s hand-over', { skip }, () => {
     app.loadOrderMetadata = async () => {
       app._metadata = {
         image_metadata: `v3:QmSecurelock:${TZ_NAME}`,
-        payload_metadata_obj: { has_checksum: true, checksum: sha256('ecld.result("ran " + ecld.input)') },
-        input_metadata_obj: { has_checksum: true, checksum: sha256('the input'), ipfs_hash: 'QmInput' },
+        payload_metadata_obj: { has_checksum: true, checksum: checksums.payload },
+        input_metadata_obj: { has_checksum: true, checksum: checksums.input, ipfs_hash: 'QmInput' },
       };
       return true;
     };
@@ -275,6 +307,46 @@ test.describe('the securelock\'s hand-over', { skip }, () => {
     const names = [...swift._store.keys()].map((k) => k.slice(BUCKET.length + 1)).sort();
     assert.deepEqual(names.filter((n) => !n.startsWith('securelock.heartbeat')), ['input.txt.securelock', 'payload.etny.securelock', 'result.txt.securelock', 'result_code.txt.securelock', 'run.started.securelock', 'securelock.ready.securelock', 'task.clock.securelock', 'task.securelock']);
     halt(app);
+  });
+
+  // The trustedzone's clock, payload and input staged under the securelock's
+  // Kf at counters 0, 1 and 2, each as `texts` gives it (bytes or a text),
+  // under `other` for the names it lists, and none for the names `absent`
+  // lists.
+  function stageRun({ app, swift }, { texts = {}, other = [], absent = [] } = {}) {
+    const all = { [s2.CLOCK_OBJECT]: v.clock.plaintext, 'payload.etny.securelock': PAYLOAD, 'input.txt.securelock': INPUT, ...texts };
+    let counter = 0;
+    for (const [name, text] of Object.entries(all)) {
+      const key = other.includes(name) ? crypto.randomBytes(32) : app.channel.kf;
+      if (!absent.includes(name)) swift._store.set(`${BUCKET}/${name}`, s2.sealObject({ key, direction: s2.FORWARD, name, counter, plaintext: Buffer.isBuffer(text) ? text : Buffer.from(text, 'utf8') }));
+      counter += 1;
+    }
+  }
+
+  test('a payload whose checksum is its plaintext\'s SHA-256 ends 6 and an input whose checksum is its SHA-256 ends 7, a payload and an input whose digests were made under another key end 6: nothing run and no mark written', async () => {
+    const otherKey = crypto.randomBytes(32);
+    const RUNNING = `globalThis.ecldTestRan = true; ${PAYLOAD}`;
+    for (const [what, checksums, end] of [
+      ['the payload under its SHA-256', { payload: sha256(RUNNING), input: checksumOf('input', INPUT) }, [6, 'PAYLOAD CHECKSUM DOESN\'T MATCH']],
+      ['the input under its SHA-256', { payload: checksumOf('payload', RUNNING), input: sha256(INPUT) }, [7, 'INPUT CHECKSUM DOESN\'T MATCH']],
+      ['both under another key', { payload: requestDigest(otherKey, 'payload', RUNNING), input: requestDigest(otherKey, 'input', INPUT) }, [6, 'PAYLOAD CHECKSUM DOESN\'T MATCH']],
+      ['the payload\'s digest made under the input\'s label', { payload: checksumOf('input', RUNNING), input: checksumOf('input', INPUT) }, [6, 'PAYLOAD CHECKSUM DOESN\'T MATCH']],
+    ]) {
+      globalThis.ecldTestRan = false;
+      const r = securelock({ checksums });
+      try {
+        assert.equal(await r.app.answerHandover(), true, what);
+        stageRun(r, { texts: { 'payload.etny.securelock': RUNNING } });
+        assert.equal(await r.app.execute(), false, what);
+        assert.deepEqual([Number(r.app.task_code), r.app.task_result], end, what);
+        assert.equal(globalThis.ecldTestRan, false, `${what}: nothing run`);
+        assert.equal(r.get(s2.STARTED_OBJECT), undefined, `${what}: no mark`);
+        assert.equal(r.app.request_digest_key, null, `${what}: no key held`);
+      } finally {
+        halt(r.app);
+        delete globalThis.ecldTestRan;
+      }
+    }
   });
 
   test('a payload or an input under another key ends in code 20 with nothing run', async () => {
@@ -439,7 +511,7 @@ test.describe('the securelock\'s hand-over', { skip }, () => {
     const { app, swift } = securelock({ seed });
     assert.equal(await app.answerHandover(), true);
     const payload = 'ecldTestSeek(); ecld.result("ran")';
-    app._metadata.payload_metadata_obj = { has_checksum: true, checksum: sha256(payload) };
+    app._metadata.payload_metadata_obj = { has_checksum: true, checksum: checksumOf('payload', payload) };
     const found = [];
     globalThis.ecldTestSeek = () => { found.push('asked', ...secretsHeld({ app, modules: srcModules() }, secrets)); };
     try {
@@ -455,6 +527,176 @@ test.describe('the securelock\'s hand-over', { skip }, () => {
     }
     assert.equal(Number(app.task_code), 0);
     assert.deepEqual(found, ['asked']);
+  });
+
+  // The Buffer of the request digest key `app` holds once its hand-over has
+  // answered, held to be the vectors' key.
+  const heldKey = (app) => {
+    const held = app.request_digest_key;
+    assert.ok(Buffer.isBuffer(held) && held.equals(vectorKey()), 'the hand-over holds the request digest key of task.securelock');
+    return held;
+  };
+  const zeroed = (bytes) => Buffer.isBuffer(bytes) && bytes.length > 0 && bytes.every((byte) => byte === 0);
+  const NOT_UTF8 = Buffer.from([0x63, 0xff, 0x61]);
+
+  test('after the check, whatever it answered, the securelock holds no request digest key: an order that runs, one that ends 6, one that ends 7, one whose bytes are no UTF-8 and a check that throws', async () => {
+    const throwing = { get has_checksum() { throw new Error('the payload string cannot be read'); } };
+    for (const [what, options, prepare, outcome] of [
+      ['an order that runs', {}, (r) => stageRun(r), [true, 0]],
+      ['an end of 6', { checksums: { payload: sha256(PAYLOAD), input: checksumOf('input', INPUT) } }, (r) => stageRun(r), [false, 6]],
+      ['an end of 7', { checksums: { payload: checksumOf('payload', PAYLOAD), input: sha256(INPUT) } }, (r) => stageRun(r), [false, 7]],
+      ['a payload that is no UTF-8', { checksums: { payload: requestDigest(vectorKey(), 'payload', NOT_UTF8), input: checksumOf('input', INPUT) } },
+        (r) => stageRun(r, { texts: { 'payload.etny.securelock': NOT_UTF8 } }), [false, 6]],
+      ['a check that throws', {}, (r) => { stageRun(r); r.app._metadata.payload_metadata_obj = throwing; }, ['throws', null]],
+    ]) {
+      const r = securelock(options);
+      try {
+        assert.equal(await r.app.answerHandover(), true, what);
+        const held = heldKey(r.app);
+        prepare(r);
+        const executed = await r.app.execute().then((value) => value, () => 'throws');
+        assert.equal(executed, outcome[0], what);
+        if (outcome[1] !== null) assert.equal(Number(r.app.task_code), outcome[1], what);
+        assert.equal(r.app.request_digest_key, null, what);
+        assert.equal(held.length, 32, what);
+        assert.ok(zeroed(held), `${what}: the key's Buffer holds zeros`);
+      } finally {
+        halt(r.app);
+      }
+    }
+  });
+
+  test('on every way out before the check the securelock holds no request digest key: a key set that fails its checks, a key set\'s read that throws, a ready object the store\'s put rejects, a read of the payload\'s or the input\'s object the store rejects, and each of them absent or not opening', async () => {
+    // Ways out of answerHandover, the key the one its reader answered.
+    for (const [what, options, prepare] of [
+      ['a key set that fails its checks', { keySetAnswer: { ...tzAnswer(), keyVersion: null, publicKey: null, refusal: 'K7b' } }, () => {}],
+      ['a key set\'s read that throws', { keySetAnswer: new Error('the registry\'s read failed') }, () => {}],
+      ['a ready object the store\'s put rejects', {}, (r) => { r.app.putUntilTaken = async () => { throw new Error('the store refused the put'); }; }],
+    ]) {
+      const r = securelock(options);
+      prepare(r);
+      try {
+        const got = await r.app.answerHandover().then((value) => value, () => 'throws');
+        assert.notEqual(got, true, what);
+      } finally {
+        halt(r.app);
+      }
+      assert.equal(r.L.kept.read.length, 1, what);
+      const key = r.L.kept.read[0].requestDigestKey;
+      assert.equal(key.length, 32, what);
+      assert.ok(zeroed(key), `${what}: the key's Buffer holds zeros`);
+      assert.equal(r.app.request_digest_key, null, what);
+      assert.equal(r.get(s2.READY_OBJECT), undefined, `${what}: no ready object`);
+    }
+    // Ways out of execute before the check.
+    const rejecting = (name) => (r) => {
+      stageRun(r);
+      const read = r.app.storedBytes.bind(r.app);
+      r.app.storedBytes = async (object) => { if (object === name) throw new Error('the store refused the read'); return read(object); };
+    };
+    for (const [what, prepare, outcome] of [
+      ['a read of the payload\'s object the store rejects', rejecting('payload.etny.securelock'), 'throws'],
+      ['a payload\'s object that is absent', (r) => stageRun(r, { absent: ['payload.etny.securelock'] }), 'throws'],
+      ['a payload\'s object that does not open', (r) => stageRun(r, { other: ['payload.etny.securelock'] }), false],
+      ['a read of the input\'s object the store rejects', rejecting('input.txt.securelock'), 'throws'],
+      ['an input\'s object that is absent', (r) => stageRun(r, { absent: ['input.txt.securelock'] }), 'throws'],
+      ['an input\'s object that does not open', (r) => stageRun(r, { other: ['input.txt.securelock'] }), false],
+    ]) {
+      const r = securelock();
+      try {
+        assert.equal(await r.app.answerHandover(), true, what);
+        const held = heldKey(r.app);
+        prepare(r);
+        assert.equal(await r.app.execute().then((value) => value, () => 'throws'), outcome, what);
+        assert.equal(r.app.request_digest_key, null, what);
+        assert.ok(zeroed(held), `${what}: the key's Buffer holds zeros`);
+        assert.equal(r.get(s2.STARTED_OBJECT), undefined, `${what}: no mark`);
+      } finally {
+        halt(r.app);
+      }
+    }
+  });
+
+  test('at the program\'s first line neither the securelock nor a module of src/ holds the request digest key, its digits or the plaintext of task.securelock: the hand-over of handover.json, then a plain task whose program asks for them', async () => {
+    const { app, swift } = securelock();
+    const digits = JSON.parse(v.task.plaintext).request_digest_key;
+    const secrets = { requestDigestKey: vectorKey(), digits: Buffer.from(digits, 'latin1') };
+    assert.equal(await app.answerHandover(), true);
+    const payload = 'ecldTestSeek(); ecld.result("ran")';
+    app._metadata.payload_metadata_obj = { has_checksum: true, checksum: checksumOf('payload', payload) };
+    const found = [];
+    globalThis.ecldTestSeek = () => {
+      const roots = { app, modules: srcModules() };
+      found.push('asked', ...secretsHeld(roots, secrets), ...textHeld(roots, v.task.plaintext).map((at) => `${at}: the plaintext`));
+    };
+    try {
+      stageRun({ app, swift }, { texts: { 'payload.etny.securelock': payload } });
+      assert.equal(await app.execute(), true);
+    } finally {
+      delete globalThis.ecldTestSeek;
+      halt(app);
+    }
+    assert.equal(Number(app.task_code), 0);
+    assert.deepEqual(found, ['asked']);
+  });
+
+  test('the opened plaintext of task.securelock holds zeros once answerHandover has answered, for a plaintext that is read and for the two refused ones, and so do the key, the base nonce and the exporter secret of its context, for a hand-over that is answered, a key set that fails its checks and a key set\'s read that throws', async () => {
+    const refused = (name) => hex(v.refusals.find((r) => r.name === name).envelope);
+    for (const [what, options, answer] of [
+      ['a hand-over that is answered', {}, true],
+      ['a task.securelock of the six members', { task: refused('task-of-six-members') }, false],
+      ['a task.securelock whose key is upper-case hex', { task: refused('task-key-upper-case') }, false],
+      ['a key set that fails its checks', { keySetAnswer: { ...tzAnswer(), keyVersion: null, publicKey: null, refusal: 'K7b' } }, false],
+      ['a key set\'s read that throws', { keySetAnswer: new Error('the registry\'s read failed') }, 'throws'],
+    ]) {
+      const r = securelock(options);
+      let got;
+      try {
+        got = await r.app.answerHandover().then((value) => value, () => 'throws');
+      } finally {
+        halt(r.app);
+      }
+      assert.equal(got, answer, what);
+      assert.equal(r.L.kept.opened.length, 1, what);
+      const opened = r.L.kept.opened[0];
+      assert.equal(opened.why, null, what);
+      assert.ok(zeroed(opened.plaintext), `${what}: the plaintext's Buffer holds zeros`);
+      for (const part of ['key', 'baseNonce', 'exporterSecret']) assert.ok(zeroed(opened.context[part]), `${what}: the context's ${part} holds zeros`);
+      assert.equal(r.app.request_digest_key, answer === true ? r.L.kept.read[0].requestDigestKey : null, what);
+    }
+  });
+
+  test('the built template holds the request digest key from the read of task.securelock\'s plaintext, uses it in the check alone, and lets it go between the check and the next statement', () => {
+    let built = fs.readFileSync(path.join(SRC, 'securelock.js.tmpl'), 'utf8').replace(/\r\n/g, '\n');
+    built = built.split('__ETNY_CHAIN_ID__').join('31337').replace(/__[A-Z][A-Z0-9_]*__/g, 'x');
+    assert.doesNotThrow(() => new vm.Script(built, { filename: 'securelock.js' }));
+    const part = (from, to) => {
+      const start = built.indexOf(from);
+      assert.ok(start >= 0, from);
+      return built.slice(start, built.indexOf(to, start));
+    };
+    const order = (text, patterns) => {
+      const places = patterns.map((re) => { const i = text.search(re); assert.ok(i >= 0, String(re)); return i; });
+      assert.deepEqual(places, [...places].sort((a, b) => a - b), patterns.map(String).join(' < '));
+    };
+    assert.deepEqual(built.split('\n').filter((line) => /this\.request_digest_key\b/.test(line)).map((line) => line.trim()), [
+      'this.request_digest_key = null;',
+      'const holds = (role, bytes, checksum) => task_digest.checksumHolds(checksum, task_digest.requestDigest(this.request_digest_key, role).update(bytes).digest());',
+      'if (this.request_digest_key !== null) this.request_digest_key.fill(0);',
+      'this.request_digest_key = null;',
+      'this.request_digest_key = binding === null ? null : binding.requestDigestKey;',
+    ]);
+    const handoverPart = part('    async answerHandover() {', '    async stopProbe() {');
+    order(handoverPart, [/s2\.readTaskPlaintext\(task\.plaintext, this\.order_id\)/, /\} finally \{\n\s+if \(task\.plaintext !== null\) task\.plaintext\.fill\(0\);\n\s+\}/,
+      /this\.request_digest_key = binding/, /await trustedzoneKeySet\(/, /answeredHandover = true;\n\s+return true;/, /\} finally \{\n\s+if \(!answeredHandover\) this\.dropRequestDigestKey\(\);\n\s+\}/,
+      /\} finally \{\n\s+if \(task !== null && task\.context !== null\) \{\n\s+for \(const part of \[task\.context\.key, task\.context\.baseNonce, task\.context\.exporterSecret\]\) part\.fill\(0\);/]);
+    const validate = part('    validateClientPayload(payloadBytes, inputBytes) {', '    static PAYLOAD_NOT_TEXT');
+    order(validate, [/end = this\.checksumEnd\(payloadBytes, inputBytes\);\n\s+\} finally \{\n\s+this\.dropRequestDigestKey\(\);\n\s+\}/, /isUtf8\(payloadBytes\)/]);
+    const execute = part('    async execute() {', 'function attachTaskAttestation(');
+    order(execute, [/await this\.forwardBytes\('payload\.etny'\)/, /refused = this\.validateClientPayload\(payloadBytes, inputBytes\);\n\s+\} finally \{\n\s+this\.dropRequestDigestKey\(\);\n\s+\}/,
+      /this\.sessionConfig\(\)/, /this\.configureStateRegistry\(\)/, /this\.markStart\(\)/, /await executeTask\(payload_data, input_data\)/]);
+    const main = part('async function execute() {', '\n}\n');
+    order(main, [/await app\.answerHandover\(\)/, /try \{\n\s+await app\.waitForPayloadAndInput\(\);\n\s+\} catch \(e\) \{\n\s+app\.dropRequestDigestKey\(\);\n\s+throw e;\n\s+\}/, /await app\.execute\(\)/]);
   });
 
   test('the built template reads the seed\'s file as its bytes, lets the seed go between the opening of task.securelock and the next statement, and reads the order\'s program only after the hand-over', () => {
@@ -522,7 +764,9 @@ test.describe('the mark of the program\'s start', { skip }, () => {
 
   test.afterEach(() => { delete globalThis.ecldTestEvents; });
 
-  // A securelock after its hand-over, of a session where `session`.
+  // A securelock after its hand-over, of a session where `session`, holding
+  // a Buffer of its own of the vectors' request digest key, under which the
+  // order's checksums of `payload` and `input` are made.
   // `refuseMarkPuts` puts of the mark the store does not take: the first by
   // its answer, the others by an error of the client.
   function run({ payload = PAYLOAD, input = INPUT, refuseMarkPuts = 0, session = false } = {}) {
@@ -546,14 +790,15 @@ test.describe('the mark of the program\'s start', { skip }, () => {
     app.order_id = BigInt(v.orderId);
     app.task_binding = { order_id: v.orderId, challenge: v.enclaveChallenge };
     app.task_caller = v.caller;
+    app.request_digest_key = vectorKey();
     app.channel = new s2.HandoverChannel(keys);
     app.probe = { busyStart: (phase) => events.push(['busy', phase]), busyEnd: () => events.push(['idle']) };
     const clock = { seconds: 0 };
     app.wait = async (ms) => { clock.seconds += ms / 1000; };
     app._metadata = {
       image_metadata: `v3:QmSecurelock:${TZ_NAME}`,
-      payload_metadata_obj: { has_checksum: true, checksum: sha256(payload) },
-      input_metadata_obj: { has_checksum: true, checksum: sha256(input), ipfs_hash: 'QmInput' },
+      payload_metadata_obj: { has_checksum: true, checksum: checksumOf('payload', payload) },
+      input_metadata_obj: { has_checksum: true, checksum: checksumOf('input', input), ipfs_hash: 'QmInput' },
       session,
     };
     let next = 0;

@@ -605,7 +605,8 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   is a usage error (exit 2).
   `--input <file>` / `--input-text <string>` send the task's input dataset, read
   as `___etny_data_set___`; it travels encrypted, and the trustedzone checks it
-  against the sha256 the request carries. Exit code 0 on a `SUCCESS` task result,
+  against the input's digest the request carries, made under the request
+  digest key of the request's client challenge. Exit code 0 on a `SUCCESS` task result,
   1 otherwise; a task that raised in the enclave prints its task code (e.g.
   `4 (BASE_EXCEPTION)`) and the enclave's error report as its result. With
   `--json` the standard output holds the report's JSON alone, a figure the
@@ -749,9 +750,11 @@ securelock writes carries the `.securelock` suffix).
   `task.securelock`, and once that opening has answered, whatever it answered,
   the seed is zeroed and let go, before anything of the order's program is
   read: a second hand-over in the same process is not answered. It reads the
-  order, opens `task.securelock` (an envelope of
-  kind 0x05 sealed to its key, holding the order, the enclave challenge, the
-  task caller and the commits and new keys the purchase declares), reads the
+  order, opens `task.securelock` (an envelope of kind 0x05 sealed to its key;
+  the Nodenithy securelock reads its plaintext as seven members: the order,
+  the enclave challenge, the task caller, the commits and new keys the
+  purchase declares and the request digest key of the order's client
+  challenge, 64 lower-case hex digits read byte by byte), reads the
   trustedzone's key set from the Image Registry and checks it (K1 to K7: the
   value's form, the key, the session name and the members' record of its
   SHA-256; K1 to K5 on a build that bakes no ValidatorRegistry), and writes
@@ -769,8 +772,16 @@ securelock writes carries the `.securelock` suffix).
   of an order that ended). The payload's and the input's checksums are the
   request strings' third fields of 64 hex digits (`0x` before them or not):
   a payload without one ends 6, an input string that names a file without one
-  ends 7, a plaintext whose SHA-256 is another ends 6 or 7, and a payload or
-  an input that is no UTF-8 ends 6 or 7 after them. An order is a session
+  ends 7; in the Nodenithy securelock a plaintext whose digest under the
+  request digest key (HMAC-SHA-256 under the key `task.securelock` carries,
+  of the role's label, a byte 0x00 and the plaintext; pox-smart-contract-litvm
+  `spec/proof-tags.json` `digest`) is not the string's checksum, compared in
+  constant time, ends 6 or 7; and a payload or an input that is no UTF-8 ends
+  6 or 7 after them. The Nodenithy securelock zeroes the opened plaintext of
+  `task.securelock` once it has read it, and zeroes and lets go the request
+  digest key once the two digests are tested, whatever they answered, and on
+  every way out before that, before anything of the order's program is
+  read. An order is a session
   where the request's input string begins `v4s:`; its config
   (`{"order_id":<n>,"close_after_seconds":<s>,"max_messages":<n>}`) is read
   next, and a plain task reads none. Then it reads the clock, writes its bytes
@@ -957,7 +968,9 @@ securelock writes carries the `.securelock` suffix).
   writes each file that differs and removes each the commit does not hold,
   or with `--check` lists them; a checkout that does not hold the commit ends
   it with status 2. `test/pynithyMirror.test.js` fails where the mirror is
-  not that commit's and skips where no checkout holds the commit.
+  not that commit's and skips where no checkout holds the commit. The
+  mirror's securelock reads `task.securelock` of six members and holds the
+  payload and the input to their SHA-256.
 
 ## Project Structure
 

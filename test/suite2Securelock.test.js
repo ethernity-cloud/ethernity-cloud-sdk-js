@@ -1,5 +1,6 @@
 // The nodenithy securelock's suite-2 primitives against the vectors of
-// pox-smart-contract-litvm spec at SOURCE_COMMIT (handover.json, key-set.json),
+// pox-smart-contract-litvm spec at SOURCE_COMMIT (handover.json, key-set.json,
+// proof-tags.json's request digest key),
 // read with `git show` from the checkout test/helpers/litvmCheckout.js finds:
 // the key pair of every image seed (hybrid_kem.js over mlkem_standin.js, the
 // stand-in of the mlkem.node addon), the opening of task.securelock and its
@@ -11,6 +12,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('crypto');
+const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { ethers } = require('ethers');
@@ -25,7 +27,8 @@ const key_set = require(path.join(SRC, 'key_set'));
 
 const handover = specJson('handover.json');
 const keySet = specJson('key-set.json');
-const skip = handover && keySet ? false : notHeld();
+const proofTags = specJson('proof-tags.json');
+const skip = handover && keySet && proofTags ? false : notHeld();
 
 const hex = (value) => Buffer.from(String(value).replace(/^0x/, ''), 'hex');
 const zeroX = (bytes) => `0x${Buffer.from(bytes).toString('hex')}`;
@@ -60,13 +63,17 @@ test.describe('suite-2 primitives of the nodenithy securelock', { skip }, () => 
     }
   });
 
-  test('handover.json task: the securelock opens task.securelock with its seed, its plaintext the six members, its info, PSK and psk_id the vector\'s', () => {
+  test('handover.json task: the securelock opens task.securelock with its seed, its plaintext the seven members, the request digest key the last, its info, PSK and psk_id the vector\'s', () => {
     const task = hex(v.task.envelope);
     const opened = s2.openEnvelope(task, at({ kind: s2.KIND_TASK, orderId: v.orderId, seed: seedOf('securelock') }));
     assert.equal(opened.why, null);
-    assert.equal(opened.plaintext.toString('utf8'), v.task.plaintext);
-    assert.deepEqual(s2.readTaskPlaintext(opened.plaintext, v.orderId), { orderId: v.orderId, challenge: v.enclaveChallenge, caller: v.caller, commits: 3, newKeys: 1 });
+    assert.ok(opened.plaintext.toString('utf8') === v.task.plaintext, 'the plaintext is the vector\'s');
+    const { requestDigestKey, ...read } = s2.readTaskPlaintext(opened.plaintext, v.orderId);
+    assert.deepEqual(read, { orderId: v.orderId, challenge: v.enclaveChallenge, caller: v.caller, commits: 3, newKeys: 1 });
+    assert.ok(Buffer.isBuffer(requestDigestKey) && requestDigestKey.equals(hex(proofTags.vectors.requestDigestKey.key)), 'the request digest key of proof-tags.json vectors.requestDigestKey');
+    assert.notEqual(requestDigestKey.buffer, opened.plaintext.buffer, 'the key is a Buffer of its own');
     assert.deepEqual(Object.keys(JSON.parse(v.task.plaintext)), [...s2.TASK_KEYS]);
+    assert.equal(s2.TASK_KEYS.at(-1), 'request_digest_key');
     assert.equal(zeroX(s2.sealInfo({ chainId: v.chainId, pox: v.pox, header: task.subarray(0, 31) })), v.task.info);
     assert.equal(zeroX(s2.pskOf(opened.context)), v.task.psk);
     assert.equal(zeroX(s2.pskIdOf(task)), v.task.pskId);
@@ -190,43 +197,99 @@ test.describe('suite-2 primitives of the nodenithy securelock', { skip }, () => 
     assert.equal(s2.readObject(hex(v.secondStart.backObject), { key: hex(v.ready.kb), direction: s2.BACK, name: 'result.txt.securelock', last: null }).why, v.secondStart.expected);
   });
 
-  test('handover.json refusals: task.securelock for order 8, a ready object of another run and task.securelock read as a ready object', () => {
+  test('handover.json refusals: task.securelock for order 8, a ready object of another run, task.securelock read as a ready object, and a task.securelock of the six members and one whose key is upper-case hex, each of which opens and whose plaintext is refused', () => {
     const task = hex(v.task.envelope);
     const ready = hex(v.ready.envelope);
     const forged = hex(v.forgery.forgedTask);
     const forgedContext = s2.openEnvelope(forged, at({ kind: s2.KIND_TASK, orderId: v.orderId, seed: seedOf('securelock') })).context;
     const psk = hex(v.task.psk);
     const pskId = hex(v.task.pskId);
+    // The outcome of a task.securelock: the opener's test that fails, else
+    // 'plaintext' where the plaintext is refused, else null.
+    const taskOutcome = (name) => {
+      const refusal = v.refusals.find((r) => r.name === name);
+      const opened = s2.openEnvelope(hex(refusal.envelope), at({ kind: s2.KIND_TASK, orderId: v.orderId, seed: seedOf('securelock') }));
+      if (opened.why !== null) return opened.why;
+      assert.ok(opened.plaintext.toString('utf8') === refusal.plaintext, `${name}: the plaintext is the vector's`);
+      return s2.readTaskPlaintext(opened.plaintext, v.orderId) === null ? 'plaintext' : null;
+    };
     const outcome = {
       'task-for-order-8': s2.openEnvelope(task, at({ kind: s2.KIND_TASK, orderId: v.orderId + 1, seed: seedOf('securelock') })).why,
       'ready-of-another-run': s2.openEnvelope(ready, at({ kind: s2.KIND_READY, orderId: v.orderId, seed: seedOf('trustedzone'), psk: s2.pskOf(forgedContext), pskId: s2.pskIdOf(forged) })).why,
       'task-as-ready': s2.openEnvelope(task, at({ kind: s2.KIND_READY, orderId: v.orderId, seed: seedOf('trustedzone'), psk, pskId })).why,
+      'task-of-six-members': taskOutcome('task-of-six-members'),
+      'task-key-upper-case': taskOutcome('task-key-upper-case'),
     };
     for (const refusal of v.refusals) assert.equal(outcome[refusal.name], refusal.expected, refusal.name);
     assert.equal(Object.keys(outcome).length, v.refusals.length);
+    assert.equal(v.refusals.length, 5);
   });
 
   test('task.securelock\'s plaintext: another order, another member order, white space, an upper-case caller, another hand-over version, the four members of before and counts outside 0 to 256 are refused; counts of 0 and 256 are kept', () => {
     const good = Buffer.from(v.task.plaintext, 'utf8');
     assert.notEqual(s2.readTaskPlaintext(good, v.orderId), null);
     assert.equal(s2.readTaskPlaintext(good, v.orderId + 1), null);
+    // The vector's own last member, ,"request_digest_key":"<64 digits>".
+    const keyMember = v.task.plaintext.slice(v.task.plaintext.indexOf(',"request_digest_key":'), -1);
     const counts = (commits, newKeys) => v.task.plaintext.replace('"commits":3', `"commits":${commits}`).replace('"new_keys":1', `"new_keys":${newKeys}`);
-    for (const text of [
-      v.task.plaintext.replace('"handover":3', '"handover":2'),
-      v.task.plaintext.replace(v.caller, v.caller.toUpperCase().replace('0X', '0x')),
-      v.task.plaintext.replace(',"caller"', ', "caller"'),
-      `{"challenge":"${v.enclaveChallenge}","order_id":${v.orderId},"caller":"${v.caller}","handover":3,"commits":3,"new_keys":1}`,
-      v.task.plaintext.replace(`"challenge":"${v.enclaveChallenge}"`, '"challenge":""'),
-      `{"order_id":${v.orderId},"challenge":"${v.enclaveChallenge}","caller":"${v.caller}","handover":3}`,
-      v.task.plaintext.replace(',"new_keys":1', ''),
-      v.task.plaintext.replace('"commits":3,"new_keys":1', '"new_keys":1,"commits":3'),
-      v.task.plaintext.replace('}', ',"reserved":true}'),
-      counts(257, 1), counts(3, 257), counts(-1, 1), counts('3.5', 1), counts('"3"', 1), counts('3.0', 1), counts('null', 1),
+    for (const [name, text] of [
+      ['handover 2', v.task.plaintext.replace('"handover":3', '"handover":2')],
+      ['an upper-case caller', v.task.plaintext.replace(v.caller, v.caller.toUpperCase().replace('0X', '0x'))],
+      ['white space before caller', v.task.plaintext.replace(',"caller"', ', "caller"')],
+      ['another member order', `{"challenge":"${v.enclaveChallenge}","order_id":${v.orderId},"caller":"${v.caller}","handover":3,"commits":3,"new_keys":1${keyMember}}`],
+      ['an empty challenge', v.task.plaintext.replace(`"challenge":"${v.enclaveChallenge}"`, '"challenge":""')],
+      ['the four members of before', `{"order_id":${v.orderId},"challenge":"${v.enclaveChallenge}","caller":"${v.caller}","handover":3${keyMember}}`],
+      ['no new_keys', v.task.plaintext.replace(',"new_keys":1', '')],
+      ['new_keys before commits', v.task.plaintext.replace('"commits":3,"new_keys":1', '"new_keys":1,"commits":3')],
+      ['a member after the key', v.task.plaintext.replace('}', ',"reserved":true}')],
+      ['commits 257', counts(257, 1)], ['new_keys 257', counts(3, 257)], ['commits -1', counts(-1, 1)], ['commits 3.5', counts('3.5', 1)],
+      ['commits "3"', counts('"3"', 1)], ['commits 3.0', counts('3.0', 1)], ['commits null', counts('null', 1)],
     ]) {
-      assert.equal(s2.readTaskPlaintext(Buffer.from(text, 'utf8'), v.orderId), null, text);
+      assert.equal(s2.readTaskPlaintext(Buffer.from(text, 'utf8'), v.orderId), null, name);
     }
     assert.deepEqual([s2.readTaskPlaintext(Buffer.from(counts(0, 0), 'utf8'), v.orderId).commits, s2.readTaskPlaintext(Buffer.from(counts(256, 256), 'utf8'), v.orderId).newKeys], [0, 256]);
     assert.equal(s2.DECLARED_MAX, 256);
+  });
+
+  test('task.securelock\'s request_digest_key: 64 lower-case hex digits, the last member; another form is refused, and a plaintext of the 89 bytes of the last member or fewer answers null and throws nothing', () => {
+    const text = v.task.plaintext;
+    const keyMember = text.slice(text.indexOf(',"request_digest_key":'), -1);
+    const digits = JSON.parse(text).request_digest_key;
+    const withKey = (key) => text.replace(`"request_digest_key":"${digits}"`, `"request_digest_key":"${key}"`);
+    const six = text.replace(keyMember, '');
+    const outsideHex = `${digits.slice(0, 20)}g${digits.slice(21)}`;
+    assert.equal(Buffer.byteLength(`${keyMember}}`, 'utf8'), 89);
+    for (const [name, other] of [
+      ['the key in upper case', withKey(digits.toUpperCase())],
+      ['63 digits', withKey(digits.slice(1))],
+      ['65 digits', withKey(`${digits}0`)],
+      ['a digit outside hex', withKey(outsideHex)],
+      ['0x before the key', withKey(`0x${digits}`)],
+      ['a member after the key', text.replace(/}$/, ',"commits_more":1}')],
+      ['the key before new_keys', six.replace(',"new_keys":1}', `${keyMember},"new_keys":1}`)],
+      ['white space before the member\'s name', text.replace(',"request_digest_key"', ', "request_digest_key"')],
+      ['the six members alone', six],
+      ['the key as a number', text.replace(`"request_digest_key":"${digits}"`, '"request_digest_key":1')],
+    ]) {
+      assert.equal(s2.readTaskPlaintext(Buffer.from(other, 'utf8'), v.orderId), null, name);
+    }
+    const bytes = Buffer.from(text, 'utf8');
+    for (const [name, short] of [['the empty plaintext', Buffer.alloc(0)], ['the last 89 bytes alone', bytes.subarray(bytes.length - 89)], ['the last 88 bytes alone', bytes.subarray(bytes.length - 88)]]) {
+      let read;
+      assert.doesNotThrow(() => { read = s2.readTaskPlaintext(Buffer.from(short), v.orderId); }, name);
+      assert.equal(read, null, name);
+    }
+    // The 89 bytes are read by suite2_handover.js's requestDigestKeyOf, each
+    // digit as a byte: no string of the digits is made.
+    const source = fs.readFileSync(path.join(SRC, 'suite2_handover.js'), 'utf8').replace(/\r\n/g, '\n');
+    const start = source.indexOf('function requestDigestKeyOf(member) {');
+    assert.ok(start >= 0, 'requestDigestKeyOf stands in suite2_handover.js');
+    const reader = source.slice(start, source.indexOf('\n}\n', start) + 2);
+    assert.doesNotMatch(reader, /toString|JSON\.parse|'hex'|"hex"|RegExp|\.test\(|\.exec\(|\.match\(|\.replace\(|\/[^/\n*]+\/[gimsuy]*[.;,)]|String\(|parseInt|Number\(|BigInt/);
+    assert.match(reader, /Buffer\.alloc\(REQUEST_DIGEST_KEY_BYTES\)/);
+    assert.match(reader, /key\.fill\(0\);\n\s+return null;/);
+    const readTask = source.slice(source.indexOf('function readTaskPlaintext('), source.indexOf('function readConfigPlaintext('));
+    assert.match(readTask, /requestDigestKeyOf\(plaintext\.subarray\(plaintext\.length - KEY_MEMBER_BYTES\)\)/);
   });
 
   test('hybrid_kem.js: an encapsulation to a key with an off-curve point, a coefficient of 3,329 or with randomness whose scalar is 0 throws; fresh randomness gives a scalar', () => {

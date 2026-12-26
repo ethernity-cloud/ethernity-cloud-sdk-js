@@ -1,6 +1,6 @@
 // execution.js against pox-smart-contract-litvm spec/execution-spec.json at
 // SOURCE_COMMIT (test/helpers/litvmCheckout.js): the defaults, the three
-// normalization cases, the eleven validation cases with their exact
+// normalization cases, the thirteen validation cases with their exact
 // messages, the EXEC_* parsing of fromEnv and the eleven EXEC_* strings of
 // toEnv, and relaysPerHour by the file's relays.rule over its seven cases.
 // The tests that read the file skip where no checkout holds the commit.
@@ -31,9 +31,9 @@ test('the schema keys, types, bounds and defaults are the fixture schema', { ski
   }
 });
 
-test('the file holds three normalization cases, eleven validation cases and seven relays cases, each replayed below', { skip }, () => {
+test('the file holds three normalization cases, thirteen validation cases and seven relays cases, each replayed below', { skip }, () => {
   assert.equal(spec.normalization.cases.length, 3);
-  assert.equal(spec.validationCases.length, 11);
+  assert.equal(spec.validationCases.length, 13);
   assert.equal(spec.relays.cases.length, 7);
 });
 

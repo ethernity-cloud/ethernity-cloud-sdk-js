@@ -19,6 +19,7 @@ const path = require('path');
 const Module = require('module');
 const { notHeld, specJson } = require('./helpers/litvmCheckout');
 const { SRC, FIXED_START_EXEC_PATH, FIXED_START_MODULE, emulation, freshModules, p384KeyPair, stateRegistryNamed, StubApp } = require('./helpers/securelock_app');
+const { requestDigest } = require('./helpers/request_digest');
 const s2 = require(path.join(SRC, 'suite2_handover.js'));
 const { resultBytes } = require(path.join(SRC, 'result_format.js'));
 
@@ -220,8 +221,11 @@ function templateRun(executeTask, env = {}, { configured = (options) => options 
   app.order_id = 4101n;
   app.task_binding = { order_id: 4101, challenge: 'cccccccccccccccccccc' };
   app.channel = new s2.HandoverChannel({ kf: Buffer.alloc(32, 1), kb: Buffer.alloc(32, 2) });
-  const digest = (text) => require('crypto').createHash('sha256').update(text).digest('hex');
-  app._metadata = { payload_metadata_obj: { has_checksum: true, checksum: digest('p') }, input_metadata_obj: { has_checksum: true, checksum: digest('i'), ipfs_hash: 'QmInput' }, session: false };
+  // The request digest key the order's checksums are made under, of which the
+  // securelock holds a Buffer of its own.
+  const key = Buffer.alloc(32, 3);
+  app.request_digest_key = Buffer.from(key);
+  app._metadata = { payload_metadata_obj: { has_checksum: true, checksum: requestDigest(key, 'payload', 'p') }, input_metadata_obj: { has_checksum: true, checksum: requestDigest(key, 'input', 'i'), ipfs_hash: 'QmInput' }, session: false };
   let counter = 0;
   for (const [name, text] of [[s2.CLOCK_OBJECT, `{"order_id":4101,"block":5,"hash":"${'ab'.repeat(32)}"}`], ['payload.etny.securelock', 'p'], ['input.txt.securelock', 'i']]) {
     swift._store.set(`${BUCKET}/${name}`, s2.sealObject({ key: app.channel.kf, direction: s2.FORWARD, name, counter, plaintext: Buffer.from(text) }));

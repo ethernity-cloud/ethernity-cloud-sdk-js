@@ -45,9 +45,17 @@ const CLOCK_NUMBER_MAX = BigInt(Number.MAX_SAFE_INTEGER);
 // space, each a plain decimal with no leading zero.
 const CONFIG_FORM = /^\{"order_id":(0|[1-9][0-9]*),"close_after_seconds":(0|[1-9][0-9]*),"max_messages":(0|[1-9][0-9]*)\}$/;
 // The members of task.securelock's plaintext in their order (handover.json
-// task.rule), and the most commits and new keys a purchase declares.
-const TASK_KEYS = Object.freeze(['order_id', 'challenge', 'caller', 'handover', 'commits', 'new_keys']);
+// task.rule), the request digest key the last, and the most commits and new
+// keys a purchase declares.
+const TASK_KEYS = Object.freeze(['order_id', 'challenge', 'caller', 'handover', 'commits', 'new_keys', 'request_digest_key']);
 const DECLARED_MAX = 256;
+// The last member of task.securelock's plaintext with the plaintext's end:
+// ,"request_digest_key":" (23 bytes), the key's 32 bytes as 64 lower-case
+// hex digits, and "} (2 bytes): 89 bytes.
+const KEY_MEMBER_HEAD = Buffer.from(',"request_digest_key":"', 'latin1');
+const KEY_MEMBER_TAIL = Buffer.from('"}', 'latin1');
+const REQUEST_DIGEST_KEY_BYTES = 32;
+const KEY_MEMBER_BYTES = KEY_MEMBER_HEAD.length + 2 * REQUEST_DIGEST_KEY_BYTES + KEY_MEMBER_TAIL.length;
 
 // "<label>" || 0x00, the labels of suite 2 (proof-tags.json labels).
 const label = (text) => Buffer.concat([Buffer.from(text, 'ascii'), Buffer.from([0])]);
@@ -142,17 +150,52 @@ const directionKeysOf = (readyContext) => ({
     kb: hpke.exportSecret(readyContext, BACK_EXPORT, DIRECTION_KEY_BYTES),
 });
 
-// The plaintext of task.securelock, its six members in their order with no
-// white space (TASK_KEYS): {"order_id":<n>,"challenge":"<the enclave
+// The 32 bytes of the request digest key the last KEY_MEMBER_BYTES bytes of
+// task.securelock's plaintext, `member`, carry: KEY_MEMBER_HEAD, 64
+// lower-case hex digits and KEY_MEMBER_TAIL, each byte held as it stands and
+// each digit read as a byte, in a Buffer of their own made by Buffer.alloc;
+// null where `member` is not that form, the Buffer zeroed. No string of the
+// digits and no number of the key is made.
+function requestDigestKeyOf(member) {
+    if (member.length !== KEY_MEMBER_BYTES) return null;
+    for (let i = 0; i < KEY_MEMBER_HEAD.length; i += 1) {
+        if (member[i] !== KEY_MEMBER_HEAD[i]) return null;
+    }
+    const tail = KEY_MEMBER_BYTES - KEY_MEMBER_TAIL.length;
+    for (let i = 0; i < KEY_MEMBER_TAIL.length; i += 1) {
+        if (member[tail + i] !== KEY_MEMBER_TAIL[i]) return null;
+    }
+    const key = Buffer.alloc(REQUEST_DIGEST_KEY_BYTES);
+    for (let i = 0; i < 2 * REQUEST_DIGEST_KEY_BYTES; i += 1) {
+        const c = member[KEY_MEMBER_HEAD.length + i];
+        const nibble = c >= 0x30 && c <= 0x39 ? c - 0x30 : (c >= 0x61 && c <= 0x66 ? c - 0x57 : -1);
+        if (nibble < 0) {
+            key.fill(0);
+            return null;
+        }
+        key[i >> 1] |= i % 2 === 0 ? nibble << 4 : nibble;
+    }
+    return key;
+}
+
+// The plaintext of task.securelock, its seven members in their order with
+// no white space (TASK_KEYS): {"order_id":<n>,"challenge":"<the enclave
 // challenge>","caller":"0x<40 lower-case hex>","handover":3,"commits":<c>,
-// "new_keys":<k>}, c and k the commits and new keys the purchase declares,
-// whole numbers of 0 to DECLARED_MAX. Answers { orderId, challenge, caller,
-// commits, newKeys } where the text is that form with order_id `orderId`,
-// and null otherwise.
+// "new_keys":<k>,"request_digest_key":"<64 lower-case hex>"}, c and k the
+// commits and new keys the purchase declares, whole numbers of 0 to
+// DECLARED_MAX. The bytes before the last KEY_MEMBER_BYTES, closed with },
+// are read as the text of the six members before the key; the last
+// KEY_MEMBER_BYTES by requestDigestKeyOf, so that no string of the key's
+// digits is made. Answers { orderId, challenge, caller, commits, newKeys,
+// requestDigestKey }, requestDigestKey a Buffer of its own of the key's 32
+// bytes, where the bytes are that form with order_id `orderId`, and null
+// otherwise, holding no key.
 function readTaskPlaintext(plaintext, orderId) {
+    if (plaintext.length <= KEY_MEMBER_BYTES) return null;
+    const head = Buffer.concat([plaintext.subarray(0, plaintext.length - KEY_MEMBER_BYTES), Buffer.from('}', 'latin1')]);
     let value;
-    const text = plaintext.toString('utf8');
-    if (!Buffer.from(text, 'utf8').equals(plaintext)) return null;
+    const text = head.toString('utf8');
+    if (!Buffer.from(text, 'utf8').equals(head)) return null;
     try {
         value = JSON.parse(text);
     } catch (e) {
@@ -160,7 +203,7 @@ function readTaskPlaintext(plaintext, orderId) {
     }
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
     const keys = Object.keys(value);
-    if (keys.length !== TASK_KEYS.length || keys.some((key, i) => key !== TASK_KEYS[i])) return null;
+    if (keys.length !== TASK_KEYS.length - 1 || keys.some((key, i) => key !== TASK_KEYS[i])) return null;
     if (!Number.isSafeInteger(value.order_id) || BigInt(value.order_id) !== BigInt(orderId)) return null;
     if (typeof value.challenge !== 'string' || value.challenge === '') return null;
     if (typeof value.caller !== 'string' || !/^0x[0-9a-f]{40}$/.test(value.caller)) return null;
@@ -169,7 +212,9 @@ function readTaskPlaintext(plaintext, orderId) {
         if (!Number.isInteger(count) || count < 0 || count > DECLARED_MAX) return null;
     }
     if (JSON.stringify(value) !== text) return null;
-    return { orderId: value.order_id, challenge: value.challenge, caller: value.caller, commits: value.commits, newKeys: value.new_keys };
+    const requestDigestKey = requestDigestKeyOf(plaintext.subarray(plaintext.length - KEY_MEMBER_BYTES));
+    if (requestDigestKey === null) return null;
+    return { orderId: value.order_id, challenge: value.challenge, caller: value.caller, commits: value.commits, newKeys: value.new_keys, requestDigestKey };
 }
 
 // The plaintext of session.config.securelock (CONFIG_FORM), each number at

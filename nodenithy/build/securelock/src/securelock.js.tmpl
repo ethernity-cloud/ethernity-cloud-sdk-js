@@ -33,6 +33,7 @@ const {errorClass, resultDigest} = require("./log_text");
 const mlkem = require("./mlkem");
 const hybrid_kem = require("./hybrid_kem");
 const s2 = require("./suite2_handover");
+const task_digest = require("./task_digest");
 const {trustedzoneKeySet} = require("./trustedzone_key_set");
 const key_set = require("./key_set");
 const sgx_report = require("./sgx_report");
@@ -210,6 +211,12 @@ class EtnySecureLock {
         this.task_binding = null;
         this.task_declared = null;
         this.channel = null;
+        // The request digest key task.securelock carries, its 32 bytes, from
+        // the read of task.securelock's plaintext (answerHandover) until the
+        // payload's and the input's digests are tested
+        // (validateClientPayload), then zeroed and null
+        // (dropRequestDigestKey); null where none is held.
+        this.request_digest_key = null;
         // The newest clock object taken, { block, hash } (markStart,
         // takeClock).
         this.clock = null;
@@ -895,30 +902,39 @@ class EtnySecureLock {
     // (pox-smart-contract-litvm spec reserved-prefixes.json
     // requestStrings.ends), the payload's tests before the input's, as
     // [code, text], null where both hold: a payload string without a
-    // checksum (6), a payload whose SHA-256 is not its checksum (6), an input
+    // checksum (6), a payload whose digest is not its checksum (6), an input
     // string that names a file and carries no checksum (7), an input whose
-    // SHA-256 is not its checksum (7). An input string that names no file is
-    // held to the empty plaintext the trustedzone hands over, and ends
-    // nothing where it carries no checksum. The SHA-256 is over the
-    // plaintext's bytes as the object carries them; the checksum is
-    // models.js's (CHECKSUM_FORM).
+    // digest is not its checksum (7). A digest is the HMAC-SHA-256 under the
+    // request digest key this object holds of the role's label, 0x00 and the
+    // plaintext's bytes as the object carries them (task_digest.js), held to
+    // the checksum in constant time; the checksum is models.js's
+    // (CHECKSUM_FORM). An input string that names no file is held to the
+    // empty plaintext the trustedzone hands over, its message the input's
+    // label and 0x00 alone, and ends nothing where it carries no checksum.
     checksumEnd(payloadBytes, inputBytes) {
-        const digest = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
+        const holds = (role, bytes, checksum) => task_digest.checksumHolds(checksum, task_digest.requestDigest(this.request_digest_key, role).update(bytes).digest());
         const pmeta = this._metadata.payload_metadata_obj;
         if (!pmeta.has_checksum) return [TaskStatus.PAYLOAD_CHECKSUM_ERROR, 'PAYLOAD CHECKSUM DOESN\'T EXIST'];
-        if (digest(payloadBytes) !== pmeta.checksum) return [TaskStatus.PAYLOAD_CHECKSUM_ERROR, 'PAYLOAD CHECKSUM DOESN\'T MATCH'];
+        if (!holds('payload', payloadBytes, pmeta.checksum)) return [TaskStatus.PAYLOAD_CHECKSUM_ERROR, 'PAYLOAD CHECKSUM DOESN\'T MATCH'];
         const imeta = this._metadata.input_metadata_obj;
         if (!imeta.has_checksum) return imeta.ipfs_hash ? [TaskStatus.INPUT_CHECKSUM_ERROR, 'INPUT CHECKSUM DOESN\'T EXIST'] : null;
-        if (digest(inputBytes) !== imeta.checksum) return [TaskStatus.INPUT_CHECKSUM_ERROR, 'INPUT CHECKSUM DOESN\'T MATCH'];
+        if (!holds('input', inputBytes, imeta.checksum)) return [TaskStatus.INPUT_CHECKSUM_ERROR, 'INPUT CHECKSUM DOESN\'T MATCH'];
         return null;
     }
 
     // The end of the payload and the input handed over, as [code, text],
     // null where they run: their checksums (checksumEnd), then their bytes
     // held to be UTF-8, the payload's before the input's (6 over
-    // PAYLOAD_NOT_TEXT, 7 over INPUT_NOT_TEXT).
+    // PAYLOAD_NOT_TEXT, 7 over INPUT_NOT_TEXT). The request digest key is
+    // zeroed and let go (dropRequestDigestKey) once checksumEnd has answered
+    // or thrown, whatever it answered.
     validateClientPayload(payloadBytes, inputBytes) {
-        const end = this.checksumEnd(payloadBytes, inputBytes);
+        let end;
+        try {
+            end = this.checksumEnd(payloadBytes, inputBytes);
+        } finally {
+            this.dropRequestDigestKey();
+        }
         if (end !== null) return end;
         if (!isUtf8(payloadBytes)) return [TaskStatus.PAYLOAD_CHECKSUM_ERROR, EtnySecureLock.PAYLOAD_NOT_TEXT];
         if (!isUtf8(inputBytes)) return [TaskStatus.INPUT_CHECKSUM_ERROR, EtnySecureLock.INPUT_NOT_TEXT];
@@ -1183,6 +1199,13 @@ class EtnySecureLock {
         this.suite2_public_key = null;
     }
 
+    // The request digest key zeroed and let go: from here on the securelock
+    // holds none.
+    dropRequestDigestKey() {
+        if (this.request_digest_key !== null) this.request_digest_key.fill(0);
+        this.request_digest_key = null;
+    }
+
     // Whether this build's certificate comes from a CAS session: a build that
     // bakes a ValidatorRegistry.
     casProvisioned() {
@@ -1322,9 +1345,11 @@ class EtnySecureLock {
     // readers.securelock), before the payload wait:
     //   1. task.securelock, read as its bytes once it is there (waited for
     //      with no end of its own), opened as an envelope of kind 0x05 for
-    //      this order under the securelock's own seed; its plaintext the six
-    //      members with order_id this order, handover 3 and the declared
-    //      commits and new keys, which are kept with the binding;
+    //      this order under the securelock's own seed; its plaintext the
+    //      seven members with order_id this order, handover 3, the declared
+    //      commits and new keys, which are kept with the binding, and the
+    //      request digest key, which is held for the check of the payload
+    //      and the input (validateClientPayload) alone;
     //   2. the trustedzone's key set: the order's request names the
     //      trustedzone, whose newest v3 entry's value passes K1 to K7 (K1 to
     //      K5 on a build that bakes no ValidatorRegistry);
@@ -1343,71 +1368,97 @@ class EtnySecureLock {
     // not this order's, an error thrown, a return before the opening, the
     // seed is zeroed and let go (dropSuite2Seed) before anything else is
     // done, so that a second call answers that the securelock holds no seed.
+    // The opened plaintext is zeroed once readTaskPlaintext has answered or
+    // thrown, whatever it answered, before the key set is read. The request
+    // digest key is held from the statement after that read; on every way
+    // out from there but the answer true (a refused plaintext, a key set
+    // that fails its checks, an error thrown) it is zeroed and let go
+    // (dropRequestDigestKey). The key, the base nonce and the exporter
+    // secret of task.securelock's context are zeroed on every way out from
+    // the opening on, the answer true among them.
     async answerHandover() {
         let taskBytes;
-        let task;
+        let task = null;
         try {
             try {
-                await this.loadOrderMetadata();
-            } catch (e) {
-                console.log(`Hand-over: the request's strings are refused (${errorClass(e)}); no ready object is written`);
-                return false;
+                try {
+                    await this.loadOrderMetadata();
+                } catch (e) {
+                    console.log(`Hand-over: the request's strings are refused (${errorClass(e)}); no ready object is written`);
+                    return false;
+                }
+                if (this.suite2_public_key === null) {
+                    console.log('Hand-over: this securelock holds no suite-2 seed; it answers no hand-over');
+                    return false;
+                }
+                await this.waitForObjectInBucket(s2.TASK_OBJECT);
+                taskBytes = await this.storedBytes(s2.TASK_OBJECT);
+                if (taskBytes === null) {
+                    console.log('Hand-over: no task.securelock; no ready object is written');
+                    return false;
+                }
+                task = s2.openEnvelope(taskBytes, {
+                    kind: s2.KIND_TASK, orderId: this.order_id, seed: this.suite2_seed,
+                    chainId: this.chain_id, pox: this.smart_contract_address, mlkem,
+                });
+            } finally {
+                this.dropSuite2Seed();
             }
-            if (this.suite2_public_key === null) {
-                console.log('Hand-over: this securelock holds no suite-2 seed; it answers no hand-over');
-                return false;
+            let binding;
+            try {
+                binding = task.why === null ? s2.readTaskPlaintext(task.plaintext, this.order_id) : null;
+            } finally {
+                if (task.plaintext !== null) task.plaintext.fill(0);
             }
-            await this.waitForObjectInBucket(s2.TASK_OBJECT);
-            taskBytes = await this.storedBytes(s2.TASK_OBJECT);
-            if (taskBytes === null) {
-                console.log('Hand-over: no task.securelock; no ready object is written');
-                return false;
+            this.request_digest_key = binding === null ? null : binding.requestDigestKey;
+            let answeredHandover = false;
+            try {
+                if (binding === null) {
+                    console.log(`Hand-over: task.securelock is not this order's (${task.why || 'plaintext'}); no ready object is written`);
+                    return false;
+                }
+                const trustedzone = await trustedzoneKeySet({
+                    provider: this.w3,
+                    registryAddress: this.image_registry_address,
+                    validatorRegistryAddress: this.validator_registry_address,
+                    trustedZoneName: this.trustedZoneName(),
+                    unsafe: !this.casProvisioned(),
+                    view: (what, call) => this.answer(() => call_revert.answered(call, null), what),
+                });
+                if (trustedzone.refusal !== null) {
+                    console.log(`Hand-over: the trustedzone's key set fails ${trustedzone.refusal}; no ready object is written`);
+                    return false;
+                }
+                this.task_binding = { order_id: binding.orderId, challenge: binding.challenge };
+                this.task_declared = { commits: binding.commits, newKeys: binding.newKeys };
+                this.task_caller = binding.caller;
+                const probe = new SecurelockProbe({
+                    swiftStreamService: this.swiftStreamService,
+                    bucket: this.etny_bucket,
+                    challenge: binding.challenge,
+                    orderId: binding.orderId,
+                });
+                const ready = s2.sealEnvelope({
+                    kind: s2.KIND_READY, publicKey: trustedzone.publicKey, keyVersion: trustedzone.keyVersion, orderId: this.order_id,
+                    chainId: this.chain_id, pox: this.smart_contract_address, plaintext: Buffer.from(probe.readyPlaintext(), 'utf8'),
+                    psk: s2.pskOf(task.context), pskId: s2.pskIdOf(taskBytes), randomness: hybrid_kem.freshRandomness(), mlkem,
+                });
+                await this.putUntilTaken(s2.READY_OBJECT, ready.envelope);
+                this.channel = new s2.HandoverChannel(s2.directionKeysOf(ready.context));
+                console.log(`Hand-over answered: order ${binding.orderId}, caller ${binding.caller}`);
+                probe.start();
+                this.probe = probe;
+                console.log('Heartbeat started');
+                answeredHandover = true;
+                return true;
+            } finally {
+                if (!answeredHandover) this.dropRequestDigestKey();
             }
-            task = s2.openEnvelope(taskBytes, {
-                kind: s2.KIND_TASK, orderId: this.order_id, seed: this.suite2_seed,
-                chainId: this.chain_id, pox: this.smart_contract_address, mlkem,
-            });
         } finally {
-            this.dropSuite2Seed();
+            if (task !== null && task.context !== null) {
+                for (const part of [task.context.key, task.context.baseNonce, task.context.exporterSecret]) part.fill(0);
+            }
         }
-        const binding = task.why === null ? s2.readTaskPlaintext(task.plaintext, this.order_id) : null;
-        if (binding === null) {
-            console.log(`Hand-over: task.securelock is not this order's (${task.why || 'plaintext'}); no ready object is written`);
-            return false;
-        }
-        const trustedzone = await trustedzoneKeySet({
-            provider: this.w3,
-            registryAddress: this.image_registry_address,
-            validatorRegistryAddress: this.validator_registry_address,
-            trustedZoneName: this.trustedZoneName(),
-            unsafe: !this.casProvisioned(),
-            view: (what, call) => this.answer(() => call_revert.answered(call, null), what),
-        });
-        if (trustedzone.refusal !== null) {
-            console.log(`Hand-over: the trustedzone's key set fails ${trustedzone.refusal}; no ready object is written`);
-            return false;
-        }
-        this.task_binding = { order_id: binding.orderId, challenge: binding.challenge };
-        this.task_declared = { commits: binding.commits, newKeys: binding.newKeys };
-        this.task_caller = binding.caller;
-        const probe = new SecurelockProbe({
-            swiftStreamService: this.swiftStreamService,
-            bucket: this.etny_bucket,
-            challenge: binding.challenge,
-            orderId: binding.orderId,
-        });
-        const ready = s2.sealEnvelope({
-            kind: s2.KIND_READY, publicKey: trustedzone.publicKey, keyVersion: trustedzone.keyVersion, orderId: this.order_id,
-            chainId: this.chain_id, pox: this.smart_contract_address, plaintext: Buffer.from(probe.readyPlaintext(), 'utf8'),
-            psk: s2.pskOf(task.context), pskId: s2.pskIdOf(taskBytes), randomness: hybrid_kem.freshRandomness(), mlkem,
-        });
-        await this.putUntilTaken(s2.READY_OBJECT, ready.envelope);
-        this.channel = new s2.HandoverChannel(s2.directionKeysOf(ready.context));
-        console.log(`Hand-over answered: order ${binding.orderId}, caller ${binding.caller}`);
-        probe.start();
-        this.probe = probe;
-        console.log('Heartbeat started');
-        return true;
     }
 
     // The idle tail of the heartbeat, on every exit path.
@@ -1422,24 +1473,34 @@ class EtnySecureLock {
         // SIGNATURE_ERROR, as an object whose signature does not verify is
         // in the hand-over of suite 1. An object the store answers absent
         // once its presence was seen is a failure of the securelock's own.
-        const payloadBytes = await this.forwardBytes('payload.etny');
-        if (payloadBytes === null) throw new Error(`the store holds no ${this.payload}`);
-        if (payloadBytes === false) {
-            this.task_code = TaskStatus.SIGNATURE_ERROR;
-            this.task_result = 'INVALID PAYLOAD SIGNATURE';
-            return false;
-        }
-        const inputBytes = await this.forwardBytes('input.txt');
-        if (inputBytes === null) throw new Error(`the store holds no ${this.input}`);
-        if (inputBytes === false) {
-            this.task_code = TaskStatus.SIGNATURE_ERROR;
-            this.task_result = 'INVALID INPUT SIGNATURE';
-            return false;
-        }
-        console.log('Trustedzone hand-over objects opened under the hand-over key');
+        // The request digest key is zeroed and let go
+        // (dropRequestDigestKey) on every way out of the steps up to and with
+        // the check of the payload and the input, before anything else.
+        let payloadBytes;
+        let inputBytes;
+        let refused;
+        try {
+            payloadBytes = await this.forwardBytes('payload.etny');
+            if (payloadBytes === null) throw new Error(`the store holds no ${this.payload}`);
+            if (payloadBytes === false) {
+                this.task_code = TaskStatus.SIGNATURE_ERROR;
+                this.task_result = 'INVALID PAYLOAD SIGNATURE';
+                return false;
+            }
+            inputBytes = await this.forwardBytes('input.txt');
+            if (inputBytes === null) throw new Error(`the store holds no ${this.input}`);
+            if (inputBytes === false) {
+                this.task_code = TaskStatus.SIGNATURE_ERROR;
+                this.task_result = 'INVALID INPUT SIGNATURE';
+                return false;
+            }
+            console.log('Trustedzone hand-over objects opened under the hand-over key');
 
-        console.log('Validating client payload and input...');
-        const refused = this.validateClientPayload(payloadBytes, inputBytes);
+            console.log('Validating client payload and input...');
+            refused = this.validateClientPayload(payloadBytes, inputBytes);
+        } finally {
+            this.dropRequestDigestKey();
+        }
         if (refused !== null) {
             console.log('Client payload and input are NOT valid');
             [this.task_code, this.task_result] = refused;
@@ -1639,8 +1700,15 @@ async function execute() {
         return;
     }
 
+    // A wait that rejects lets the request digest key go before its error
+    // leaves this function.
     console.log('Waiting for payload and input to be downloaded...');
-    await app.waitForPayloadAndInput();
+    try {
+        await app.waitForPayloadAndInput();
+    } catch (e) {
+        app.dropRequestDigestKey();
+        throw e;
+    }
 
     console.log('Executing client code...');
     const wasExecuted = await app.execute();

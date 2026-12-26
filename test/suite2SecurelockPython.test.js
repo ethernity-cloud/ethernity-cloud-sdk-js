@@ -1,7 +1,15 @@
 // The Python securelock's suite-2 modules (pynithy/build/securelock/src:
 // suite2_kem.py, suite2_hpke.py, suite2_handover.py, suite2_key_set.py)
-// against the vectors of pox-smart-contract-litvm spec at SOURCE_COMMIT
-// (handover.json, key-set.json): test/helpers/suite2_py_check.py runs the
+// against the vectors of pox-smart-contract-litvm spec at MIRROR_SPEC_COMMIT
+// (handover.json, key-set.json): the mirror is ethernity-cloud-sdk-py's
+// securelock at the commit scripts/sync-pynithy.mjs names
+// (PYTHON_SDK_COMMIT), whose own suite reads the specification at that
+// commit, and its task.securelock is of the six members of that commit's
+// handover.json. The two files are read with `git show` from the checkout
+// test/helpers/litvmCheckout.js finds, each held to its line of
+// spec/MANIFEST.sha256 at that commit read the same way, and no copy of
+// them is kept; the test skips where no checkout holds the commit.
+// test/helpers/suite2_py_check.py runs the
 // modules in the interpreter ETHERNITY_SECURELOCK_PYTHON names, which holds
 // pyca/cryptography 47 or later (ML-KEM), and prints what their code
 // computes. pyca's ML-KEM encapsulation draws its own randomness, so the
@@ -19,8 +27,11 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { ethers } = require('ethers');
-const { notHeld, specBytes } = require('./helpers/litvmCheckout');
+const { LITVM_ENV, MANIFEST, litvmCheckout, shownAt } = require('./helpers/litvmCheckout');
 
+// The commit of pox-smart-contract-litvm whose spec/ the mirror's SDK reads
+// at PYTHON_SDK_COMMIT (its tests/litvm_checkout.py SOURCE_COMMIT).
+const MIRROR_SPEC_COMMIT = '33153c03';
 const SRC = path.join(__dirname, '..', 'nodenithy', 'build', 'securelock', 'src');
 const s2 = require(path.join(SRC, 'suite2_handover'));
 const hpke = require(path.join(SRC, 'hpke'));
@@ -41,22 +52,39 @@ function bytesOf(label, count) {
   return Buffer.from(out.slice(0, count));
 }
 
+// The bytes of spec/<name> at MIRROR_SPEC_COMMIT in the checkout, held to
+// its line of spec/MANIFEST.sha256 at that commit (bytes that do not hash to
+// it throw); null where no checkout holds the commit.
+function mirrorSpecBytes(name) {
+  const checkout = litvmCheckout();
+  if (checkout === null) return null;
+  const manifest = shownAt(checkout, `spec/${MANIFEST}`, MIRROR_SPEC_COMMIT);
+  const bytes = shownAt(checkout, `spec/${name}`, MIRROR_SPEC_COMMIT);
+  if (manifest === null || bytes === null) return null;
+  const line = manifest.toString('latin1').split('\n').find((l) => l.endsWith(`  ${name}`));
+  const digest = crypto.createHash('sha256').update(bytes).digest('hex');
+  if (line === undefined || line !== `${digest}  ${name}`) throw new Error(`spec/${name} does not hash to its line of spec/${MANIFEST} at ${MIRROR_SPEC_COMMIT}`);
+  return bytes;
+}
+
 // Why the module cannot run here, or null.
 function unavailable() {
   const python = process.env[PYTHON_ENV];
   if (!python) return `${PYTHON_ENV} names no Python interpreter`;
   const probe = spawnSync(python, ['-c', 'from cryptography.hazmat.primitives.asymmetric import mlkem'], { encoding: 'utf8' });
   if (probe.status !== 0) return `${python} holds no pyca/cryptography with ML-KEM`;
-  if (specBytes('handover.json') === null || specBytes('key-set.json') === null) return notHeld();
+  if (mirrorSpecBytes('handover.json') === null || mirrorSpecBytes('key-set.json') === null) {
+    return `no pox-smart-contract-litvm checkout holding ${MIRROR_SPEC_COMMIT} (set ${LITVM_ENV})`;
+  }
   return null;
 }
 
 const skip = unavailable();
 
-test('the Python securelock\'s suite-2 modules reproduce handover.json and key-set.json', { skip: skip || false }, () => {
+test('the Python securelock\'s suite-2 modules reproduce handover.json and key-set.json of the commit the mirror\'s SDK reads', { skip: skip || false }, () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecld-suite2-py-'));
-  const handoverBytes = specBytes('handover.json');
-  const keySetBytes = specBytes('key-set.json');
+  const handoverBytes = mirrorSpecBytes('handover.json');
+  const keySetBytes = mirrorSpecBytes('key-set.json');
   fs.writeFileSync(path.join(dir, 'handover.json'), handoverBytes);
   fs.writeFileSync(path.join(dir, 'key-set.json'), keySetBytes);
   const handover = JSON.parse(handoverBytes.toString('utf8'));
