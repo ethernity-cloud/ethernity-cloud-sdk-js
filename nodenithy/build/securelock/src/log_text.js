@@ -5,8 +5,6 @@
 // payload, the input or what they computed, and a result is the data
 // owner's. Neither is logged.
 
-const crypto = require('crypto');
-
 // The name of a thrown value's class (the name of its prototype's
 // constructor) for an object or a function, the type of any other value.
 function errorClass(value) {
@@ -22,17 +20,17 @@ function errorClass(value) {
     return typeof value;
 }
 
-// A result as the securelock logs it: the length in UTF-8 bytes and the
-// SHA-256 in hex of the text String() gives it, 'not text' for a value
-// String() throws on.
-function resultDigest(result) {
+// A result as the securelock logs it: '<n> bytes', n the length in UTF-8
+// bytes of the text String() gives it, 'not text' for a value String()
+// throws on. No digest of it is made.
+function resultLength(result) {
     let text;
     try {
         text = String(result);
     } catch (e) {
         return 'not text';
     }
-    return `${Buffer.byteLength(text, 'utf8')} bytes, sha256 ${crypto.createHash('sha256').update(text, 'utf8').digest('hex')}`;
+    return `${Buffer.byteLength(text, 'utf8')} bytes`;
 }
 
-module.exports = { errorClass, resultDigest };
+module.exports = { errorClass, resultLength };

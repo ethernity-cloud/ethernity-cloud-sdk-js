@@ -74,8 +74,8 @@ const SUITE2 = require(path.join(SRC, 'suite2_handover.js'));
 // The template compiled off SGX: its EtnySecureLock, reportFailure and
 // main() (the statement that starts the run), the process it was given, and
 // the securelock modules it loaded. `store()` answers each construction of
-// SwiftStreamService.
-function loadTemplate({ store = null } = {}) {
+// SwiftStreamService; `more` holds further stand-ins of its modules.
+function loadTemplate({ store = null, more = {} } = {}) {
   const mods = freshModules();
   let source = fs.readFileSync(TEMPLATE, 'utf8').replace(/\r\n/g, '\n');
   for (const [token, value] of Object.entries(RENDERED)) source = source.split(token).join(value);
@@ -97,6 +97,7 @@ function loadTemplate({ store = null } = {}) {
     // The global folders and, below, node's path as the image's fixed start
     // gives them: the template's first statements check both.
     module: Object.freeze({ globalPaths: Object.freeze(['/usr/local/lib/node']) }),
+    ...more,
   };
   const fromSrc = Module.createRequire(path.join(SRC, 'securelock.js'));
   const requireOf = (name) => (Object.prototype.hasOwnProperty.call(standIns, name) ? standIns[name] : fromSrc(name));
@@ -143,9 +144,10 @@ function assertNothingOf(lines, secrets, what) {
 // metadata their checksums under REQUEST_DIGEST_KEY, of which the securelock
 // holds a Buffer of its own, the task binding task.securelock's. stage()
 // puts a session object as the trustedzone stages it; back() opens the
-// securelock's back object under Kb as the trustedzone does.
-function order({ payload, input = INPUT, store = null, session = false } = {}) {
-  const L = loadTemplate({ store });
+// securelock's back object under Kb as the trustedzone does; `more` as
+// loadTemplate takes it.
+function order({ payload, input = INPUT, store = null, session = false, more = {} } = {}) {
+  const L = loadTemplate({ store, more });
   const swift = new L.mods.esrLocal.MemSwift();
   const sl = p384KeyPair();
   const app = new L.EtnySecureLock(swift);
@@ -182,7 +184,23 @@ function order({ payload, input = INPUT, store = null, session = false } = {}) {
   return { ...L, app, swift, sl, get, stage, copy, back };
 }
 
-const resultLine = (code, result) => `TASK RESULT: code ${code}, ${Buffer.byteLength(String(result), 'utf8')} bytes, sha256 ${sha256(String(result))}`;
+// The line of a result: its code and the length in UTF-8 bytes of the text
+// String() gives it, or 'not text' where String() throws.
+const resultLine = (code, result) => {
+  let text;
+  try {
+    text = String(result);
+  } catch (e) {
+    return `TASK RESULT: code ${code}, not text`;
+  }
+  return `TASK RESULT: code ${code}, ${Buffer.byteLength(text, 'utf8')} bytes`;
+};
+
+// No line holds the SHA-256 of any of `texts` in hex, of either case.
+function assertNoDigestOf(lines, texts, what) {
+  const text = lines.join('\n').toLowerCase();
+  for (const t of texts) assert.ok(!text.includes(sha256(String(t))), `${what}: no line holds the SHA-256 of ${JSON.stringify(String(t).slice(0, 16))}`);
+}
 
 async function until(cond, what) {
   for (let i = 0; i < 100000 && !cond(); i += 1) await Promise.resolve();
@@ -222,7 +240,7 @@ test('the template and its modules hold no commented-out console call', () => {
   }
 });
 
-test('a plain task that succeeds: its payload, input and result are not written; the result is logged as its code, its length and its SHA-256', async () => {
+test('a plain task that succeeds: its payload, input and result are not written; the result is logged as its code and its length', async () => {
   const o = order({ payload: `'${PAYLOAD}'; ecld.result('${RESULT}:' + ecld.input)` });
   const { value, lines } = await written(async () => {
     const executed = await o.app.execute();
@@ -241,6 +259,16 @@ test('a plain task that succeeds: its payload, input and result are not written;
   assert.equal(o.back('run.started.securelock'), clockText(ORDER_ID));
   assert.ok(lines.includes(`Program start marked at block ${CLOCK_BLOCK}`));
   assertNothingOf(lines, [CLOCK_HASH], 'the mark');
+});
+
+test('a result that is not text is logged as its code and "not text"', async () => {
+  const etnyExec = require(path.join(SRC, 'etny_exec.js'));
+  const o = order({ payload: `'${PAYLOAD}'`, more: { './etny_exec': { ...etnyExec, executeTask: async () => [4, Object.create(null)] } } });
+  const { value, lines } = await written(() => o.app.execute());
+  assert.equal(value, true);
+  assert.equal(o.app.task_code, 4);
+  assert.ok(lines.includes('TASK RESULT: code 4, not text'), 'the TASK RESULT line');
+  assert.equal(resultLine(4, o.app.task_result), 'TASK RESULT: code 4, not text');
 });
 
 test('a thrown value that is no result, one of a code 0 and a number among them, is the program\'s failure: logged by class, its text the result, sealed', async () => {
@@ -382,7 +410,7 @@ ecld.onInput = async (data) => 'reply to ' + data + ': ${SESSION_OUTPUT}';
 'context'`;
 const SESSION_CONFIG = JSON.stringify({ order_id: ORDER_ID, close_after_seconds: 3600, max_messages: 256 });
 
-test('a session: its input, its output and its summary are not written; the summary is logged as the result\'s code, length and SHA-256', async (t) => {
+test('a session: its input, its output and its summary are not written; the summary is logged as the result\'s code and length', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
   const o = order({ payload: SESSION_PAYLOAD, session: true });
   o.stage('session.config', SESSION_CONFIG);
@@ -403,6 +431,37 @@ test('a session: its input, its output and its summary are not written; the summ
   assert.deepEqual(JSON.parse(o.app.task_result), { session: 'v1', reason: 'CLOSED', seen: 1, processed: 1, emitted: 1, unprocessed: [] });
   assert.ok(lines.includes('session: finalizing'));
   assert.ok(lines.includes(resultLine(0, o.app.task_result)));
+});
+
+test('no line of a run holds the SHA-256 of its result\'s text, of its payload or of its input, as hex: a plain task that succeeds, one whose program fails and a session\'s summary', async (t) => {
+  const successPayload = `'${PAYLOAD}'; ecld.result('${RESULT}:' + ecld.input)`;
+  const success = order({ payload: successPayload });
+  const ran = await written(async () => { await success.app.execute(); await success.app.saveResult(); });
+  assert.equal(success.app.task_code, 0);
+  assert.ok(ran.lines.includes(resultLine(0, success.app.task_result)));
+  assertNoDigestOf(ran.lines, [success.app.task_result, successPayload, INPUT], 'a task that succeeds');
+
+  const failingPayload = `'${PAYLOAD}'; throw new Error('the input ' + ecld.input + ' is refused')`;
+  const failing = order({ payload: failingPayload });
+  const failed = await written(async () => { await failing.app.execute(); await failing.app.saveResult(); });
+  assert.equal(failing.app.task_code, 4);
+  assert.ok(failed.lines.includes(resultLine(4, failing.app.task_result)));
+  assertNoDigestOf(failed.lines, [failing.app.task_result, failingPayload, INPUT], 'a task whose program fails');
+
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  const session = order({ payload: SESSION_PAYLOAD, session: true });
+  session.stage('session.config', SESSION_CONFIG);
+  session.stage('session.input.0', SESSION_INPUT);
+  const closed = await written(async () => {
+    const executing = session.app.execute();
+    await until(() => session.get('session.output.0.securelock') !== undefined, 'output 0 staged');
+    session.stage('session.control', 'close');
+    await ticks(t, 1);
+    return executing;
+  });
+  assert.equal(closed.value, true);
+  assert.ok(closed.lines.includes(resultLine(0, session.app.task_result)));
+  assertNoDigestOf(closed.lines, [session.app.task_result, SESSION_PAYLOAD, INPUT, SESSION_INPUT, JSON.parse(session.back('session.output.0.securelock')).data], 'a session\'s summary');
 });
 
 test('a session input the store puts in the place of session.control is not written', async (t) => {
@@ -439,8 +498,8 @@ test('a session input the store puts in the place of session.config is not writt
   assert.equal(o.get('run.started.securelock'), undefined, 'no mark');
 });
 
-test('errorClass and resultDigest', () => {
-  const { errorClass, resultDigest } = require(path.join(SRC, 'log_text.js'));
+test('errorClass and resultLength', () => {
+  const { errorClass, resultLength } = require(path.join(SRC, 'log_text.js'));
   class StateFault extends Error {}
   assert.equal(errorClass(new StateFault(INPUT)), 'StateFault');
   assert.equal(errorClass({ constructor: { name: INPUT } }), 'Object');
@@ -449,7 +508,9 @@ test('errorClass and resultDigest', () => {
   assert.equal(errorClass(INPUT), 'string');
   assert.equal(errorClass(null), 'null');
   assert.equal(errorClass(undefined), 'undefined');
-  assert.equal(resultDigest(RESULT), `${RESULT.length} bytes, sha256 ${sha256(RESULT)}`);
-  assert.equal(resultDigest('é'), `2 bytes, sha256 ${sha256('é')}`);
-  assert.equal(resultDigest(Object.create(null)), 'not text');
+  assert.equal(resultLength(RESULT), `${RESULT.length} bytes`);
+  assert.equal(resultLength('é'), '2 bytes');
+  assert.equal(resultLength(''), '0 bytes');
+  assert.equal(resultLength(Object.create(null)), 'not text');
+  assert.equal(Object.keys(require(path.join(SRC, 'log_text.js'))).join(), 'errorClass,resultLength');
 });

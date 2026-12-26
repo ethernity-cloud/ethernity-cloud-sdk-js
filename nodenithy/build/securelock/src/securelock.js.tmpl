@@ -29,7 +29,7 @@ const {TaskStatus} = require("./task_status");
 const SwiftStreamService = require("./swift_stream_service");
 const {SecurelockProbe} = require("./securelock_probe");
 const {runSession, TRANSFERRED} = require("./etny_session_exec");
-const {errorClass, resultDigest} = require("./log_text");
+const {errorClass, resultLength} = require("./log_text");
 const mlkem = require("./mlkem");
 const hybrid_kem = require("./hybrid_kem");
 const s2 = require("./suite2_handover");
@@ -1580,10 +1580,10 @@ class EtnySecureLock {
         if (Number(this.task_code) === TaskStatus.SUCCESS) {
             this.task_result = attachTaskAttestation(this.task_result, this.task_binding);
         }
-        // The code, and the result as the length and the SHA-256 of the text
-        // the trustedzone receives; the result is encrypted for the
-        // trustedzone and the data owner and is not logged.
-        console.log(`TASK RESULT: code ${this.task_code}, ${resultDigest(this.task_result)}`);
+        // The code, and the result as the length of the text the trustedzone
+        // receives; the result is encrypted for the trustedzone and the data
+        // owner, and neither it nor a digest of it is logged.
+        console.log(`TASK RESULT: code ${this.task_code}, ${resultLength(this.task_result)}`);
 
         return true;
     }
