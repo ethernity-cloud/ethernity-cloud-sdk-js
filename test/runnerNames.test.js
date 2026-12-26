@@ -16,6 +16,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { EventEmitter } = require('events');
 const { Parser } = require('acorn');
 const jsx = require('acorn-jsx');
 
@@ -34,18 +35,19 @@ const KEY = `0x${'44'.repeat(32)}`;
 const QUOTE = { pricePerCuHourWei: 4n, bidWei: 5n, lowestBidWei: null, escrowWei: 9n, parts: {}, servingGas: 0n };
 
 // The keys of the resources, the options and options.v2 of every call of the
-// stand-in runner a run of `args` makes (run and quoteTask).
+// stand-in runner a run of `args` makes (run, runSession and quoteTask).
 async function keysOfRun(t, enums, args) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecld-run-names-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.writeFileSync(path.join(dir, '.env'), 'PROJECT_NAME=demo\nBLOCKCHAIN_NETWORK=Bloxberg_Testnet\nSERVICE_TYPE=Nodenithy\n');
   const runner = standIn(enums, { quote: QUOTE });
   const status = await run.runCommand(['--ipfs', 'http://127.0.0.1:5001', ...args, 'hello()'], {
-    cwd: dir, env: { ECLD_PRIVATE_KEY: KEY }, out: () => {}, err: () => {}, loadRunner: runner.load,
+    cwd: dir, env: { ECLD_PRIVATE_KEY: KEY }, out: () => {}, err: () => {}, loadRunner: runner.load, signals: new EventEmitter(),
   });
   assert.equal(status, 0);
   const keys = { resources: new Set(), options: new Set(), v2: new Set() };
-  for (const [resources, options] of [...runner.named('quoteTask').map((c) => [c[1], c[3]]), ...runner.named('run').map((c) => [c[1], c[6]])]) {
+  const sent = [...runner.named('run'), ...runner.named('runSession')].map((c) => [c[1], c[6]]);
+  for (const [resources, options] of [...runner.named('quoteTask').map((c) => [c[1], c[3]]), ...sent]) {
     for (const key of Object.keys(resources)) keys.resources.add(key);
     for (const key of Object.keys(options)) keys.options.add(key);
     for (const key of Object.keys(options.v2 || {})) keys.v2.add(key);
@@ -62,10 +64,11 @@ test.describe(`the runner at ${RUNNER_COMMIT}`, { skip }, () => {
     lists = { RESOURCES: exportedList(source, 'RESOURCES'), OPTIONS: exportedList(source, 'OPTIONS'), SETTINGS: exportedList(source, 'SETTINGS') };
   });
 
-  test('every key ecld-run puts into resources, options and options.v2, with a bid and with the quote\'s, is one the runner reads', async (t) => {
+  test('every key ecld-run puts into resources, options and options.v2, of a task and of a session, with a bid and with the quote\'s, is one the runner reads', async (t) => {
     const every = ['--bid-wei', '1', '--escrow-wei', '9', '--required-gflops', '1', '--gas-level', '1000000000000000000', '--epc-mib', '64',
-      '--relays-per-hour', '1', '--allow-marked-image', '--allow-large-files', '--cpu', '2', '--expected-commits', '2', '--expected-new-keys', '1'];
-    for (const args of [every, every.slice(2)]) {
+      '--relays-per-hour', '2', '--allow-marked-image', '--allow-large-files', '--cpu', '2', '--expected-commits', '2', '--expected-new-keys', '1'];
+    const session = [...every, '--mode', 'session', '--send', 'x'];
+    for (const args of [every, every.slice(2), session, session.slice(2)]) {
       const keys = await keysOfRun(t, enums, args);
       for (const key of keys.resources) assert.ok(lists.RESOURCES.includes(key), `resources.${key}`);
       for (const key of keys.options) assert.ok(lists.OPTIONS.includes(key), `options.${key}`);
@@ -247,9 +250,18 @@ test.describe(`the runner's sessions at ${RUNNER_COMMIT}`, { skip: sessionSkip }
     for (const call of ['addRequest', 'attachSession']) includesAll(assigned(methodOf(runnerClass, call), 'record'), ['doRequestId'], call);
   });
 
-  test(`the method failedReads of the runner's class stands at ${RUNNER_COMMIT} and not at ${BEFORE_APPROVE}`, () => {
-    assert.ok(methodOf(runnerClass, 'failedReads'));
-    assert.equal(methodOf(classOf(moduleTree(runnerBefore), 'EthernityCloudRunner').node, 'failedReads'), null);
+  test(`the method a session's road asks of the runner's class for its presence, ${run.SESSION_RUNNER_MARK}, stands at ${RUNNER_COMMIT} and not at ${BEFORE_APPROVE}`, () => {
+    assert.ok(methodOf(runnerClass, run.SESSION_RUNNER_MARK));
+    assert.equal(methodOf(classOf(moduleTree(runnerBefore), 'EthernityCloudRunner').node, run.SESSION_RUNNER_MARK), null);
+  });
+
+  test('each call a session\'s run asks of the runner\'s class and of the handle\'s class is one runner.js and session.js define, and so is each call the stand-in runner and its handle define', async () => {
+    for (const call of run.RUNNER_SESSION_CALLS.filter((c) => c !== 'addEventListener')) assert.ok(methodOf(runnerClass, call), call);
+    for (const call of run.HANDLE_CALLS) assert.ok(methodOf(handleClass, call), call);
+    const { Runner, Session } = standIn(await runnerEnums());
+    const own = (cls) => Object.getOwnPropertyNames(cls.prototype).filter((name) => name !== 'constructor');
+    for (const call of own(Runner)) assert.ok(methodOf(runnerClass, call), `the stand-in runner's ${call}`);
+    for (const call of own(Session)) assert.ok(methodOf(handleClass, call), `the stand-in handle's ${call}`);
   });
 
   test('getStatus() answers running, sessionStatus, terminated, remainingSeconds, inputs, outputs and unanswered; an output holds position, ack, status, code, name, why and data', () => {

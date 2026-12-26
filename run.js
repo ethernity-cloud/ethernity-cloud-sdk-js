@@ -33,9 +33,21 @@
  * The order's execution object (execution.js) is read from the EXEC_* keys
  * of .env, as ecld-init writes them, and each flag overrides its key; it is
  * validated before the network is read and passed nested as
- * resources.execution. A run of mode session ends ecld-run with status 2
- * before a key is asked for and before anything is read from the chain or
- * sent (SESSION_LATER).
+ * resources.execution.
+ *
+ * A run of mode session sends the request through the runner's
+ * runSession() (openSession) and gives the session the inputs --send gives,
+ * each after the answer to the one before, printing each output once; then
+ * it ends the session by its close row, or with --terminate by a
+ * termination, and prints the summary (SessionRun). Before a key is asked
+ * for, nothing read from the chain or sent, it refuses --input and
+ * --input-text, a run without --send, inputs the rows the request buys do
+ * not take (the close row's place kept among them) or more than a session
+ * takes, a payload outside a session's form on a dApp that keeps saved
+ * state, and a loaded runner that lacks a call of a session's run. From the
+ * runner's construction on it holds a listener of SIGINT, SIGTERM and
+ * SIGHUP, which makes no end of the session, names what the run leaves and
+ * ends the process with status 130.
  *
  * The resources are cpu, memory, storage and bandwidth and the execution;
  * each setting flag gives the runner's setting of its name in options.v2
@@ -45,13 +57,18 @@
  * that bid as options.v2.maxPricePerCuHourWei; a quote that fails ends the
  * run with status 1 and nothing sent.
  *
- * With --json the standard output holds the report's JSON alone and every
- * other line goes to the error output. --timeout ends ecld-run's own wait;
- * without it ecld-run waits until the runner's run ends.
+ * With --json the standard output holds the report's JSON alone, of a
+ * session's run one document of its order_id, do_request_id, inputs,
+ * outputs, summary and status, and every other line goes to the error
+ * output. --timeout ends ecld-run's own wait for a task by the machine's
+ * clock; without it ecld-run waits until the runner's run ends. In a
+ * session each answer is waited for to the order's end at the most, counted
+ * in the chain's time, and --timeout seconds of it sooner.
  *
  * The runner is ESM; this CJS entry loads it with dynamic import() and ends
  * with status 2 where the runner it loaded holds no call ecld-run makes
- * (RUNNER_CALLS).
+ * (RUNNER_CALLS; on a session's road RUNNER_SESSION_CALLS, HANDLE_CALLS and
+ * SESSION_RUNNER_MARK).
  *
  * Usage, from the project root:
  *
@@ -60,10 +77,14 @@
  *   npx ecld-run --ipfs http://127.0.0.1:5001 --input data.json 'processData(___etny_data_set___)'
  *   npx ecld-run --ipfs http://127.0.0.1:5001 --bid-wei 1200000000000000000 --epc-mib 256 'hello("World")'
  *   npx ecld-run --ipfs http://127.0.0.1:5001 --json 'hello("World")'
+ *   npx ecld-run --ipfs http://127.0.0.1:5001 --mode session --send first --send second 'ecld.onInput = handler'
  *
- * Exit code 0 on a SUCCESS task result, 1 otherwise; 2 on a usage error, a
- * run of mode session, a runner that holds no call ecld-run makes and a
- * stored key it cannot decrypt.
+ * Exit code 0 on a SUCCESS task result, and on a session's run whose inputs
+ * were each answered by an output of status ok with no why and whose summary
+ * was read (success true after a close row, any summary after a
+ * termination); 1 otherwise; 2 on a usage error, a refusal of a session's
+ * inputs or payload, a runner that holds no call ecld-run makes and a stored
+ * key it cannot decrypt; 130 at a signal of a session's run.
  */
 
 'use strict';
@@ -85,8 +106,56 @@ const { PYTHON_NOT_READ } = require('./pynithy/pythonBackend.js');
 const SAVED_STATE_PAYLOAD = 'this dApp keeps saved state: its payload is one call of a function of src/serverless/backend.js, '
   + 'or of the SDK\'s result and read calls, with literal values, as in hello("World"). Nothing was sent.';
 
-// The end of a run of mode session.
-const SESSION_LATER = 'a session through ecld-run comes with a later version of this SDK.';
+// The lines of a session's run, each written as `ecld-run: <text>` on the
+// error output. A session's payload outside the form on a dApp that keeps
+// saved state; `k` inputs a request of `r` x `h` rows in each direction does
+// not take, the close row's place kept among them; more than `m` inputs.
+const SESSION_FORM = 'this dApp keeps saved state: a session\'s payload names its input handler, a function of '
+  + 'src/serverless/backend.js: ecld.onInput = handler. Nothing was sent.';
+const ROWS_BOUGHT = (k, r, h) => `the inputs given and the place kept for the close row need more input rows than this `
+  + `request buys: ${k} + 1 against ${r} x ${h} = ${r * h} in each direction. Raise --relays-per-hour or, where it is `
+  + 'not given, --expected-inputs. Nothing was sent.';
+const MESSAGES_MOST = (m, k) => `a session takes ${m} inputs at the most, and ${k} were given. Nothing was sent.`;
+// A wait for the answer to input `i` of row `p` that ended without one
+// after `t` seconds.
+const NO_ANSWER = (i, p, t) => `input ${i} (row ${p}) has no answer after ${t} s of chain time: no further input is sent.`;
+// The note under the order's line once runSession() has answered its
+// handle, and the line of a run that leaves session order `o` as it stands.
+const ORDER_NOTE = (o) => `session order ${o} is open, and while it runs it is paid by its hours: the runner's `
+  + `attachSession(${o}) takes it up from another run.`;
+const SESSION_LEFT = (o) => `this run leaves session order ${o} as it stands, and a session that runs is paid by its `
+  + `hours: the runner's attachSession(${o}) gives its handle, whose close() and terminate() end it.`;
+// What a run whose runSession() threw before it answered a handle names:
+// request `id` of the run where the error names it, with order `o` a node
+// placed on it where the error names that.
+const REQUEST_LEFT = (id) => `where request ${id} of this run still stands on the chain it holds its escrow, which the `
+  + `runner's cancelRequest(${id}) returns while the request has no running order; its listRequests() names the order `
+  + 'a node placed on it, and its attachSession(<order id>) takes that order up: one that waits for its approval it '
+  + 'approves, which then runs and is paid by its hours, or, where its end lies too near to run, rejects.';
+const ORDER_LEFT = (o, id) => `the runner read order ${o} as placed on request ${id} of this run, and no handle of it `
+  + `was made; where the request still stands on the chain it holds its escrow, which the runner's cancelRequest(${id}) `
+  + `returns while the request has no running order; its attachSession(${o}) takes the order up: one that waits for its `
+  + 'approval it approves, which then runs and is paid by its hours, or, where its end lies too near to run, rejects.';
+// The line of a session's run a signal ends before the runner answered a
+// handle, and of a runSession() that threw an error naming no request whose
+// message does not end in "Nothing was sent."; the clause before the line of
+// a session a signal leaves as it stands.
+const INTERRUPTED_SESSION = 'if this run had handed over its request, it may be on the chain with its escrow: the '
+  + 'runner\'s listRequests() names this wallet\'s requests, and its cancelRequest(<id>) returns the escrow of one that '
+  + 'has no running order; its listSessions() names this wallet\'s session orders that run, and its '
+  + 'attachSession(<order id>) takes one up.';
+const HANDED_OVER = 'if this run had handed over a transaction, it may still be mined; ';
+// The usage errors of a session's flags.
+const DATASET_FLAGS = '--input and --input-text give a task\'s input dataset: a session takes its inputs with --send';
+const NO_SEND = 'a session through ecld-run sends the inputs --send gives: give one at least';
+const SESSION_FLAGS = '--send and --terminate belong to a run of mode session';
+const SEND_TEXT = '--send takes a text; a text that begins with a dash is given as --send=<text>';
+
+// The end of a message that says nothing was sent.
+const NOTHING_SENT = /Nothing was sent\.$/;
+
+// The signals a session's run listens to from the runner's construction on.
+const INTERRUPT_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 
 // The refusal of a run that names no IPFS API.
 const NO_IPFS = 'a request\'s files go to an IPFS API you name: pass --ipfs <Kubo RPC API URL>, e.g. '
@@ -100,6 +169,22 @@ const RUNNER_CALLS = ['setNetwork', 'initializeStorage', 'addEventListener', 'qu
 
 // The range of the runner this SDK depends on.
 const RUNNER_RANGE = require('./package.json').dependencies['@ethernity-cloud/runner'];
+
+// The line of a call, or of the session's class, the loaded runner lacks.
+const RUNNER_LACKS = (call) => `the runner this command loaded holds no ${call}(): ecld-run needs a newer `
+  + `@ethernity-cloud/runner (${RUNNER_RANGE}).`;
+
+// The class of the runner's session module, and the calls a session's run
+// asks of the runner's class and of that class before a key is asked for.
+const SESSION_CLASS = 'EthernityCloudSession';
+const RUNNER_SESSION_CALLS = ['setNetwork', 'initializeStorage', 'addEventListener', 'quoteTask', 'runSession'];
+const HANDLE_CALLS = ['sendInput', 'awaitOutput', 'pollOutputs', 'remainingSeconds', 'getStatus', 'close', 'terminate'];
+// A method of the runner's class that stands in the runner whose
+// attachSession(orderId, { approve }) approves no order where approve is
+// false and whose terminate() of a session that never started answers its
+// summary, and in no runner before it: each road of a session asks for it,
+// and ecld-run never calls it.
+const SESSION_RUNNER_MARK = 'failedReads';
 
 // A flag value the CLI refuses: the message is printed with HELP and the run
 // ends with status 2.
@@ -207,9 +292,11 @@ function setKey(obj, dotted, value) {
 
 /* The flags of `argv` and its other arguments, the payload's words. Throws
  * UsageError for a flag it does not know, a value outside a flag's form or
- * bounds, and, unless --help is asked, a run without --ipfs (NO_IPFS). */
+ * bounds, a --send whose next argument is missing or an option (SEND_TEXT;
+ * --send=<text> takes a text of any beginning), and, unless --help is asked,
+ * a run without --ipfs (NO_IPFS). */
 function parseArgs(argv) {
-  const opts = { node: '', execution: {}, settings: {}, switches: {} };
+  const opts = { node: '', execution: {}, settings: {}, switches: {}, send: [] };
   for (const [key, value] of Object.values(RESOURCE_FLAGS)) opts[key] = value;
   const positional = [];
   for (let i = 0; i < argv.length; i++) {
@@ -233,6 +320,12 @@ function parseArgs(argv) {
       const value = wholeFlag(a, argv[++i], min, max);
       opts.settings[key] = count ? Number(value) : value;
     } else if (a in SWITCH_FLAGS) opts.switches[SWITCH_FLAGS[a]] = true;
+    else if (a === '--send') {
+      const text = argv[++i];
+      if (text === undefined || isOption(text)) throw new UsageError(SEND_TEXT);
+      opts.send.push(text);
+    } else if (a.startsWith('--send=')) opts.send.push(a.slice('--send='.length));
+    else if (a === '--terminate') opts.terminate = true;
     else if (a === '--json') opts.json = true;
     else if (a === '--help' || a === '-h') opts.help = true;
     else if (isOption(a)) throw new UsageError(`unknown option ${a}`);
@@ -259,11 +352,17 @@ function quoteOptionsFor(opts, trustedzone) {
   return options;
 }
 
-/* The options of runner.run(): the input dataset, the settings the flags give
- * in options.v2 with `bid` as its maxPricePerCuHourWei, and the switches
- * given. */
+/* The options of runner.run(): the input dataset and the options of a
+ * session (sessionOptionsFor). */
 function runOptionsFor(opts, inputData, bid) {
-  return { inputData, v2: { ...opts.settings, [BID_SETTING]: bid }, ...opts.switches };
+  return { inputData, ...sessionOptionsFor(opts, bid) };
+}
+
+/* The options of runner.runSession(): the settings the flags give in
+ * options.v2 with `bid` as its maxPricePerCuHourWei, and the switches
+ * given. */
+function sessionOptionsFor(opts, bid) {
+  return { v2: { ...opts.settings, [BID_SETTING]: bid }, ...opts.switches };
 }
 
 /* The order's execution object: the EXEC_* keys of env (the project's .env)
@@ -309,7 +408,53 @@ function backendNames(cwd) {
 /* `text` ending in "Nothing was sent.": the sentence after it where `text`
  * does not end in it. */
 function nothingSent(text) {
-  return /Nothing was sent\.$/.test(text) ? text : `${text.replace(/\.$/, '')}. Nothing was sent.`;
+  return NOTHING_SENT.test(text) ? text : `${text.replace(/\.$/, '')}. Nothing was sent.`;
+}
+
+/* The line of `count` inputs a session's request of `relaysPerHour` x
+ * `hours` rows in each direction does not take, null where it takes them:
+ * more inputs than a session takes, the most the schema gives
+ * session.expectedInputs (MESSAGES_MOST), else more input rows than the
+ * request buys with the close row's place kept among them (ROWS_BOUGHT). */
+function rowsRefusal(count, relaysPerHour, hours) {
+  const most = execution.SCHEMA.find((row) => row.key === 'session.expectedInputs').max;
+  if (count > most) return MESSAGES_MOST(most, count);
+  if (count + 1 > relaysPerHour * hours) return ROWS_BOUGHT(count, relaysPerHour, hours);
+  return null;
+}
+
+// `value` where it is a whole number of 0 to 2^53 - 1, else null.
+const wholeNumber = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : null);
+
+// The message of the thrown value `e`.
+const messageOf = (e) => (e instanceof Error ? e.message : String(e));
+
+/* What a run whose runSession() threw `e` before it answered a handle names
+ * of what it left, read of the error's members: the order and the request it
+ * names (ORDER_LEFT), else the request it names (REQUEST_LEFT), else, where
+ * its message does not end in "Nothing was sent.", how this wallet's
+ * requests and session orders are found (INTERRUPTED_SESSION); null for an
+ * error that names neither and ends so. */
+function leftBeforeTheHandle(e) {
+  const order = wholeNumber(e && e.orderId);
+  const request = wholeNumber(e && e.doRequestId);
+  if (order !== null) return ORDER_LEFT(order, request);
+  if (request !== null) return REQUEST_LEFT(request);
+  return NOTHING_SENT.test(messageOf(e)) ? null : INTERRUPTED_SESSION;
+}
+
+/* The first call the loaded runner `loaded` ({ Runner, Session }) lacks, as
+ * a function of its class's prototype: of `runnerCalls` on the runner's
+ * class; with `handleCalls`, SESSION_RUNNER_MARK on the runner's class, then
+ * the session's class (SESSION_CLASS where it is none) and `handleCalls` on
+ * it. Null where it lacks none. */
+function lackedCall({ Runner, Session }, runnerCalls, handleCalls = null) {
+  const calls = handleCalls === null ? runnerCalls : [...runnerCalls, SESSION_RUNNER_MARK];
+  const missing = calls.find((call) => typeof Runner.prototype[call] !== 'function');
+  if (missing !== undefined) return missing;
+  if (handleCalls === null) return null;
+  if (typeof Session !== 'function') return SESSION_CLASS;
+  return handleCalls.find((call) => typeof Session.prototype[call] !== 'function') || null;
 }
 
 /* The bid of the runner's quoteTask for `resources` on `securelock` with
@@ -330,11 +475,281 @@ async function quotedBid(runner, resources, securelock, options, say) {
   return bid;
 }
 
-/* The runner's class and its enums, loaded from @ethernity-cloud/runner. */
-async function importRunner() {
+/* The runner's class and its enums, loaded from @ethernity-cloud/runner;
+ * with `session`, the class EthernityCloudSession of its session module
+ * beside them (undefined where the module holds none). */
+async function importRunner({ session = false } = {}) {
   const runnerMod = await import('@ethernity-cloud/runner');
   const enums = await import('@ethernity-cloud/runner/enums.js');
-  return { Runner: runnerMod.default || runnerMod.EthernityCloudRunner, enums };
+  const loaded = { Runner: runnerMod.default || runnerMod.EthernityCloudRunner, enums };
+  if (session) loaded.Session = (await import('@ethernity-cloud/runner/session.js'))[SESSION_CLASS];
+  return loaded;
+}
+
+/* Puts on `runner` the listener of its lines, the events of
+ * ECStatus.DEFAULT of `enums`: each event's message as one line on `say`,
+ * after its phase in brackets where the phase is another than the line's
+ * before. */
+function showRunnerLines(runner, enums, say) {
+  let lastPhase = null;
+  runner.addEventListener(enums.ECStatus.DEFAULT, (e) => {
+    const d = (e && e.detail) || {};
+    if (d.progress !== lastPhase) { lastPhase = d.progress; say(`[${d.progress}] ${d.message}`); }
+    else if (d.message) say(`          ${d.message}`);
+  });
+}
+
+// What a run a signal stopped throws to the end of its road: nothing more
+// of the runner or of the handle is called.
+class Interrupted extends Error {}
+
+/* The listener of INTERRUPT_SIGNALS a session's run holds on `signals`
+ * until done(): at the first signal it writes `ecld-run: interrupted; ` and
+ * the text left() answers on the error output with `err`, takes itself off,
+ * makes no end of the session and asks `exit` for status 130. awaited()
+ * answers a promise's value, and throws Interrupted once a signal came. */
+class Interruptions {
+  constructor(signals, exit, err) {
+    this.signals = signals;
+    this.left = () => INTERRUPTED_SESSION;
+    this.signalled = false;
+    this.stopped = new Promise((resolve) => { this.stop = resolve; });
+    this.listener = () => {
+      if (this.signalled) return;
+      this.signalled = true;
+      err(`ecld-run: interrupted; ${this.left()}`);
+      this.done();
+      this.stop();
+      exit(130);
+    };
+    for (const signal of INTERRUPT_SIGNALS) signals.on(signal, this.listener);
+  }
+
+  async awaited(promise) {
+    const value = await Promise.race([promise, this.stopped]);
+    if (this.signalled) throw new Interrupted();
+    return value;
+  }
+
+  done() {
+    for (const signal of INTERRUPT_SIGNALS) this.signals.removeListener(signal, this.listener);
+  }
+}
+
+// Whether `output` answers its input: status ok, and no why or a why of
+// null.
+const answeredOk = (output) => output.status === 'ok' && (output.why === undefined || output.why === null);
+
+/* A session's run from the handle `session` the runner answered: the inputs
+ * --send gives, each after the answer to the one before, every output
+ * printed once, the end, and what the run answers. Each call of the handle
+ * is awaited through `stop`, the run's Interruptions. */
+class SessionRun {
+  constructor({ opts, say, out, err, stop }, session) {
+    Object.assign(this, { opts, say, out, err, stop, session });
+    this.doRequestId = wholeNumber(session.record && session.record.doRequestId);
+    // The handles of the session's inputs, and the outputs printed, in
+    // their order, with their rows.
+    this.inputs = [];
+    this.outputs = [];
+    this.printed = new Set();
+    // The inputs given an output answered ok.
+    this.answered = 0;
+    // Whether an error line or the no-answer line was printed.
+    this.failed = false;
+    // The summary the end answered, whether the end answered, and the last
+    // answer of getStatus() read.
+    this.summary = null;
+    this.ended = false;
+    this.status = null;
+  }
+
+  // The line of the error `e`; an Interrupted is thrown on.
+  error(e) {
+    if (e instanceof Interrupted) throw e;
+    this.err(`ecld-run: ${messageOf(e)}`);
+    this.failed = true;
+  }
+
+  left() {
+    this.err(`ecld-run: ${SESSION_LEFT(this.session.orderId)}`);
+  }
+
+  // Prints each output of `fresh` not printed yet, in its row's order.
+  show(fresh) {
+    for (const output of [...fresh].sort((a, b) => a.position - b.position)) {
+      if (this.printed.has(output.position)) continue;
+      let line = `output     : row ${output.position}, ${output.ack === -1 ? 'answering no input' : `answering input row ${output.ack}`}, status ${output.status}`;
+      if (output.status === 'error') line += `, code ${output.code} (${output.name})`;
+      if (output.why !== undefined && output.why !== null) line += `, why ${output.why}`;
+      this.say(line);
+      if (output.data !== undefined && output.data !== null) this.say(output.data);
+      this.printed.add(output.position);
+      this.outputs.push(output);
+    }
+  }
+
+  // Sends each of `texts`, each after the answer to the one before; an
+  // input that gets no answer ends the sends.
+  async send(texts) {
+    const { session, stop } = this;
+    for (const [index, text] of texts.entries()) {
+      const number = index + 1;
+      this.say(`sending    : input ${number} of ${texts.length}; the runner's sendInput sends it once the session has `
+        + 'started, waiting for the start to the order\'s start deadline');
+      const handle = await stop.awaited(session.sendInput(text));
+      this.inputs.push(handle);
+      this.say(`input      : ${number} of ${texts.length} is input row ${handle.position}`);
+      const left = await stop.awaited(session.remainingSeconds());
+      const seconds = this.opts.timeout === undefined ? left : Math.min(left, this.opts.timeout);
+      const answer = await stop.awaited(session.awaitOutput(handle, seconds));
+      if (answer === null) {
+        this.err(`ecld-run: ${NO_ANSWER(number, handle.position, seconds)}`);
+        this.failed = true;
+        return;
+      }
+      if (answeredOk(answer)) this.answered += 1;
+      this.show(await stop.awaited(session.pollOutputs()));
+    }
+  }
+
+  // The run's end: terminate(true) with `terminate`, else close(true); then
+  // the outputs one poll gives, the count's line and the summary.
+  async end(terminate) {
+    const { session, stop } = this;
+    this.say(terminate
+      ? 'ending     : terminate(); once this run\'s sends have ended the runner terminates the order where it runs, then '
+        + 'waits for the order\'s end and reads the summary'
+      : 'ending     : close(); once this run\'s sends have ended the runner sends the close row to a session that takes '
+        + 'inputs, waiting until the order\'s start deadline for a session that has not started yet, then waits for the '
+        + 'order\'s end and reads the summary');
+    try {
+      const summary = await stop.awaited(terminate ? session.terminate(true) : session.close(true));
+      this.summary = summary === undefined ? null : summary;
+    } catch (e) {
+      this.error(e);
+      this.left();
+      return;
+    }
+    this.ended = true;
+    try {
+      this.show(await stop.awaited(session.pollOutputs()));
+      this.status = await stop.awaited(session.getStatus());
+      this.say(`rows       : ${this.status.outputs} output rows of the session on the chain; this run printed `
+        + `${this.outputs.length} outputs`);
+    } catch (e) {
+      this.error(e);
+    }
+    try {
+      this.showSummary();
+    } catch (e) {
+      this.error(e);
+    }
+  }
+
+  // The summary's task code where it is neither null nor 0, its result, and
+  // the input rows no output answered.
+  showSummary() {
+    const { summary } = this;
+    if (summary === null) return;
+    const code = summary.resultTaskCodeInt;
+    if (code !== null && code !== undefined && code !== 0) this.say(`task code  : ${code} (${summary.resultTaskCode})`);
+    this.say('result     :');
+    this.say(summary.result);
+    const rows = (summary.unanswered || []).map((handle) => (handle && typeof handle === 'object' ? handle.position : handle));
+    if (rows.length) this.say(`unanswered : input rows ${rows.join(', ')}, which no output answers`);
+  }
+
+  // The end `end` makes ('close' or 'terminate'), the JSON document with
+  // --json; answers the exit status.
+  async finish(texts, end) {
+    await this.end(end === 'terminate');
+    if (this.opts.json) {
+      this.out(jsonText({
+        order_id: this.session.orderId, do_request_id: this.doRequestId, inputs: this.inputs, outputs: this.outputs,
+        summary: this.summary, status: this.status,
+      }, 2));
+    }
+    const read = this.ended && this.summary !== null && (end === 'terminate' || this.summary.success === true);
+    return !this.failed && this.answered === texts.length && read ? 0 : 1;
+  }
+
+  // The run of a session runSession() opened, from its handle on: the
+  // order's line and its note, the inputs, the end; answers the exit status.
+  async opened(texts) {
+    const { session } = this;
+    try {
+      this.say(`order      : ${session.orderId}${this.doRequestId === null ? '' : ` (DO request ${this.doRequestId})`}`);
+      this.err(`ecld-run: ${ORDER_NOTE(session.orderId)}`);
+      await this.send(texts);
+    } catch (e) {
+      this.error(e);
+    }
+    return this.finish(texts, this.opts.terminate ? 'terminate' : 'close');
+  }
+}
+
+/* A session's run on the runner `Runner` loaded: the runner constructed,
+ * its lines shown and the listener of the signals put on from then on,
+ * setNetwork on a twin, its storage, the quote without --bid-wei, the lines
+ * of the request, runSession() and the road of its handle (SessionRun);
+ * answers the exit status, 130 at a signal. */
+async function openSession(run) {
+  const {
+    opts, Runner, enums, network, privateKey, ipfs, token, resources, securelock, code, trustedzone, exec, say, err,
+    signals, exit,
+  } = run;
+  let runner;
+  try {
+    runner = new Runner(network.address, { privateKey, rpcUrl: network.rpcUrl }, network.chainId);
+  } catch (e) {
+    err(`ecld-run: could not initialise the runner: ${e.message}`);
+    return 1;
+  }
+  const stop = new Interruptions(signals, exit, err);
+  try {
+    showRunnerLines(runner, enums, say);
+    try {
+      if (network.unsafe) await stop.awaited(runner.setNetwork(...network.unsafe));
+      await stop.awaited(runner.initializeStorage(ipfs, undefined, undefined, token || undefined));
+    } catch (e) {
+      if (e instanceof Interrupted) throw e;
+      err(`ecld-run: could not initialise the runner: ${e.message}`);
+      return 1;
+    }
+    let bid = opts.settings[BID_SETTING];
+    if (bid === undefined) {
+      try {
+        bid = await stop.awaited(quotedBid(runner, resources, securelock, quoteOptionsFor(opts, trustedzone), say));
+      } catch (e) {
+        if (e instanceof Interrupted) throw e;
+        err(`ecld-run: ${nothingSent(e.message)}`);
+        return 1;
+      }
+    }
+    const options = sessionOptionsFor(opts, bid);
+    say(`resources  : ${jsonText(resources)}`);
+    say(`relays/hour: ${relaysPerHourFor(opts, exec)}`);
+    say(`settings   : ${jsonText(options)}`);
+    say('submitting order... (this places an on-chain request and costs gas)');
+    let session;
+    try {
+      session = await stop.awaited(runner.runSession(resources, securelock, code, opts.node, trustedzone || null, options));
+    } catch (e) {
+      if (e instanceof Interrupted) throw e;
+      err(`ecld-run: run failed: ${messageOf(e)}`);
+      const left = leftBeforeTheHandle(e);
+      if (left !== null) err(`ecld-run: ${left}`);
+      return 1;
+    }
+    stop.left = () => HANDED_OVER + SESSION_LEFT(session.orderId);
+    return await new SessionRun({ ...run, stop }, session).opened(opts.send);
+  } catch (e) {
+    if (e instanceof Interrupted) return 130;
+    throw e;
+  } finally {
+    stop.done();
+  }
 }
 
 const HELP = `ecld-run — submit a payload to the Ethernity Cloud network (costs gas; needs a funded key).
@@ -342,11 +757,13 @@ Local sibling: ecld-test.
 
 usage: ecld-run --ipfs <url> 'hello("World")' | ecld-run --ipfs <url> --file payload.js
        ecld-run --ipfs <url> --input data.json 'fn(___etny_data_set___)'
+       ecld-run --ipfs <url> --mode session --send <text> [--send <text> ...] 'ecld.onInput = handler'
 
-payload:   a code string, or --file <path>; input via --input <file> / --input-text <str>; a dApp that keeps saved
-           state takes one call of a function of src/serverless/backend.js (a Pynithy dApp's backend.py, which
-           ecld-run does not read), or of the SDK's result and read calls, with literal values, and a script on a
-           dApp without it
+payload:   a code string, or --file <path>; a task's input via --input <file> / --input-text <str>; a dApp that
+           keeps saved state takes one call of a function of src/serverless/backend.js (a Pynithy dApp's
+           backend.py, which ecld-run does not read), or of the SDK's result and read calls, with literal values,
+           and of a session the assignment of its input handler, ecld.onInput = handler; a script on a dApp
+           without it
 storage:   --ipfs <Kubo RPC API URL> (required): the API a request's files go to, with ECLD_IPFS_TOKEN or IPFS_TOKEN
            as its Authorization header (the public API takes writes only with a writer token)
 network:   --network <a network of this release, any case> (default: BLOCKCHAIN_NETWORK from .env, else
@@ -357,10 +774,18 @@ key:       PRIVATE_KEY or ECLD_PRIVATE_KEY (a funded 0x key) from env / .env, el
            (ecld-publish writes it) decrypted with ECLD_KEY_PASSWORD or the password asked on the terminal
 resources: --cpu 1 --memory 1 --storage 10 --bandwidth 1 (1 to 255 each)
 execution: each flag overrides its EXEC_* key in .env (ecld-init writes them; the defaults otherwise)
-           --mode task (a session through ecld-run comes with a later version)  --duration-hours 1 (alias
-           --duration)  --parallelism 1  --max-gflops 0  --headroom 25  --expected-inputs 1
-           --keep-open / --no-keep-open  --renew / --no-renew  --max-renewals 0  --expected-commits 0
-           --expected-new-keys 0
+           --mode task (task: one payload through the runner's run(); session: a session through its
+           runSession(), below)  --duration-hours 1 (alias --duration)  --parallelism 1  --max-gflops 0
+           --headroom 25  --expected-inputs 1  --keep-open / --no-keep-open  --renew / --no-renew
+           --max-renewals 0  --expected-commits 0  --expected-new-keys 0
+session:   --send <text>: one input of the session, repeated for each input; they are sent in the order given,
+           each after the answer to the one before, and each output is printed once, as its row gives it; a text
+           that begins with a dash is given as --send=<text>. Then the run ends the session by its close row and
+           prints the summary; --terminate ends it by a termination in the place of the close row. Before a key
+           is asked for, nothing sent, the run refuses --input and --input-text, a run without --send, more
+           inputs than the request's rows take with the close row's place kept, and a payload outside a
+           session's form. The runner's lines are printed as the run goes. A signal leaves the session as it
+           stands and names its order (status 130)
 settings:  each passed to the runner in options.v2 when given
            --bid-wei <wei>: the bid per CU-hour, 1 to 2^88 - 1 (default: the runner's quoteTask, the quote's
            price and the headroom per cent of it, printed with the escrow before the request)
@@ -368,17 +793,29 @@ settings:  each passed to the runner in options.v2 when given
            --gas-level <1e18 to 2^128 - 1> (default 1e18)  --epc-mib <1-4194240> (the EPC the task needs)
            --relays-per-hour <0-65535> (default: the execution's, execution-spec.json relays.rule)
            --allow-marked-image  --allow-large-files
-other:     --node <addr>  --timeout <sec> (default: wait until the run ends)
-           --json (the report's JSON alone on the standard output, every other line on the error output)`;
+other:     --node <addr>
+           --timeout <sec>: a task's result is waited for that many seconds of the machine's clock at the most
+           (default: until the run ends); in a session each answer is waited for to the order's end at the most,
+           counted in the chain's time, and that many seconds of it sooner
+           --json: the report's JSON alone on the standard output, of a session one document of its order_id,
+           do_request_id, inputs, outputs, summary and status; every other line on the error output`;
+
+/* Ends the process with `status` once the standard and the error output
+ * hold every line written to them. */
+function exitProcess(status) {
+  process.stdout.write('', () => process.stderr.write('', () => process.exit(status)));
+}
 
 /* ecld-run with the arguments `argv` in the project directory `cwd`: its
  * exit status. `env` is the environment (the project's .env is loaded into
  * it), `out` and `err` write a line to the standard and the error output,
- * `isTTY` whether the standard input is a terminal, and `loadRunner` gives
- * the runner's class and its enums. */
+ * `isTTY` whether the standard input is a terminal, `loadRunner` gives the
+ * runner's class and its enums (importRunner), `signals` is the emitter of
+ * the signals a session's run listens to, and `exit` ends the process with a
+ * status. */
 async function runCommand(argv, {
   cwd = process.cwd(), env = process.env, out = (line) => console.log(line), err = (line) => console.error(line),
-  isTTY = Boolean(process.stdin.isTTY), loadRunner = importRunner,
+  isTTY = Boolean(process.stdin.isTTY), loadRunner = importRunner, signals = process, exit = exitProcess,
 } = {}) {
   const envFile = path.join(cwd, '.env');
   // The environment ecld-run was started with, before .env is loaded.
@@ -407,8 +844,15 @@ async function runCommand(argv, {
     err(`ecld-run: ${e.message}\n\n${HELP}`);
     return 2;
   }
-  if (exec.mode === 'session') {
-    err(`ecld-run: ${SESSION_LATER}`);
+  // A session's run takes its inputs with --send, at least one; --send and
+  // --terminate belong to it alone.
+  const session = exec.mode === 'session';
+  let sessionFlags = null;
+  if (session && (opts.inputFile !== undefined || opts.inputText !== undefined)) sessionFlags = DATASET_FLAGS;
+  else if (session && opts.send.length === 0) sessionFlags = NO_SEND;
+  else if (!session && (opts.send.length || opts.terminate)) sessionFlags = SESSION_FLAGS;
+  if (sessionFlags !== null) {
+    err(`ecld-run: ${sessionFlags}\n\n${HELP}`);
     return 2;
   }
 
@@ -466,38 +910,47 @@ async function runCommand(argv, {
     err('ecld-run: no securelock enclave: set PROJECT_NAME in .env (run ecld-init/ecld-publish) or pass --securelock.');
     return 1;
   }
+  // A session's inputs are counted against the rows its request buys and
+  // the most a session takes, before anything is read or sent.
+  if (session) {
+    const refused = rowsRefusal(opts.send.length, relaysPerHourFor(opts, exec), exec.durationHours);
+    if (refused !== null) {
+      err(`ecld-run: ${refused}`);
+      return 2;
+    }
+  }
   // A dApp that keeps saved state takes a payload of one form. Sent to the
   // project's own securelock, a Nodenithy dApp's payload is held to a plain
-  // task's form (payload_form.js) with the names its backend file's text
-  // declares, before the runner is loaded or a key is asked for; on a
-  // Pynithy dApp, whose backend is Python, ecld-run says once that it reads
-  // no Python (pythonBackend.js PYTHON_NOT_READ), checks nothing and sends
-  // the payload as given.
+  // task's form, or a session's (payload_form.js), with the names its
+  // backend file's text declares, before the runner is loaded or a key is
+  // asked for; on a Pynithy dApp, whose backend is Python, ecld-run says
+  // once that it reads no Python (pythonBackend.js PYTHON_NOT_READ), checks
+  // nothing and sends the payload as given.
   const ownSecurelock = !opts.securelock || opts.securelock === env.PROJECT_NAME || securelock === casConfig.nameOnNetwork(env.PROJECT_NAME, row.name);
   if (networks.stateOn(env) && ownSecurelock) {
     if (env.SERVICE_TYPE === 'Pynithy') {
       say(PYTHON_NOT_READ);
-    } else if (payloadForm.payloadForm(code, backendNames(cwd)) === null) {
-      err(`ecld-run: ${SAVED_STATE_PAYLOAD}`);
+    } else if (payloadForm.payloadForm(code, backendNames(cwd), { session }) === null) {
+      err(`ecld-run: ${session ? SESSION_FORM : SAVED_STATE_PAYLOAD}`);
       return 2;
     }
   }
   const trustedzone = trustedzoneFor(opts, row, env);
 
   // ---- runner (ESM) ----
-  let Runner;
-  let enums;
+  let loaded;
   try {
-    ({ Runner, enums } = await loadRunner());
+    loaded = await loadRunner({ session });
   } catch (e) {
     err(`ecld-run: the runner package is not installed or is too old (need @ethernity-cloud/runner ${RUNNER_RANGE}): ${e.message}`);
     return 1;
   }
-  const missing = RUNNER_CALLS.find((call) => typeof Runner.prototype[call] !== 'function');
-  if (missing) {
-    err(`ecld-run: the runner this command loaded holds no ${missing}(): ecld-run needs a newer @ethernity-cloud/runner (${RUNNER_RANGE}).`);
+  const missing = session ? lackedCall(loaded, RUNNER_SESSION_CALLS, HANDLE_CALLS) : lackedCall(loaded, RUNNER_CALLS);
+  if (missing !== null) {
+    err(`ecld-run: ${RUNNER_LACKS(missing)}`);
     return 2;
   }
+  const { Runner, enums } = loaded;
   const { network } = networkFor(enums, row.name);
 
   // ---- key ----
@@ -521,6 +974,13 @@ async function runCommand(argv, {
   say(`trustedzone: ${trustedzone || '(runner default)'}`);
   say(`ipfs       : ${ipfs}`);
   say(`payload    : ${JSON.stringify(code)}`);
+  if (session) {
+    say(`inputs     : ${opts.send.length}`);
+    return openSession({
+      opts, Runner, enums, network, privateKey, ipfs, token, resources: resourcesFor(opts, exec), securelock, code,
+      trustedzone, exec, say, out, err, signals, exit,
+    });
+  }
   say(`input      : ${input === null ? '<empty>' : JSON.stringify(input.slice(0, 80))}`);
 
   // ---- drive the runner ----
@@ -533,13 +993,7 @@ async function runCommand(argv, {
     err(`ecld-run: could not initialise the runner: ${e.message}`);
     return 1;
   }
-
-  let lastPhase = null;
-  runner.addEventListener(enums.ECStatus.DEFAULT, (e) => {
-    const d = (e && e.detail) || {};
-    if (d.progress !== lastPhase) { lastPhase = d.progress; say(`[${d.progress}] ${d.message}`); }
-    else if (d.message) say(`          ${d.message}`);
-  });
+  showRunnerLines(runner, enums, say);
 
   const resources = resourcesFor(opts, exec);
   let bid = opts.settings[BID_SETTING];
@@ -589,17 +1043,17 @@ async function runCommand(argv, {
 }
 
 if (require.main === module) {
-  // The process ends once the standard and the error output hold every line
-  // written to them.
-  const exit = (status) => process.stdout.write('', () => process.stderr.write('', () => process.exit(status)));
-  runCommand(process.argv.slice(2)).then(exit, (e) => {
+  runCommand(process.argv.slice(2)).then(exitProcess, (e) => {
     console.error(e && e.stack ? e.stack : String(e));
-    exit(1);
+    exitProcess(1);
   });
 }
 
 module.exports = {
-  parseArgs, executionFor, relaysPerHourFor, resourcesFor, quoteOptionsFor, runOptionsFor, runCommand, UsageError, HELP,
-  SESSION_LATER, NO_IPFS, RUNNER_CALLS, SETTING_FLAGS, SWITCH_FLAGS, RESOURCE_FLAGS,
+  parseArgs, executionFor, relaysPerHourFor, resourcesFor, quoteOptionsFor, runOptionsFor, sessionOptionsFor, runCommand,
+  UsageError, HELP, NO_IPFS, RUNNER_CALLS, RUNNER_SESSION_CALLS, HANDLE_CALLS, SESSION_CLASS, SESSION_RUNNER_MARK,
+  INTERRUPT_SIGNALS, SETTING_FLAGS, SWITCH_FLAGS, RESOURCE_FLAGS,
   MAX_PRICE, MAX_ESCROW, MAX_GAS_LEVEL, GAS_LEVEL_MIN, REQUIRED_GFLOPS_MAX, EPC_MIB_MAX, RELAYS_PER_HOUR_MAX, MAX_RESOURCE,
+  SAVED_STATE_PAYLOAD, SESSION_FORM, ROWS_BOUGHT, MESSAGES_MOST, RUNNER_LACKS, NO_ANSWER, ORDER_NOTE, SESSION_LEFT,
+  REQUEST_LEFT, ORDER_LEFT, INTERRUPTED_SESSION, HANDED_OVER, DATASET_FLAGS, NO_SEND, SESSION_FLAGS, SEND_TEXT,
 };

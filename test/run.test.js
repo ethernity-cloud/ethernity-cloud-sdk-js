@@ -2,9 +2,9 @@
 // whose enums are the runner's at RUNNER_COMMIT (helpers/runnerCheckout.js;
 // the tests that drive a run skip where no checkout holds the commit): the
 // flags and their bounds, the IPFS API the caller names, the network of a
-// row, the trustedzone, a run of mode session, the key, the bid of the
-// quote, the settings under the runner's names, --json and --timeout, a
-// payload of a dApp with saved state on each road. A run
+// row, the trustedzone, the key, the bid of the quote, the settings under
+// the runner's names, --json and --timeout, a payload of a dApp with saved
+// state on each road; a run of mode session is runSession.test.js's. A run
 // is runCommand in this process, in a scratch project; nothing reaches a
 // chain or a network.
 'use strict';
@@ -17,7 +17,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const run = require('../run.js');
-const { parseArgs, executionFor, relaysPerHourFor, runCommand, UsageError, SESSION_LATER, NO_IPFS } = run;
+const { parseArgs, executionFor, relaysPerHourFor, runCommand, UsageError, NO_IPFS } = run;
 const { DEFAULTS } = require('../execution.js');
 const networks = require('../networks.js');
 const poxCheck = require('../poxCheck.js');
@@ -342,20 +342,6 @@ test.describe('a run over the stand-in runner', { skip: driven }, () => {
     assert.equal(bounded.done, true);
     assert.equal(bounded.value.status, 1);
     assert.equal(bounded.value.err[bounded.value.err.length - 1], '\necld-run: no result after 5s; the order may still process on-chain.');
-  });
-
-  test('a run of mode session, by --mode session or EXEC_MODE in .env or in the environment, ends with status 2 and one sentence; no key is read and the runner is not loaded', async (t) => {
-    for (const [args, envFile, env] of [
-      [['--mode', 'session'], PROJECT, {}],
-      [[], `${PROJECT}EXEC_MODE=session\n`, {}],
-      [[], PROJECT, { EXEC_MODE: 'session' }],
-    ]) {
-      const r = await ecldRun(t, [...args, 'hello()'], { envFile, env: { ENC_PRIVATE_KEY: 'x', ...env }, isTTY: true });
-      assert.equal(r.status, 2);
-      assert.deepEqual(r.err, [`ecld-run: ${SESSION_LATER}`]);
-      assert.equal(r.loaded, 0);
-      assert.deepEqual(r.calls, []);
-    }
   });
 
   test('a row is named in any case; a row that holds no PoX, its twin and a name of no row end the run with status 1 and their sentences before the runner is loaded', async (t) => {

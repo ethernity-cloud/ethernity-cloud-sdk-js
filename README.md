@@ -580,9 +580,15 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   validated before the network is read and printed with the relays per hour
   it gives (`--relays-per-hour` names another figure). See "The order's
   execution object" below. A run of mode `session`, by `--mode session` or
-  by `EXEC_MODE`, ends `ecld-run` with status 2 before a key is asked for and
-  before anything is read from the chain or sent: a session through
-  `ecld-run` comes with a later version of this SDK. The ceiling
+  by `EXEC_MODE`, sends the request through the runner's `runSession()`,
+  gives the session each input a `--send <text>` names (`--send=<text>` for
+  a text that begins with a dash), each after the answer to the one before,
+  prints each output once, then ends the session by its close row, or with
+  `--terminate` by a termination, and prints the summary; before a key is
+  asked for, nothing read from the chain or sent, it ends with status 2 over
+  `--input` or `--input-text`, a run without `--send`, more inputs than the
+  request's rows take with the close row's place kept among them, and a
+  payload outside a session's form. The ceiling
   (`--max-gflops`), the commits and the new keys reach the runner through the
   execution object alone. Each setting flag, the same in
   ethernity-cloud-sdk-py's `ecld-run`, goes to the runner in `options.v2`
@@ -607,13 +613,20 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   as `___etny_data_set___`; it travels encrypted, and the trustedzone checks it
   against the input's digest the request carries, made under the request
   digest key of the request's client challenge. Exit code 0 on a `SUCCESS` task result,
-  1 otherwise; a task that raised in the enclave prints its task code (e.g.
-  `4 (BASE_EXCEPTION)`) and the enclave's error report as its result. With
-  `--json` the standard output holds the report's JSON alone, a figure the
-  runner answers as a bigint written as its decimal text, and every other
-  line goes to the error output. `--timeout <seconds>` ends `ecld-run`'s own
-  wait; without it `ecld-run` waits until the runner's run ends. The chain
-  calls of a run go through the row's RPC.
+  and on a session's run whose inputs were each answered by an output of
+  status `ok` with no `why` and whose summary was read (`success` true after
+  the close row, any summary after a termination); 1 otherwise; 130 at a
+  signal of a session's run; a task that raised in the enclave prints its
+  task code (e.g. `4 (BASE_EXCEPTION)`) and the enclave's error report as its
+  result. With `--json` the standard output holds the report's JSON alone,
+  of a session's run one document of its `order_id`, `do_request_id`,
+  `inputs`, `outputs`, `summary` and `status`, a figure the runner answers as
+  a bigint written as its decimal text, and every other line goes to the
+  error output. `--timeout <seconds>` ends `ecld-run`'s own wait for a task,
+  by the machine's clock; without it `ecld-run` waits until the runner's run
+  ends. In a session each answer is waited for to the order's end at the
+  most, counted in the chain's time, and `--timeout` seconds of it sooner.
+  The chain calls of a run go through the row's RPC.
 
 - **Inspect (read-only)**: To read enclave and on-chain diagnostics — network,
   trustedzone/securelock registration, and ESR state — without spending gas, run:
