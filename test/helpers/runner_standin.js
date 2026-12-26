@@ -9,15 +9,17 @@
 //
 // A session: runSession records its call, dispatches one event and answers
 // a handle (Session) of `scene.session` (sessionScene below), or throws
-// `scene.sessionError`. The handle records each call of it in the same
+// `scene.sessionError`; attachSession the same, or throws
+// `scene.attachError`; listSessions answers `scene.entries`, or throws
+// `scene.listError`. The handle records each call of it in the same
 // `calls`: sendInput answers { orderId, position }, the positions counted
 // from `firstPosition`, or throws the Error of `sends` at its index;
 // awaitOutput answers the item of `answers` at its index (an output, null,
 // or an Error it throws), an ok output that answers the input where none is
 // given; pollOutputs answers the outputs awaitOutput answered since the poll
 // before, then the item of `polls` at its index; remainingSeconds,
-// getStatus, close and terminate answer `remaining`, `status` and `summary`,
-// or throw the Error `throws` names for them. `inside` names a function
+// getStatus, close, terminate and handles answer `remaining`, `status`,
+// `summary` and `handles`, or throw the Error `throws` names for them. `inside` names a function
 // each call of its name awaits before it answers. `sessionWithout` names
 // calls the handle's class does not hold, `noSessionClass` loads no
 // handle's class, and a load throws `scene.loadError` where it is set.
@@ -26,7 +28,7 @@
 // The scene of a session with its defaults: order 7 of DO request 12.
 function sessionScene(scene) {
   return {
-    orderId: 7, doRequestId: 12, firstPosition: 0, sends: [], answers: [], polls: [], remaining: 4000,
+    orderId: 7, doRequestId: 12, firstPosition: 0, sends: [], answers: [], polls: [], remaining: 4000, handles: [],
     status: null, summary: { success: true, resultTaskCodeInt: 0, resultTaskCode: 'SUCCESS', result: 'session summary', unanswered: [] },
     throws: {}, inside: {}, ...scene,
   };
@@ -109,6 +111,11 @@ function standIn(enums, scene = {}) {
       await enter('terminate', wait);
       return session.summary;
     }
+
+    async handles() {
+      await enter('handles');
+      return session.handles;
+    }
   }
 
   class Runner extends EventTarget {
@@ -154,6 +161,21 @@ function standIn(enums, scene = {}) {
       if (session.inside.runSession) await session.inside.runSession();
       if (scene.sessionError) throw scene.sessionError;
       return new Session(this, session.orderId);
+    }
+
+    async attachSession(...args) {
+      calls.push(['attachSession', ...args]);
+      this.dispatchEvent(new CustomEvent(enums.ECStatus.DEFAULT, detail(`Order ${args[0]} is read`)));
+      if (session.inside.attachSession) await session.inside.attachSession();
+      if (scene.attachError) throw scene.attachError;
+      return new Session(this, session.orderId);
+    }
+
+    async listSessions(...args) {
+      calls.push(['listSessions', ...args]);
+      if (session.inside.listSessions) await session.inside.listSessions();
+      if (scene.listError) throw scene.listError;
+      return scene.entries || [];
     }
 
     failedReads() {

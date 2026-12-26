@@ -21,8 +21,9 @@ const QUOTE = { pricePerCuHourWei: 4n, bidWei: 5n, lowestBidWei: null, escrowWei
  * project whose .env is `envFile` and whose src/serverless/backend.js is
  * `backend` where it is given, its environment `env` alone, over a stand-in
  * runner of the runner's `enums` and of `scene`, `signals` the emitter of its
- * signals: resolves { status, out, err, calls, named, loaded, exits,
- * signals }. */
+ * signals: resolves { status, out, err, all (every line, ['out' or 'err',
+ * line], in the order written), calls, named, loaded, exits, signals, env
+ * (the environment the run was given, .env loaded into it) }. */
 async function sessionRun(t, enums, args, {
   envFile = PROJECT, env = { ECLD_PRIVATE_KEY: KEY }, scene = {}, ipfs = IPFS, isTTY = false, backend = null,
   signals = new EventEmitter(),
@@ -35,16 +36,17 @@ async function sessionRun(t, enums, args, {
     fs.writeFileSync(path.join(dir, 'src', 'serverless', 'backend.js'), backend);
   }
   const runner = standIn(enums, { quote: QUOTE, ...scene });
-  const lines = { out: [], err: [] };
+  const lines = { out: [], err: [], all: [] };
+  const write = (stream) => (line) => { lines[stream].push(String(line)); lines.all.push([stream, String(line)]); };
   const exits = [];
+  const given = { ...env };
   let loaded = 0;
   const status = await runCommand([...(ipfs === null ? [] : ['--ipfs', ipfs]), ...args], {
-    cwd: dir, env: { ...env }, isTTY,
-    out: (line) => lines.out.push(String(line)), err: (line) => lines.err.push(String(line)),
+    cwd: dir, env: given, isTTY, out: write('out'), err: write('err'),
     loadRunner: (options) => { loaded += 1; return runner.load(options); },
     signals, exit: (code) => exits.push(code),
   });
-  return { status, ...lines, calls: runner.calls, named: runner.named, loaded, exits, signals };
+  return { status, ...lines, calls: runner.calls, named: runner.named, loaded, exits, signals, env: given };
 }
 
 module.exports = { sessionRun, KEY, IPFS, PROJECT, QUOTE };

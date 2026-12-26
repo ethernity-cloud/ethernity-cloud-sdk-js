@@ -547,7 +547,8 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   the SDK's result and read calls, with literal values.`, checks nothing and
   sends the payload as given.
   `--ipfs` names a Kubo RPC API of your own and has no default: without it
-  `ecld-run` ends with status 2 before anything is read or sent.
+  every run but `--sessions` ends with status 2 before anything is read or
+  sent.
   `ECLD_IPFS_TOKEN` (or `IPFS_TOKEN`) is its Authorization header, and the
   public API `ipfs.ethernity.cloud` is refused without one (status 2). The
   network is `--network`, else `BLOCKCHAIN_NETWORK` of `.env`, else
@@ -583,12 +584,16 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   by `EXEC_MODE`, sends the request through the runner's `runSession()`,
   gives the session each input a `--send <text>` names (`--send=<text>` for
   a text that begins with a dash), each after the answer to the one before,
-  prints each output once, then ends the session by its close row, or with
-  `--terminate` by a termination, and prints the summary; before a key is
-  asked for, nothing read from the chain or sent, it ends with status 2 over
-  `--input` or `--input-text`, a run without `--send`, more inputs than the
+  prints each output once, then ends the session by its close row, with
+  `--terminate` by a termination, and with `--keep-open` or a
+  `session.keepOpen` of true and neither `--close` nor `--terminate` leaves
+  it as it stands; before a key is asked for, nothing read from the chain or
+  sent, it ends with status 2 over `--input` or `--input-text`, a run
+  without `--send` that is to end the session, more inputs than the
   request's rows take with the close row's place kept among them, and a
-  payload outside a session's form. The ceiling
+  payload outside a session's form. `--attach <order id>` takes a session
+  order of this wallet up through the runner's `attachSession()`, and
+  `--sessions` lists this wallet's session orders that run. The ceiling
   (`--max-gflops`), the commits and the new keys reach the runner through the
   execution object alone. Each setting flag, the same in
   ethernity-cloud-sdk-py's `ecld-run`, goes to the runner in `options.v2`
@@ -613,10 +618,11 @@ the JIT. `ECLD_NODE_JITLESS=0` or `1` overrides the choice.
   as `___etny_data_set___`; it travels encrypted, and the trustedzone checks it
   against the input's digest the request carries, made under the request
   digest key of the request's client challenge. Exit code 0 on a `SUCCESS` task result,
-  and on a session's run whose inputs were each answered by an output of
-  status `ok` with no `why` and whose summary was read (`success` true after
-  the close row, any summary after a termination); 1 otherwise; 130 at a
-  signal of a session's run; a task that raised in the enclave prints its
+  on a session's run whose inputs were each answered by an output of status
+  `ok` with no `why` and, where the run made an end, whose summary was read
+  (`success` true after the close row, any summary after a termination), and
+  on `--sessions` that read its list; 1 otherwise; 130 at a signal of a road
+  of a session; a task that raised in the enclave prints its
   task code (e.g. `4 (BASE_EXCEPTION)`) and the enclave's error report as its
   result. With `--json` the standard output holds the report's JSON alone,
   of a session's run one document of its `order_id`, `do_request_id`,
@@ -663,7 +669,7 @@ which both SDKs and both runners follow:
 | `maxGflops` | integer >= 0 | 0 | `EXEC_MAX_GFLOPS` | the largest node paid for, in GFLOPS (one CU is 100 GFLOPS); 0 = any node |
 | `headroomPercent` | integer 0-100 | 25 | `EXEC_HEADROOM_PERCENT` | where no bid is given, the per cent on top of the quote's price the bid takes |
 | `session.expectedInputs` | integer 1-256 | 1 | `EXEC_SESSION_EXPECTED_INPUTS` | inputs the dApp expects to send in a session |
-| `session.keepOpen` | boolean | false | `EXEC_SESSION_KEEP_OPEN` | keep the session open until the dApp closes it |
+| `session.keepOpen` | boolean | false | `EXEC_SESSION_KEEP_OPEN` | keep the session open until the dApp closes it; where it is true a run of a session through `ecld-run` leaves the session as it stands unless `--close` or `--terminate` is given |
 | `session.renew` | boolean | false | `EXEC_SESSION_RENEW` | open a new order on another node when the session expires with inputs pending |
 | `session.maxRenewals` | integer >= 0 | 0 | `EXEC_SESSION_MAX_RENEWALS` | renewals allowed; >= 1 when `renew` is true |
 | `esr.expectedCommits` | integer 0-256 | 0 | `EXEC_ESR_EXPECTED_COMMITS` | state commits the dApp makes per order: the request's `commits`, which its chain fee is fixed for |

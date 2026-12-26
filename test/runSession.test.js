@@ -49,21 +49,14 @@ test('--send takes the next argument as its text unless it is an option; --send=
   assert.deepEqual(parseArgs(['--ipfs', IPFS]).opts.send, []);
 });
 
-test('the lines of a session\'s run stand letter for letter', () => {
+test('the lines of a session\'s run of its inputs and their refusals stand letter for letter', () => {
   assert.equal(SESSION_FORM, 'this dApp keeps saved state: a session\'s payload names its input handler, a function of src/serverless/backend.js: ecld.onInput = handler. Nothing was sent.');
   assert.equal(ROWS_BOUGHT(2, 2, 1), 'the inputs given and the place kept for the close row need more input rows than this request buys: 2 + 1 against 2 x 1 = 2 in each direction. Raise --relays-per-hour or, where it is not given, --expected-inputs. Nothing was sent.');
   assert.equal(MESSAGES_MOST(256, 257), 'a session takes 256 inputs at the most, and 257 were given. Nothing was sent.');
   assert.equal(RUNNER_LACKS('runSession'), `the runner this command loaded holds no runSession(): ecld-run needs a newer @ethernity-cloud/runner (${require('../package.json').dependencies['@ethernity-cloud/runner']}).`);
   assert.equal(NO_ANSWER(1, 4, 60), 'input 1 (row 4) has no answer after 60 s of chain time: no further input is sent.');
-  assert.equal(ORDER_NOTE(7), 'session order 7 is open, and while it runs it is paid by its hours: the runner\'s attachSession(7) takes it up from another run.');
-  assert.equal(SESSION_LEFT(7), 'this run leaves session order 7 as it stands, and a session that runs is paid by its hours: the runner\'s attachSession(7) gives its handle, whose close() and terminate() end it.');
-  assert.equal(REQUEST_LEFT(12), 'where request 12 of this run still stands on the chain it holds its escrow, which the runner\'s cancelRequest(12) returns while the request has no running order; its listRequests() names the order a node placed on it, and its attachSession(<order id>) takes that order up: one that waits for its approval it approves, which then runs and is paid by its hours, or, where its end lies too near to run, rejects.');
-  assert.equal(ORDER_LEFT(7, 12), 'the runner read order 7 as placed on request 12 of this run, and no handle of it was made; where the request still stands on the chain it holds its escrow, which the runner\'s cancelRequest(12) returns while the request has no running order; its attachSession(7) takes the order up: one that waits for its approval it approves, which then runs and is paid by its hours, or, where its end lies too near to run, rejects.');
-  assert.equal(INTERRUPTED_SESSION, 'if this run had handed over its request, it may be on the chain with its escrow: the runner\'s listRequests() names this wallet\'s requests, and its cancelRequest(<id>) returns the escrow of one that has no running order; its listSessions() names this wallet\'s session orders that run, and its attachSession(<order id>) takes one up.');
   assert.equal(HANDED_OVER, 'if this run had handed over a transaction, it may still be mined; ');
   assert.equal(DATASET_FLAGS, '--input and --input-text give a task\'s input dataset: a session takes its inputs with --send');
-  assert.equal(NO_SEND, 'a session through ecld-run sends the inputs --send gives: give one at least');
-  assert.equal(SESSION_FLAGS, '--send and --terminate belong to a run of mode session');
   assert.equal(SEND_TEXT, '--send takes a text; a text that begins with a dash is given as --send=<text>');
 });
 

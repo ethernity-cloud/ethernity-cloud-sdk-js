@@ -255,9 +255,10 @@ test.describe(`the runner's sessions at ${RUNNER_COMMIT}`, { skip: sessionSkip }
     assert.equal(methodOf(classOf(moduleTree(runnerBefore), 'EthernityCloudRunner').node, run.SESSION_RUNNER_MARK), null);
   });
 
-  test('each call a session\'s run asks of the runner\'s class and of the handle\'s class is one runner.js and session.js define, and so is each call the stand-in runner and its handle define', async () => {
-    for (const call of run.RUNNER_SESSION_CALLS.filter((c) => c !== 'addEventListener')) assert.ok(methodOf(runnerClass, call), call);
-    for (const call of run.HANDLE_CALLS) assert.ok(methodOf(handleClass, call), call);
+  test('each call a road of a session asks of the runner\'s class and of the handle\'s class is one runner.js and session.js define, and so is each call the stand-in runner and its handle define', async () => {
+    const runnerCalls = [...run.RUNNER_SESSION_CALLS, ...run.RUNNER_ATTACH_CALLS, ...run.RUNNER_SESSIONS_CALLS];
+    for (const call of runnerCalls.filter((c) => c !== 'addEventListener')) assert.ok(methodOf(runnerClass, call), call);
+    for (const call of run.ATTACH_HANDLE_CALLS) assert.ok(methodOf(handleClass, call), call);
     const { Runner, Session } = standIn(await runnerEnums());
     const own = (cls) => Object.getOwnPropertyNames(cls.prototype).filter((name) => name !== 'constructor');
     for (const call of own(Runner)) assert.ok(methodOf(runnerClass, call), `the stand-in runner's ${call}`);
